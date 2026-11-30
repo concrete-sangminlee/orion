@@ -90,7 +90,8 @@ function showContext(): void {
 
   const config = loadContextConfig();
   const workspaceContext = getCurrentDirectoryContext();
-  const projectContext = loadProjectContext() || '';
+  // Patterns and context files are counted separately below.
+  const projectContext = loadProjectContext(undefined, { attachments: false }) || '';
 
   // Load patterns if available
   let patternsContext = '';
@@ -207,6 +208,15 @@ function addFile(filePath: string): void {
   if (!fileExists(fullPath)) {
     printError(`File not found: ${colors.file(filePath)}`);
     printInfo('Make sure the file exists relative to the current directory.');
+    return;
+  }
+
+  // Only regular files inside the project are sent to the AI (see loadProjectContext).
+  const realRelative = path.relative(fs.realpathSync(process.cwd()), fs.realpathSync(fullPath));
+  if (!realRelative || realRelative === '..' || realRelative.startsWith('..' + path.sep) || path.isAbsolute(realRelative)
+    || !fs.statSync(fullPath).isFile()) {
+    printError(`${colors.file(filePath)} is not a file inside this project.`);
+    printInfo(`Only files under ${colors.file(process.cwd())} can be added to context.`);
     return;
   }
 
@@ -348,7 +358,8 @@ function estimateContext(): void {
 
   const config = loadContextConfig();
   const workspaceContext = getCurrentDirectoryContext();
-  const projectContext = loadProjectContext() || '';
+  // Patterns and context files are counted separately below.
+  const projectContext = loadProjectContext(undefined, { attachments: false }) || '';
 
   // Load patterns
   let patternsContext = '';

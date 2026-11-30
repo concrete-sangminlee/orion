@@ -19,6 +19,7 @@ import {
   validateModelName,
 } from '../utils.js';
 import { initProjectContext } from './context.js';
+import { resolveModelShortcut } from '../ai-client.js';
 import { commandHeader, keyValue, divider, palette } from '../ui.js';
 
 function showCurrentConfig(): void {
@@ -94,6 +95,10 @@ export async function configCommand(): Promise<void> {
             default: config.provider,
           },
         ]);
+        if (provider !== config.provider) {
+          // The model belongs to the previous provider; use the new one's default.
+          delete config.model;
+        }
         config.provider = provider;
         writeConfig(config);
         printSuccess(`Provider set to: ${provider}`);
@@ -114,6 +119,7 @@ export async function configCommand(): Promise<void> {
             printWarning('Anthropic API keys typically start with "sk-ant-". Saving anyway.');
           }
           config.anthropicApiKey = key.trim();
+          if (!config.provider) config.provider = 'anthropic';
           writeConfig(config);
           printSuccess(`Anthropic API key saved (${maskApiKey(key.trim())})`);
         } else {
@@ -136,6 +142,7 @@ export async function configCommand(): Promise<void> {
             printWarning('OpenAI API keys typically start with "sk-". Saving anyway.');
           }
           config.openaiApiKey = key.trim();
+          if (!config.provider) config.provider = 'openai';
           writeConfig(config);
           printSuccess(`OpenAI API key saved (${maskApiKey(key.trim())})`);
         } else {
@@ -158,7 +165,12 @@ export async function configCommand(): Promise<void> {
           },
         ]);
         const trimmed = model.trim();
-        const validation = validateModelName(trimmed, config.provider);
+        const owner = resolveModelShortcut(trimmed)?.provider;
+        if (owner && config.provider && owner !== config.provider) {
+          printWarning(`"${trimmed}" is a${owner === 'anthropic' ? 'n Anthropic' : owner === 'openai' ? 'n OpenAI' : 'n Ollama'} model, but the provider is ${config.provider}. Set the provider first.`);
+          break;
+        }
+        const validation = validateModelName(trimmed, config.provider ?? owner);
         if (!validation.valid) {
           printWarning(validation.suggestion || 'Invalid model name.');
         } else {
@@ -166,6 +178,7 @@ export async function configCommand(): Promise<void> {
             printInfo(validation.suggestion);
           }
           config.model = trimmed;
+          if (!config.provider && owner) config.provider = owner;
           writeConfig(config);
           printSuccess(`Model set to: ${trimmed}`);
         }
@@ -275,6 +288,7 @@ export async function initCommand(): Promise<void> {
     },
   ]);
 
+  if (provider !== config.provider) delete config.model;
   config.provider = provider;
 
   if (provider === 'anthropic') {

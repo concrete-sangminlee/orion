@@ -114,8 +114,8 @@ async function stepWelcome(): Promise<boolean> {
 
   // Current config summary
   console.log();
-  console.log(`  ${palette.dim('Active provider:')} ${palette.violet(config.provider || 'ollama')}`);
-  console.log(`  ${palette.dim('Active model:   ')} ${palette.violet(config.model || 'llama3.2')}`);
+  console.log(`  ${palette.dim('Active provider:')} ${palette.violet(config.provider || 'auto')}`);
+  console.log(`  ${palette.dim('Active model:   ')} ${palette.violet(config.model || 'default')}`);
 
   console.log();
   await pause();

@@ -7,7 +7,8 @@
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import chalk from 'chalk';
-import { readConfig, colors, trackCost, estimateTokens } from './utils.js';
+import { readConfig, colors, trackCost, trackTokens, estimateTokens } from './utils.js';
+import { getActiveCommandName, setActiveCommandName } from './pipeline.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -139,15 +140,34 @@ export function getProviderDisplay(provider: AIProvider) {
   return PROVIDER_DISPLAY[provider] || PROVIDER_DISPLAY.ollama;
 }
 
-export function resolveModelShortcut(input: string): { provider: AIProvider; model: string } | null {
-  const lower = input.toLowerCase().trim();
-  // Check static shortcuts first
-  if (MODEL_SHORTCUTS[lower]) return MODEL_SHORTCUTS[lower];
-  // Any unknown name → treat as Ollama model (user can install any model)
-  if (!lower.includes('/') && !lower.startsWith('sk-')) {
-    return { provider: 'ollama', model: lower };
-  }
+/** The shortcut named exactly `input` (e.g. "claude-sonnet", "gpt-4o", "llama3"), if any. */
+export function findModelShortcut(input: string): { provider: AIProvider; model: string } | null {
+  return MODEL_SHORTCUTS[input.toLowerCase().trim()] ?? null;
+}
+
+/**
+ * The provider a full model ID belongs to: `claude-…` is Anthropic,
+ * `gpt-…`/`o1`…`o9`/`chatgpt-…` is OpenAI, and a tagged name such as
+ * `qwen2.5-coder:7b` is Ollama. Other names are not recognized.
+ */
+export function inferProviderFromModelId(model: string): AIProvider | null {
+  const id = model.toLowerCase().trim();
+  if (/^claude-[a-z0-9.-]+$/.test(id)) return 'anthropic';
+  if (/^(gpt-|chatgpt-|o\d)[a-z0-9.-]*$/.test(id)) return 'openai';
+  if (/^[a-z0-9][a-z0-9._-]*:[a-z0-9._-]+$/.test(id)) return 'ollama';
   return null;
+}
+
+/**
+ * A shortcut, or a full model ID whose provider is recognizable. Anything
+ * else is null: a typo such as "hlep" must not become an Ollama model.
+ */
+export function resolveModelShortcut(input: string): { provider: AIProvider; model: string } | null {
+  const shortcut = findModelShortcut(input);
+  if (shortcut) return shortcut;
+  const model = input.trim();
+  const provider = inferProviderFromModelId(model);
+  return provider ? { provider, model: model.toLowerCase() } : null;
 }
 
 /** List Ollama models installed locally */
@@ -229,42 +249,39 @@ export async function resolveProviderConfig(overrideProvider?: AIProvider, overr
   const maxTokens = config.maxTokens ?? 4096;
   const temperature = config.temperature ?? 0.7;
 
-  const targetProvider = overrideProvider || config.provider;
+  // A provider named by the caller, the config, or the model ID itself.
+  const targetProvider = overrideProvider
+    || config.provider
+    || (overrideModel ? inferProviderFromModelId(overrideModel) ?? undefined : undefined);
+  // The configured model belongs to the configured provider only.
+  const modelFor = (provider: AIProvider) =>
+    overrideModel || (config.provider === provider ? config.model : undefined) || DEFAULT_MODELS[provider];
 
-  if (targetProvider === 'anthropic' && anthropicKey) {
-    return {
-      provider: 'anthropic',
-      model: overrideModel || config.model || DEFAULT_MODELS.anthropic,
-      apiKey: anthropicKey,
-      maxTokens,
-      temperature,
-    };
+  // A chosen provider that is unavailable is an error. Falling back to
+  // another one would send code to a cloud provider (and bill it) when the
+  // user chose a local model, or the other way around.
+  if (targetProvider === 'anthropic') {
+    if (!anthropicKey) {
+      throw new Error('Anthropic is selected, but no API key is set. Set ANTHROPIC_API_KEY or add a key with `orion config`.');
+    }
+    return { provider: 'anthropic', model: modelFor('anthropic'), apiKey: anthropicKey, maxTokens, temperature };
   }
 
-  if (targetProvider === 'openai' && openaiKey) {
-    return {
-      provider: 'openai',
-      model: overrideModel || config.model || DEFAULT_MODELS.openai,
-      apiKey: openaiKey,
-      maxTokens,
-      temperature,
-    };
+  if (targetProvider === 'openai') {
+    if (!openaiKey) {
+      throw new Error('OpenAI is selected, but no API key is set. Set OPENAI_API_KEY or add a key with `orion config`.');
+    }
+    return { provider: 'openai', model: modelFor('openai'), apiKey: openaiKey, maxTokens, temperature };
   }
 
   if (targetProvider === 'ollama') {
-    const available = await isOllamaAvailable(ollamaHost);
-    if (available) {
-      return {
-        provider: 'ollama',
-        model: overrideModel || config.model || DEFAULT_MODELS.ollama,
-        baseUrl: ollamaHost,
-        maxTokens,
-        temperature,
-      };
+    if (!(await isOllamaAvailable(ollamaHost))) {
+      throw new Error(`Ollama is selected, but it is not running at ${ollamaHost}. Start it with \`ollama serve\`, or choose another provider with \`orion config\`.`);
     }
+    return { provider: 'ollama', model: modelFor('ollama'), baseUrl: ollamaHost, maxTokens, temperature };
   }
 
-  // Auto-detect: try Anthropic first (best quality), then OpenAI, then Ollama
+  // No provider chosen: try Anthropic first (best quality), then OpenAI, then Ollama
   if (anthropicKey) {
     return { provider: 'anthropic', model: overrideModel || DEFAULT_MODELS.anthropic, apiKey: anthropicKey, maxTokens, temperature };
   }
@@ -284,6 +301,26 @@ export async function resolveProviderConfig(overrideProvider?: AIProvider, overr
 
 // ─── Stream via Anthropic ────────────────────────────────────────────────────
 
+/**
+ * Anthropic takes one system prompt, outside the message list, and a list
+ * that starts with a user turn. Every system message is kept (chat adds its
+ * summary of compacted history as a second one), and a list that would start
+ * with an assistant turn gets a user turn before it.
+ */
+export function toAnthropicMessages(messages: AIMessage[]): {
+  system: string;
+  messages: { role: 'user' | 'assistant'; content: string }[];
+} {
+  const system = messages.filter(m => m.role === 'system').map(m => m.content).join('\n\n');
+  const chat = messages
+    .filter(m => m.role !== 'system')
+    .map(m => ({ role: m.role as 'user' | 'assistant', content: m.content }));
+  if (chat[0]?.role === 'assistant') {
+    chat.unshift({ role: 'user', content: '(Earlier conversation summarized in the system prompt.)' });
+  }
+  return { system, messages: chat };
+}
+
 async function streamAnthropic(
   messages: AIMessage[],
   config: ProviderConfig,
@@ -291,10 +328,7 @@ async function streamAnthropic(
 ): Promise<StreamResult> {
   const client = new Anthropic({ apiKey: config.apiKey });
 
-  const systemMsg = messages.find(m => m.role === 'system');
-  const chatMessages = messages
-    .filter(m => m.role !== 'system')
-    .map(m => ({ role: m.role as 'user' | 'assistant', content: m.content }));
+  const { system, messages: chatMessages } = toAnthropicMessages(messages);
 
   let fullText = '';
   let truncated = false;
@@ -304,7 +338,7 @@ async function streamAnthropic(
     max_tokens: config.maxTokens,
     // Claude 4.7+ rejects sampling parameters; only forward them to older models.
     ...(anthropicAcceptsSampling(config.model) ? { temperature: config.temperature } : {}),
-    system: systemMsg?.content || '',
+    system,
     messages: chatMessages,
   });
 
@@ -323,6 +357,17 @@ async function streamAnthropic(
 
 // ─── Stream via OpenAI ───────────────────────────────────────────────────────
 
+/**
+ * Reasoning models (o1, o3, o4-mini, GPT-5, …) reject `max_tokens` and any
+ * temperature but the default; they take `max_completion_tokens`.
+ */
+export function openAIOutputParams(model: string, maxTokens: number, temperature: number):
+  { max_tokens: number; temperature: number } | { max_completion_tokens: number } {
+  return /^(o\d|gpt-5)/i.test(model)
+    ? { max_completion_tokens: maxTokens }
+    : { max_tokens: maxTokens, temperature };
+}
+
 async function streamOpenAI(
   messages: AIMessage[],
   config: ProviderConfig,
@@ -335,8 +380,7 @@ async function streamOpenAI(
 
   const stream = await client.chat.completions.create({
     model: config.model,
-    max_tokens: config.maxTokens,
-    temperature: config.temperature,
+    ...openAIOutputParams(config.model, config.maxTokens, config.temperature),
     messages: messages.map(m => ({ role: m.role, content: m.content })),
     stream: true,
   });
@@ -434,11 +478,12 @@ async function streamOllama(
 
 // ─── Active Command Tracking (for cost attribution) ──────────────────────────
 
-let _activeCommand: string = 'unknown';
+// The running command is recorded by the CLI entry (pipeline.ts); this setter
+// is kept for callers that set it themselves.
 
 /** Set the active command name for cost tracking attribution. */
 export function setActiveCommand(command: string): void {
-  _activeCommand = command;
+  setActiveCommandName(command);
 }
 
 export async function streamChat(
@@ -472,7 +517,8 @@ export async function streamChat(
 
     // The tokens were spent even if the reply is rejected below.
     const outputTokens = estimateTokens(result.text);
-    trackCost(config.provider, config.model, inputTokens, outputTokens, _activeCommand);
+    trackCost(config.provider, config.model, inputTokens, outputTokens, getActiveCommandName());
+    trackTokens(config.provider, inputTokens + outputTokens);
 
     if (result.truncated && options.requireComplete) {
       throw new Error(
@@ -489,6 +535,15 @@ export async function streamChat(
   }
 }
 
+// ─── Global system prompt override (--system-prompt) ────────────────────────
+
+let systemPromptOverride: string | undefined;
+
+/** Set by the CLI's `--system-prompt` flag; replaces each command's own system prompt. */
+export function setSystemPromptOverride(prompt: string | undefined): void {
+  systemPromptOverride = prompt?.trim() ? prompt : undefined;
+}
+
 export async function askAI(
   systemPrompt: string,
   userMessage: string,
@@ -496,7 +551,7 @@ export async function askAI(
   options: AIRequestOptions = {}
 ): Promise<string> {
   const messages: AIMessage[] = [
-    { role: 'system', content: systemPrompt },
+    { role: 'system', content: systemPromptOverride ?? systemPrompt },
     { role: 'user', content: userMessage },
   ];
   return streamChat(messages, callbacks, undefined, undefined, options);

@@ -178,6 +178,7 @@ export function readAndValidateFile(filePath: string): ValidatedFile | null {
     printInfo(`Check the path and try again.`);
     printInfo(`Tip: Use tab completion or provide an absolute path.`);
     console.log();
+    process.exitCode = 1;
     return null;
   }
 
@@ -194,6 +195,7 @@ export function readAndValidateFile(filePath: string): ValidatedFile | null {
       printInfo(`Try splitting the file or reviewing specific sections.`);
     }
     console.log();
+    process.exitCode = 1;
     return null;
   }
 }
@@ -223,4 +225,7 @@ export function printCommandError(
   fixes.push(`Run ${colors.command(`orion ${command} --help`)} for usage.`);
   console.log(errorDisplay(err.message, fixes));
   console.log();
+  // A command that failed must not exit 0, or `orion security src/` in CI
+  // passes when the scan never ran.
+  process.exitCode = 1;
 }

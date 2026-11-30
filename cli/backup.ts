@@ -22,9 +22,11 @@ function getBackupsDir(): string {
 /**
  * Creates a backup of the given file before modifications.
  * Backup is stored at .orion/backups/<filename>.<timestamp>.bak
+ * `kind` is 'undo' for the snapshot `orion undo` takes of a file before
+ * restoring over it; such snapshots are never restored by a plain undo.
  * Returns the backup file path.
  */
-export function createBackup(filePath: string): string {
+export function createBackup(filePath: string, kind: BackupKind = 'edit'): string {
   const resolvedPath = path.resolve(filePath);
 
   if (!fs.existsSync(resolvedPath)) {
@@ -55,6 +57,7 @@ export function createBackup(filePath: string): string {
     timestamp,
     createdAt: new Date(timestamp).toISOString(),
     size: content.length,
+    kind,
   }), 'utf-8');
 
   return backupPath;
@@ -86,11 +89,17 @@ export function restoreBackup(backupPath: string, originalPath: string): void {
 
 // ─── List Backups ────────────────────────────────────────────────────────────
 
+export type BackupKind = 'edit' | 'undo';
+
 export interface BackupEntry {
   path: string;
   original: string;
   date: Date;
   size: number;
+  /** 'undo' marks the snapshot `orion undo` took of the file it restored over. */
+  kind: BackupKind;
+  /** True once `orion undo` has restored this backup (or one older than it). */
+  restored: boolean;
 }
 
 /**
@@ -113,6 +122,8 @@ export function listBackups(filePath?: string): BackupEntry[] {
     let original = '(unknown)';
     let date = new Date(0);
     let size = 0;
+    let kind: BackupKind = 'edit';
+    let restored = false;
 
     if (fs.existsSync(metaPath)) {
       try {
@@ -120,6 +131,8 @@ export function listBackups(filePath?: string): BackupEntry[] {
         original = meta.originalPath || original;
         date = new Date(meta.timestamp || 0);
         size = meta.size || 0;
+        kind = meta.kind === 'undo' ? 'undo' : 'edit';
+        restored = Boolean(meta.restoredAt);
       } catch { /* skip corrupt meta */ }
     } else {
       // Fallback: parse timestamp from filename  <name>.<timestamp>.bak
@@ -141,7 +154,7 @@ export function listBackups(filePath?: string): BackupEntry[] {
       }
     }
 
-    entries.push({ path: bakPath, original, date, size });
+    entries.push({ path: bakPath, original, date, size, kind, restored });
   }
 
   // Sort newest first
@@ -158,6 +171,51 @@ export function listBackups(filePath?: string): BackupEntry[] {
 export function getMostRecentBackup(filePath?: string): BackupEntry | null {
   const entries = listBackups(filePath);
   return entries.length > 0 ? entries[0] : null;
+}
+
+// ─── Undo ────────────────────────────────────────────────────────────────────
+
+/**
+ * Returns the backup `orion undo` should restore next: the newest backup taken
+ * before an edit that has not been restored yet. Each undo therefore steps one
+ * change further back. Snapshots taken by undo itself are skipped.
+ */
+export function getNextUndoBackup(filePath?: string): BackupEntry | null {
+  return listBackups(filePath).find(e => e.kind === 'edit' && !e.restored && e.original !== '(unknown)') ?? null;
+}
+
+/**
+ * Restores `entry` over its original file. The file's current content is first
+ * saved as an 'undo' snapshot (so the restore can itself be reverted from the
+ * backup list), then `entry` and every newer edit backup of the same file are
+ * marked restored, so the next undo continues from older backups.
+ * Returns the snapshot path, or null if the file did not exist.
+ */
+export function undoToBackup(entry: BackupEntry): string | null {
+  if (entry.original === '(unknown)') {
+    throw new Error(`Backup has no recorded original file: ${entry.path}`);
+  }
+  if (!fs.existsSync(entry.path)) {
+    throw new Error(`Backup not found: ${entry.path}`);
+  }
+
+  const snapshot = fs.existsSync(entry.original) ? createBackup(entry.original, 'undo') : null;
+  restoreBackup(entry.path, entry.original);
+
+  const restoredAt = new Date().toISOString();
+  const sameFile = listBackups(entry.original); // newest first
+  const targetIdx = sameFile.findIndex(e => e.path === entry.path);
+  for (let i = 0; i <= targetIdx; i++) {
+    const other = sameFile[i];
+    if (i < targetIdx && other.kind !== 'edit') continue;
+    const metaPath = other.path + '.meta';
+    try {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+      fs.writeFileSync(metaPath, JSON.stringify({ ...meta, restoredAt }), 'utf-8');
+    } catch { /* no readable meta: listBackups cannot attribute it to a file anyway */ }
+  }
+
+  return snapshot;
 }
 
 // ─── Clean Old Backups ───────────────────────────────────────────────────────

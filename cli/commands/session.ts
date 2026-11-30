@@ -20,6 +20,7 @@ import {
   stopSpinner,
   getCurrentDirectoryContext,
   loadProjectContext,
+  trackSession,
 } from '../utils.js';
 import { renderMarkdown } from '../markdown.js';
 import { commandHeader, table as uiTable, divider, palette, aiResponseHeader } from '../ui.js';
@@ -193,6 +194,8 @@ async function resumeSession(name: string): Promise<void> {
     }
     process.exit(1);
   }
+
+  trackSession();
 
   console.log(commandHeader(`Session: ${session.name}`, [
     ['Messages', `${session.messages.filter(m => m.role !== 'system').length} previous`],

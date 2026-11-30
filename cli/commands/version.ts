@@ -134,9 +134,9 @@ export async function versionCommand(options: {
       providers: providers.map(p => ({ name: p.name, configured: p.configured })),
       ollamaModels,
     };
+    // One JSON document: `--json` is the global pipeline flag too, and a
+    // second envelope after this one made the output unparseable.
     console.log(JSON.stringify(data, null, 2));
-
-    jsonOutput('version', data);
     return;
   }
 

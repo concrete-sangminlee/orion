@@ -980,6 +980,15 @@ tower-http = { version = "0.5", features = ["cors"] }
 
 // ─── Scaffold Files to Disk ───────────────────────────────────────────────
 
+/** Whether `dir` is a directory with nothing in it. */
+export function isEmptyDirectory(dir: string): boolean {
+  try {
+    return fs.statSync(dir).isDirectory() && fs.readdirSync(dir).length === 0;
+  } catch {
+    return false;
+  }
+}
+
 function writeScaffoldFiles(opts: ScaffoldOptions): string[] {
   const projectDir = path.resolve(process.cwd(), opts.projectName);
   const createdFiles: string[] = [];
@@ -1239,8 +1248,10 @@ export async function scaffoldCommand(
     }
 
     const projectDir = path.resolve(process.cwd(), projectName);
-    if (fs.existsSync(projectDir) && !pipelineOpts.yes) {
-      printError(`Directory "${projectName}" already exists.`);
+    // A scaffold writes package.json, README.md and more over whatever is
+    // there, so it only goes into a new or empty directory (--yes included).
+    if (fs.existsSync(projectDir) && !isEmptyDirectory(projectDir)) {
+      printError(`Directory "${projectName}" already exists and is not empty.`);
       console.log();
       process.exit(1);
     }

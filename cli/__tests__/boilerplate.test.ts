@@ -379,6 +379,16 @@ describe('boilerplate', () => {
       expect(fs.existsSync(path.join(tmpDir, '.dockerignore'))).toBe(true);
     });
 
+    it('--yes does not overwrite an existing file; only --force does', async () => {
+      fs.writeFileSync(path.join(tmpDir, 'package.json'), '{"name":"mine"}', 'utf-8');
+      setPipelineOptions({ json: false, yes: true, noColor: false, quiet: false, dryRun: false });
+      await boilerplateCommand('express-api', { output: tmpDir });
+      expect(fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf-8')).toBe('{"name":"mine"}');
+
+      await boilerplateCommand('express-api', { output: tmpDir, force: true });
+      expect(fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf-8')).not.toBe('{"name":"mine"}');
+    });
+
     it('skips existing files without --force flag', async () => {
       await boilerplateCommand('editorconfig', { output: tmpDir });
       const original = fs.readFileSync(path.join(tmpDir, '.editorconfig'), 'utf-8');

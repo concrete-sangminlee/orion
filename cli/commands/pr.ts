@@ -124,17 +124,20 @@ function getBranchLog(baseBranch: string): string {
   }
 }
 
-function getBranchDiff(baseBranch: string): string {
+// Three dots: the changes since the branch left `baseBranch` (its merge
+// base), not the difference between the two tips, which shows the base's
+// newer commits as if this branch reverted them.
+export function getBranchDiff(baseBranch: string): string {
   try {
-    return runGitCommand('diff', `${baseBranch}..HEAD`);
+    return runGitCommand('diff', `${baseBranch}...HEAD`);
   } catch {
     return '';
   }
 }
 
-function getBranchDiffStat(baseBranch: string): string {
+export function getBranchDiffStat(baseBranch: string): string {
   try {
-    return runGitCommand('diff', `${baseBranch}..HEAD`, '--stat');
+    return runGitCommand('diff', `${baseBranch}...HEAD`, '--stat');
   } catch {
     return '';
   }

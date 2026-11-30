@@ -97,40 +97,62 @@ interface ParsedData {
   totalRows: number;
 }
 
-function parseCSV(content: string): ParsedData {
-  const lines = content.trim().split('\n');
-  if (lines.length === 0) {
-    return { format: 'csv', headers: [], rows: [], rawContent: content, totalRows: 0 };
-  }
+/**
+ * Split delimited text into records (RFC 4180): a field that starts with `"`
+ * may contain the delimiter, line breaks and `""` (an escaped quote).
+ * Unquoted fields are trimmed; quoted fields are kept verbatim. Blank lines
+ * are skipped.
+ */
+export function parseDelimited(content: string, delimiter = ','): string[][] {
+  const text = content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
+  const records: string[][] = [];
+  let record: string[] = [];
+  let field = '';
+  let quoted = false; // the current field started with a quote
+  let inQuotes = false; // between the opening and closing quote
 
-  // Simple CSV parser (handles quoted fields)
-  function parseLine(line: string): string[] {
-    const fields: string[] = [];
-    let current = '';
-    let inQuotes = false;
+  const endField = () => {
+    record.push(quoted ? field : field.trim());
+    field = '';
+    quoted = false;
+  };
+  const endRecord = () => {
+    endField();
+    if (record.length > 1 || record[0] !== '') records.push(record);
+    record = [];
+  };
 
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (ch === '"') {
-        if (inQuotes && line[i + 1] === '"') {
-          current += '"';
-          i++;
-        } else {
-          inQuotes = !inQuotes;
-        }
-      } else if (ch === ',' && !inQuotes) {
-        fields.push(current.trim());
-        current = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch !== '"') {
+        field += ch;
+      } else if (text[i + 1] === '"') {
+        field += '"';
+        i++;
       } else {
-        current += ch;
+        inQuotes = false;
       }
+    } else if (ch === '"' && !quoted && field.trim() === '') {
+      field = '';
+      quoted = true;
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      endField();
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      endRecord();
+    } else if (!(quoted && /\s/.test(ch))) {
+      field += ch;
     }
-    fields.push(current.trim());
-    return fields;
   }
+  if (field !== '' || quoted || record.length > 0) endRecord();
 
-  const headers = parseLine(lines[0]);
-  const rows = lines.slice(1).filter(l => l.trim()).map(parseLine);
+  return records;
+}
+
+export function parseCSV(content: string, delimiter = ','): ParsedData {
+  const [headers = [], ...rows] = parseDelimited(content, delimiter);
 
   return {
     format: 'csv',
@@ -141,7 +163,7 @@ function parseCSV(content: string): ParsedData {
   };
 }
 
-function parseJSON(content: string): ParsedData {
+export function parseJSON(content: string): ParsedData {
   const parsed = JSON.parse(content);
   let dataArray: any[];
 
@@ -163,11 +185,21 @@ function parseJSON(content: string): ParsedData {
     return { format: 'json', headers: [], rows: [], rawContent: content, totalRows: 0 };
   }
 
-  // Extract headers from first object
-  const headers = Object.keys(dataArray[0]);
+  // Headers are the union of every object's keys, in first-seen order
+  const headers: string[] = [];
+  const seen = new Set<string>();
+  for (const item of dataArray) {
+    if (!item || typeof item !== 'object') continue;
+    for (const key of Object.keys(item)) {
+      if (!seen.has(key)) {
+        seen.add(key);
+        headers.push(key);
+      }
+    }
+  }
   const rows = dataArray.map(item =>
     headers.map(h => {
-      const val = item[h];
+      const val = item?.[h];
       if (val === null || val === undefined) return '';
       if (typeof val === 'object') return JSON.stringify(val);
       return String(val);
@@ -195,8 +227,10 @@ function loadDataFile(filePath: string): ParsedData {
 
   if (ext === '.json') {
     return parseJSON(content);
-  } else if (ext === '.csv' || ext === '.tsv') {
+  } else if (ext === '.csv') {
     return parseCSV(content);
+  } else if (ext === '.tsv') {
+    return parseCSV(content, '\t');
   } else {
     // Try to detect format
     const trimmed = content.trim();
@@ -209,9 +243,9 @@ function loadDataFile(filePath: string): ParsedData {
 
 // ─── Format Conversion ──────────────────────────────────────────────────────
 
-function convertToCSV(data: ParsedData): string {
+export function convertToCSV(data: ParsedData): string {
   const escape = (val: string) => {
-    if (val.includes(',') || val.includes('"') || val.includes('\n')) {
+    if (/[",\r\n]/.test(val) || val !== val.trim()) {
       return '"' + val.replace(/"/g, '""') + '"';
     }
     return val;
@@ -391,6 +425,15 @@ function convertData(data: ParsedData, filePath: string, targetFormat: string): 
   }
 
   const outputPath = path.join(dir, baseName + outputExt);
+
+  if (fs.existsSync(outputPath)) {
+    printError(`Output file already exists: ${colors.file(outputPath)}`);
+    printInfo('Nothing was written. Move or delete the existing file first, then run the conversion again:');
+    printInfo(`  mv "${outputPath}" "${outputPath}.bak"`);
+    console.log();
+    process.exit(1);
+    return;
+  }
 
   console.log(commandHeader('Orion Data Converter', [
     ['Source', colors.file(resolvedPath)],

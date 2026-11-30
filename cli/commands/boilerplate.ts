@@ -873,8 +873,10 @@ export async function boilerplateCommand(
   }
 
   // Write files
+  // Only --force overwrites. --yes answers prompts; it is not permission to
+  // replace a project's package.json or README.
   const { created, skipped } = writeTemplateFiles(templateKey, outputDir, {
-    force: options?.force || pipelineOpts.yes,
+    force: options?.force,
   });
 
   // Summary

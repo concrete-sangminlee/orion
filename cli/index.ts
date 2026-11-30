@@ -15,9 +15,10 @@ import { Command } from 'commander';
 import chalk from 'chalk';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { printBanner, colors, printError, printInfo } from './utils.js';
+import { printBanner, colors, printError, printInfo, trackUsage } from './utils.js';
 import { suggestCommands } from './suggest.js';
-import { setPipelineOptions } from './pipeline.js';
+import { getPipelineOptions, setActiveCommandName, setPipelineOptions } from './pipeline.js';
+import { recordCommand } from './commands/history.js';
 import { errorDisplay, palette } from './ui.js';
 
 // ─── ESM compatibility ──────────────────────────────────────────────────────
@@ -25,86 +26,31 @@ import { errorDisplay, palette } from './ui.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// ─── Version Check (non-blocking) ───────────────────────────────────────────
-
 const CURRENT_VERSION = '2.2.0';
-const PACKAGE_NAME = 'orion-ide';
-const VERSION_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
-interface VersionCheckCache {
-  lastCheck: number;
-  latestVersion: string | null;
+// ─── Usage records (orion history, orion metrics, costs) ────────────────────
+
+/** "session resume", "plugin install", "ask": the command as typed, without the program name. */
+function commandPath(command: Command): string {
+  const names: string[] = [];
+  for (let c: Command | null = command; c && c.parent; c = c.parent) names.unshift(c.name());
+  return names.join(' ') || command.name();
 }
 
-async function checkForUpdates(): Promise<void> {
-  try {
-    const fs = await import('fs');
-    const path = await import('path');
-    const os = await import('os');
+let usageRecorded = false;
 
-    const cacheDir = path.join(os.homedir(), '.orion');
-    const cacheFile = path.join(cacheDir, 'version-check.json');
-
-    // Read cache
-    let cache: VersionCheckCache | null = null;
-    try {
-      if (fs.existsSync(cacheFile)) {
-        cache = JSON.parse(fs.readFileSync(cacheFile, 'utf-8'));
-      }
-    } catch {
-      // Ignore corrupted cache
-    }
-
-    // Skip if checked recently
-    if (cache && Date.now() - cache.lastCheck < VERSION_CHECK_INTERVAL_MS) {
-      if (cache.latestVersion && cache.latestVersion !== CURRENT_VERSION) {
-        printUpdateNotice(cache.latestVersion);
-      }
-      return;
-    }
-
-    // Fetch latest version from npm (with short timeout)
-    const { execSync } = await import('child_process');
-    let latestVersion: string | null = null;
-    try {
-      latestVersion = execSync(`npm view ${PACKAGE_NAME} version`, {
-        timeout: 5000,
-        encoding: 'utf-8',
-        stdio: ['pipe', 'pipe', 'pipe'],
-      }).trim();
-    } catch {
-      // Network error or npm not available - silently skip
-      latestVersion = null;
-    }
-
-    // Write cache
-    try {
-      if (!fs.existsSync(cacheDir)) {
-        fs.mkdirSync(cacheDir, { recursive: true });
-      }
-      const newCache: VersionCheckCache = {
-        lastCheck: Date.now(),
-        latestVersion,
-      };
-      fs.writeFileSync(cacheFile, JSON.stringify(newCache, null, 2));
-    } catch {
-      // Ignore write errors
-    }
-
-    // Show notice if newer version is available
-    if (latestVersion && latestVersion !== CURRENT_VERSION) {
-      printUpdateNotice(latestVersion);
-    }
-  } catch {
-    // Never let version check break the CLI
-  }
-}
-
-function printUpdateNotice(latestVersion: string): void {
-  console.log();
-  console.log(
-    chalk.yellow(`  Update available: ${CURRENT_VERSION} \u2192 ${latestVersion}. Run: npm i -g ${PACKAGE_NAME}`)
-  );
+/**
+ * Count the command for `orion metrics`, name it in cost records, and add it
+ * to `orion history` with its exit code when the process ends (most failure
+ * paths call process.exit directly, so a postAction hook would miss them).
+ */
+function recordUsage(name: string): void {
+  setActiveCommandName(name);
+  if (usageRecorded) return;
+  usageRecorded = true;
+  trackUsage(name);
+  const args = process.argv.slice(2);
+  process.once('exit', (code) => recordCommand(name, args, code ?? 0));
 }
 
 // ─── Error Handler Factory ──────────────────────────────────────────────────
@@ -142,8 +88,9 @@ program
     printBanner();
     return '';
   })
-  .hook('preAction', () => {
+  .hook('preAction', async (_program, actionCommand) => {
     const opts = program.opts();
+    recordUsage(commandPath(actionCommand));
     setPipelineOptions({
       json: opts.json || false,
       yes: opts.yes || false,
@@ -151,6 +98,11 @@ program
       quiet: opts.quiet || false,
       dryRun: opts.dryRun || false,
     });
+    if (opts.systemPrompt) {
+      // Loaded only when needed: the AI client pulls in both provider SDKs.
+      const { setSystemPromptOverride } = await import('./ai-client.js');
+      setSystemPromptOverride(opts.systemPrompt);
+    }
   });
 
 // ─── Core Commands ───────────────────────────────────────────────────────────
@@ -765,12 +717,11 @@ program
 
 program
   .command('undo')
-  .description('Undo last file change (restore from backup or checkpoint)')
+  .description('Undo last file change (restore from backup)')
   .option('--list', 'List available backups')
   .option('--file <file>', 'Undo a specific file')
   .option('--clean', 'Remove old backups (older than 7 days)')
-  .option('--checkpoint', 'List and restore workspace checkpoints (multi-file undo)')
-  .action(async (options: { list?: boolean; file?: string; clean?: boolean; checkpoint?: boolean }) => {
+  .action(async (options: { list?: boolean; file?: string; clean?: boolean }) => {
     try {
       const { undoCommand } = await import('./commands/undo.js');
       await undoCommand(options);
@@ -977,7 +928,7 @@ program
   .command('learn')
   .description('Analyze codebase patterns and generate .orion/patterns.md for AI accuracy')
   .option('--update', 'Update patterns from recent changes instead of full re-analysis')
-  .option('--auto', 'Enable auto-learn mode: detect and record patterns from AI interactions')
+  .option('--auto', 'Create .orion/patterns.md for conventions to add by hand (automatic detection is not available)')
   .action(async (options: { update?: boolean; auto?: boolean }) => {
     try {
       const { learnCommand } = await import('./commands/learn.js');
@@ -1281,8 +1232,8 @@ program
 
 program
   .command('update')
-  .description('Check for updates and install latest version')
-  .option('--check', 'Check only, do not install')
+  .description('Show how to update Orion (installed from source)')
+  .option('--check', 'Same as without it; kept for compatibility')
   .action(async (options: { check?: boolean }) => {
     try {
       const { updateCommand } = await import('./commands/update.js');
@@ -1299,7 +1250,9 @@ program
   .action(async (options: { json?: boolean }) => {
     try {
       const { versionCommand } = await import('./commands/version.js');
-      await versionCommand({ json: options.json });
+      // `--json` is also a program-level flag, which commander gives to the
+      // program, so `orion info --json` arrives here as a pipeline option.
+      await versionCommand({ json: options.json || getPipelineOptions().json });
     } catch (err: any) {
       handleCommandError(err, 'info');
     }
@@ -1461,7 +1414,6 @@ function showQuickReference(): void {
   console.log(palette.violet.bold('  Safety'));
   console.log();
   console.log(cmd('orion undo', '', 'Undo last file change'));
-  console.log(cmd('orion undo', '--checkpoint', 'Restore a workspace checkpoint'));
   console.log(cmd('orion status', '', 'Show environment status'));
   console.log(cmd('orion doctor', '', 'Full health check'));
   console.log(cmd('orion clean', '', 'Interactive cleanup'));
@@ -1522,7 +1474,7 @@ function showQuickReference(): void {
   console.log(palette.violet.bold('  Extensibility'));
   console.log();
   console.log(cmd('orion plugin', 'list', 'List installed plugins'));
-  console.log(cmd('orion plugin', 'install ./p.js', 'Install a local plugin'));
+  console.log(cmd('orion plugin', 'install ./p.cjs', 'Install a local plugin (.cjs, .mjs or .js)'));
   console.log(cmd('orion plugin', 'remove <name>', 'Remove an installed plugin'));
   console.log(cmd('orion plugin', 'create <name>', 'Scaffold a new plugin'));
   console.log(cmd('orion api', '<query>', 'Look up API documentation'));
@@ -1592,9 +1544,11 @@ program.on('command:*', async (operands: string[]) => {
 
     if (expansion) {
       // Rebuild argv: replace the alias with the expanded command tokens
-      const expandedTokens = expansion.split(/\s+/);
-      const remainingArgs = process.argv.slice(3); // args after the alias name
-      const newArgv = [process.argv[0], process.argv[1], ...expandedTokens, ...remainingArgs];
+      // Replace the alias where it stands, so global flags before it
+      // (`orion --quiet r a.txt`) are kept and not passed to the command.
+      const expandedTokens = expansion.split(/\s+/).filter(Boolean);
+      const at = process.argv.indexOf(unknownCmd, 2);
+      const newArgv = [...process.argv.slice(0, at), ...expandedTokens, ...process.argv.slice(at + 1)];
 
       console.log(chalk.dim(`  Alias: ${unknownCmd} => ${expansion}`));
       console.log();
@@ -1635,12 +1589,7 @@ program.on('command:*', async (operands: string[]) => {
 
 const run = process.argv.length <= 2 ? Promise.resolve(showQuickReference()) : program.parseAsync(process.argv);
 
-run.then(() => {
-  // Non-blocking version check after command execution
-  checkForUpdates().catch(() => {
-    // Silently ignore version check failures
-  });
-}).catch((err: unknown) => {
+run.catch((err: unknown) => {
   // Commander handles known errors and exits itself; anything reaching here is
   // an unhandled rejection from a command handler. Print a friendly message
   // instead of dumping a raw stack and an "unhandled rejection" warning.

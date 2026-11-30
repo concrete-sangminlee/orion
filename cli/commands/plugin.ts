@@ -8,7 +8,7 @@
  *
  * Usage:
  *   orion plugin list                      # List installed plugins
- *   orion plugin install ./my-plugin.js    # Install a local plugin
+ *   orion plugin install ./my-plugin.cjs   # Install a local plugin (.cjs, .mjs or .js)
  *   orion plugin remove my-plugin          # Remove a plugin
  *   orion plugin create my-plugin          # Scaffold a new plugin
  */
@@ -16,6 +16,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { pathToFileURL } from 'url';
 import {
   colors,
   ensureConfigDir,
@@ -79,7 +80,16 @@ function saveRegistry(registry: PluginRegistry): void {
   fs.writeFileSync(PLUGIN_REGISTRY_FILE, JSON.stringify(registry, null, 2), 'utf-8');
 }
 
+// .cjs and .mjs fix the module format whatever the nearest package.json says;
+// .js follows the "type" of the package it sits in.
+const PLUGIN_EXTENSIONS = ['.cjs', '.mjs', '.js'];
+
+/** Path of an installed plugin's file, or of a new `.js` one if none is installed. */
 function getPluginPath(name: string): string {
+  for (const ext of PLUGIN_EXTENSIONS) {
+    const candidate = path.join(PLUGINS_DIR, `${name}${ext}`);
+    if (fs.existsSync(candidate)) return candidate;
+  }
   return path.join(PLUGINS_DIR, `${name}.js`);
 }
 
@@ -139,7 +149,7 @@ async function listPlugins(): Promise<void> {
 
   if (registry.plugins.length === 0) {
     console.log(statusLine('i', palette.dim('No plugins installed.')));
-    console.log(`  ${palette.dim('Install a plugin: orion plugin install ./my-plugin.js')}`);
+    console.log(`  ${palette.dim('Install a plugin: orion plugin install ./my-plugin.cjs')}`);
     console.log(`  ${palette.dim('Create a plugin:  orion plugin create my-plugin')}`);
     console.log();
     return;
@@ -181,32 +191,39 @@ async function installPlugin(source: string): Promise<void> {
   ]));
 
   const resolvedSource = path.resolve(source);
+  const sourceExt = path.extname(resolvedSource).toLowerCase();
 
   // Validate source file exists
   if (!fs.existsSync(resolvedSource)) {
     console.log(`  ${colors.error('File not found:')} ${resolvedSource}`);
-    console.log(`  ${palette.dim('Provide a path to a valid .js plugin file.')}`);
+    console.log(`  ${palette.dim('Provide a path to a valid .cjs, .mjs or .js plugin file.')}`);
     console.log();
+    process.exitCode = 1;
     return;
   }
 
-  if (!resolvedSource.endsWith('.js')) {
-    console.log(`  ${colors.error('Plugin must be a .js file:')} ${resolvedSource}`);
-    console.log(`  ${palette.dim('Plugin files must have a .js extension.')}`);
+  if (!PLUGIN_EXTENSIONS.includes(sourceExt)) {
+    console.log(`  ${colors.error('Plugin must be a JavaScript file:')} ${resolvedSource}`);
+    console.log(`  ${palette.dim('Plugin files must have a .cjs, .mjs or .js extension.')}`);
     console.log();
+    process.exitCode = 1;
     return;
   }
 
   // Load and validate the plugin
   let pluginModule: any;
   try {
-    // Use dynamic require for JS files
-    const fileUrl = 'file:///' + resolvedSource.replace(/\\/g, '/');
-    pluginModule = await import(fileUrl);
+    pluginModule = await import(pathToFileURL(resolvedSource).href);
   } catch (err: any) {
     console.log(`  ${colors.error('Failed to load plugin:')} ${err.message}`);
-    console.log(`  ${palette.dim('Ensure the plugin file is valid JavaScript.')}`);
+    if (sourceExt === '.js') {
+      console.log(`  ${palette.dim('A .js file is loaded as ESM or CommonJS depending on the nearest package.json "type".')}`);
+      console.log(`  ${palette.dim('Rename a CommonJS plugin (module.exports) to .cjs, or an ESM one (export default) to .mjs.')}`);
+    } else {
+      console.log(`  ${palette.dim('Ensure the plugin file is valid JavaScript.')}`);
+    }
     console.log();
+    process.exitCode = 1;
     return;
   }
 
@@ -215,6 +232,7 @@ async function installPlugin(source: string): Promise<void> {
     console.log();
     console.log(`  ${palette.dim('Plugin must export: { name, description, commands: [{ name, description, action }] }')}`);
     console.log();
+    process.exitCode = 1;
     return;
   }
 
@@ -227,14 +245,19 @@ async function installPlugin(source: string): Promise<void> {
     registry.plugins.splice(existingIdx, 1);
   }
 
-  // Copy plugin to plugins directory
+  // Copy plugin to plugins directory, keeping its extension (and so its module format)
   ensurePluginsDir();
-  const destPath = getPluginPath(manifest.name);
+  const destPath = path.join(PLUGINS_DIR, `${manifest.name}${sourceExt}`);
   try {
+    for (const ext of PLUGIN_EXTENSIONS) {
+      const stale = path.join(PLUGINS_DIR, `${manifest.name}${ext}`);
+      if (stale !== destPath && fs.existsSync(stale)) fs.unlinkSync(stale);
+    }
     fs.copyFileSync(resolvedSource, destPath);
   } catch (err: any) {
     console.log(`  ${colors.error('Failed to copy plugin:')} ${err.message}`);
     console.log();
+    process.exitCode = 1;
     return;
   }
 
@@ -323,7 +346,7 @@ async function createPlugin(name: string): Promise<void> {
   }
 
   const outputDir = path.resolve(safeName + '-plugin');
-  const outputFile = path.join(outputDir, 'index.js');
+  const outputFile = path.join(outputDir, 'index.cjs'); // CommonJS even inside a "type": "module" package
 
   if (fs.existsSync(outputDir)) {
     console.log(`  ${colors.error('Directory already exists:')} ${outputDir}`);
@@ -339,7 +362,7 @@ async function createPlugin(name: string): Promise<void> {
  * Orion Plugin: ${safeName}
  *
  * This is a template for an Orion CLI plugin.
- * Install with: orion plugin install ./${safeName}-plugin/index.js
+ * Install with: orion plugin install ./${safeName}-plugin/index.cjs
  *
  * Plugin API:
  *   - name: unique plugin identifier (used as command prefix)
@@ -389,7 +412,7 @@ A custom plugin for the Orion CLI.
 ## Installation
 
 \`\`\`bash
-orion plugin install ./${safeName}-plugin/index.js
+orion plugin install ./${safeName}-plugin/index.cjs
 \`\`\`
 
 ## Commands
@@ -401,9 +424,9 @@ orion plugin install ./${safeName}-plugin/index.js
 
 ## Development
 
-1. Edit \`index.js\` to add your custom commands
+1. Edit \`index.cjs\` to add your custom commands
 2. Each command needs: \`name\`, \`description\`, and \`action\` (async function)
-3. Reinstall after changes: \`orion plugin install ./index.js\`
+3. Reinstall after changes: \`orion plugin install ./index.cjs\`
 
 ## Plugin API
 
@@ -437,7 +460,7 @@ module.exports = {
   console.log();
   console.log(`    ${palette.violet.bold('Next steps:')}`);
   console.log(`      1. Edit ${colors.file(outputFile)} to add your commands`);
-  console.log(`      2. Install: ${colors.command(`orion plugin install ./${safeName}-plugin/index.js`)}`);
+  console.log(`      2. Install: ${colors.command(`orion plugin install ./${safeName}-plugin/index.cjs`)}`);
   console.log(`      3. Use:    ${colors.command(`orion ${safeName}:hello`)}`);
   console.log();
 }
@@ -479,12 +502,12 @@ export async function executePluginCommand(fullCommand: string, args: string[]):
   const pluginPath = getPluginPath(pluginName);
   if (!fs.existsSync(pluginPath)) {
     console.log(`  ${colors.error('Plugin file not found.')} Try reinstalling: ${colors.command(`orion plugin install <source>`)}`);
+    process.exitCode = 1;
     return true;
   }
 
   try {
-    const fileUrl = 'file:///' + pluginPath.replace(/\\/g, '/');
-    const mod = await import(fileUrl);
+    const mod = await import(pathToFileURL(pluginPath).href);
     const plugin = mod.default || mod;
 
     const cmd = plugin.commands?.find((c: any) => c.name === commandName);
@@ -492,9 +515,11 @@ export async function executePluginCommand(fullCommand: string, args: string[]):
       await cmd.action(...args);
     } else {
       console.log(`  ${colors.error('Command action not found in plugin file.')}`);
+      process.exitCode = 1;
     }
   } catch (err: any) {
     console.log(`  ${colors.error('Plugin execution error:')} ${err.message}`);
+    process.exitCode = 1;
   }
 
   return true;
@@ -517,7 +542,7 @@ export async function pluginCommand(
       if (!target) {
         console.log();
         console.log(`  ${colors.error('Plugin path is required.')}`);
-        console.log(`  ${palette.dim('Usage: orion plugin install ./my-plugin.js')}`);
+        console.log(`  ${palette.dim('Usage: orion plugin install ./my-plugin.cjs')}`);
         console.log();
         process.exit(1);
       }
@@ -556,11 +581,11 @@ export async function pluginCommand(
       console.log();
       console.log(`  ${palette.violet.bold('Available actions:')}`);
       console.log(`    ${palette.dim('list')}       List installed plugins`);
-      console.log(`    ${palette.dim('install')}    Install a plugin from a .js file`);
+      console.log(`    ${palette.dim('install')}    Install a plugin from a .cjs, .mjs or .js file`);
       console.log(`    ${palette.dim('remove')}     Remove an installed plugin`);
       console.log(`    ${palette.dim('create')}     Scaffold a new plugin template`);
       console.log();
-      console.log(`  ${palette.dim('Example: orion plugin install ./my-plugin.js')}`);
+      console.log(`  ${palette.dim('Example: orion plugin install ./my-plugin.cjs')}`);
       console.log();
       process.exit(1);
   }

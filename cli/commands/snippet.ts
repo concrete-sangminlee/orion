@@ -11,6 +11,7 @@
  *   orion snippet generate "Express error handler"  # AI generates snippet
  */
 
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -61,16 +62,41 @@ function ensureSnippetsDir(): void {
   }
 }
 
-function nameToId(name: string): string {
-  return name
+/**
+ * File-safe id for a snippet name. Letters and digits of any script are kept
+ * (so "인증 미들웨어" and "認証" get distinct ids); a name with none at all
+ * falls back to a short hash of the name.
+ */
+export function nameToId(name: string): string {
+  const slug = name
+    .normalize('NFC')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '')
-    .substring(0, 60);
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/^-|-$/g, '');
+  const id = Array.from(slug).slice(0, 60).join('').replace(/-$/, '');
+  return id || `snippet-${crypto.createHash('sha256').update(name).digest('hex').slice(0, 8)}`;
 }
 
 function getSnippetPath(id: string): string {
   return path.join(SNIPPETS_DIR, `${id}.json`);
+}
+
+/**
+ * If saving `name` under `id` would overwrite a different snippet, print why
+ * and return true. Saving again under the same name updates the snippet.
+ */
+function refuseIdConflict(id: string, name: string): boolean {
+  if (!fs.existsSync(getSnippetPath(id))) return false;
+  const existing = loadSnippet(id);
+  if (existing && existing.name.toLowerCase() === name.toLowerCase()) return false;
+
+  const existingName = existing?.name ?? id;
+  console.log();
+  console.log(`  ${colors.error('A different snippet already uses this id:')} "${existingName}" (${id})`);
+  console.log(`  ${palette.dim(`Nothing was saved. Choose another name, or delete it first: orion snippet delete "${existingName}"`)}`);
+  console.log();
+  process.exitCode = 1;
+  return true;
 }
 
 function saveSnippet(snippet: Snippet): void {
@@ -210,6 +236,7 @@ async function saveAction(name: string, options: SnippetOptions): Promise<void> 
 
   const language = detectLanguage(resolvedFile);
   const id = nameToId(name);
+  if (refuseIdConflict(id, name)) return;
   const now = new Date().toISOString();
 
   const tags: string[] = [language];
@@ -393,6 +420,7 @@ Output ONLY the code, wrapped in a markdown code block with the language specifi
 
         // Auto-save the generated snippet
         const id = nameToId(description);
+        if (refuseIdConflict(id, description)) return;
         const now = new Date().toISOString();
 
         const snippet: Snippet = {
