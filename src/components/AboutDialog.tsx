@@ -5,7 +5,7 @@ import {
   Copy,
   Check,
   ExternalLink,
-  Github,
+  FolderGit2,
   FileText,
   Scale,
   Bug,
@@ -50,7 +50,7 @@ const LINES: [number, number][] = [
 
 /* ── Links (the repository declared in package.json) ─────────────── */
 const LINKS = [
-  { label: 'GitHub',        icon: Github,   url: PROJECT_LINKS.repository },
+  { label: 'GitHub',        icon: FolderGit2, url: PROJECT_LINKS.repository },
   { label: 'License',       icon: Scale,    url: PROJECT_LINKS.license },
   { label: 'Release Notes', icon: FileText, url: PROJECT_LINKS.releases },
   { label: 'Report Issue',  icon: Bug,      url: PROJECT_LINKS.issues },
@@ -612,7 +612,7 @@ function LinkRow({
   onClick,
 }: {
   label: string
-  icon: typeof Github
+  icon: typeof FolderGit2
   onClick: () => void
 }) {
   return (
