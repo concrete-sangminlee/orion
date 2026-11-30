@@ -334,7 +334,7 @@ Ollama works out of the box with no API key. Run `orion config` for API key setu
 | Terminal | @xterm/xterm 6 · node-pty |
 | State | Zustand 5 (17 stores) |
 | Styling | TailwindCSS v4 |
-| Build | Vite 6 · esbuild |
+| Build | Vite 8 (Rolldown) · esbuild for the CLI |
 | AI | Anthropic SDK · OpenAI SDK · Ollama API |
 | Packaging | electron-builder 26 |
 

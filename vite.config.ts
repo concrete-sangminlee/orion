@@ -18,8 +18,9 @@ export default defineConfig({
     // Production source maps for debugging
     sourcemap: true,
 
-    // Use esbuild for minification (faster than terser)
-    minify: 'esbuild',
+    // Oxc (Vite's default). Vite minifies worker bundles only with 'oxc', so
+    // 'esbuild' here left the Monaco workers unminified.
+    minify: 'oxc',
 
     // Target modern browsers for smaller output
     target: 'esnext',
@@ -42,27 +43,24 @@ export default defineConfig({
         chunkFileNames: 'assets/[name]-[hash].js',
         assetFileNames: 'assets/[name]-[hash][extname]',
 
-        manualChunks: {
-          // Core framework
-          'react-vendor': ['react', 'react-dom'],
-
-          // State management
-          'zustand': ['zustand'],
-
-          // Icons
-          'lucide': ['lucide-react'],
-
-          // Editor shell - keep React bindings cacheable without forcing an empty Monaco chunk
-          'monaco-react': ['@monaco-editor/react'],
-
-          // Terminal emulator + addons
-          'xterm': ['@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-web-links', '@xterm/addon-search'],
+        // Long-lived vendor chunks that stay cached across app updates.
+        // (Rolldown takes the function form only.)
+        manualChunks(id: string) {
+          const pkg = /node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(id)?.[1]
+          if (!pkg) return undefined
+          if (pkg === 'react' || pkg === 'react-dom' || pkg === 'scheduler') return 'react-vendor'
+          if (pkg === 'zustand') return 'zustand'
+          if (pkg === 'lucide-react') return 'lucide'
+          // Editor shell: keep the React bindings cacheable without forcing an empty Monaco chunk.
+          if (pkg === '@monaco-editor/react' || pkg === '@monaco-editor/loader') return 'monaco-react'
+          if (pkg.startsWith('@xterm/')) return 'xterm'
+          return undefined
         },
       },
     },
   },
-  css: {
-    devSourcemap: true,
+  dev: {
+    sourcemap: { js: true, css: true },
   },
   optimizeDeps: {
     // Pre-bundle heavy deps for faster dev startup and HMR
@@ -137,7 +135,7 @@ export default defineConfig({
               lib: false,
               rollupOptions: {
                 input: 'electron/preload.ts',
-                output: { format: 'cjs', entryFileNames: 'preload.cjs', inlineDynamicImports: true },
+                output: { format: 'cjs', entryFileNames: 'preload.cjs', codeSplitting: false },
               },
             },
           },
@@ -150,8 +148,8 @@ export default defineConfig({
   ],
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, 'src'),
-      '@shared': path.resolve(__dirname, 'shared'),
+      '@': path.resolve(import.meta.dirname, 'src'),
+      '@shared': path.resolve(import.meta.dirname, 'shared'),
     },
   },
 })
