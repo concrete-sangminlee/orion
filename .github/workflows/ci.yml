@@ -72,7 +72,7 @@ jobs:
       - run: npx electron-builder --config electron-builder.yml --linux dir --publish never
       - run: ORION_E2E_APP="$(ls release/*/linux-unpacked/orion-ide)" xvfb-run -a npm run test:e2e
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: electron-smoke
           path: e2e-artifacts/
