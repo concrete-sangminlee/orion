@@ -57,9 +57,6 @@ export default defineConfig({
 
           // Terminal emulator + addons
           'xterm': ['@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-web-links', '@xterm/addon-search'],
-
-          // AI SDKs
-          'ai-sdk': ['react-syntax-highlighter'],
         },
       },
     },
@@ -122,7 +119,7 @@ export default defineConfig({
             build: {
               outDir: 'dist-electron',
               rollupOptions: {
-                external: ['node-pty', 'electron-store', 'chokidar', '@anthropic-ai/sdk', 'openai'],
+                external: ['node-pty', 'electron-store', 'chokidar', '@anthropic-ai/sdk'],
               },
             },
           },

@@ -12,7 +12,6 @@ import {
   Terminal, AlertTriangle, FileOutput, Plus, X, Trash2,
   ChevronDown, Columns2, Ban,
 } from 'lucide-react'
-import { v4 as uuid } from 'uuid'
 
 // Debug Console and Ports tabs were removed: they showed canned data and had
 // no debugger or port-scanning backend.
@@ -224,7 +223,7 @@ export default function BottomPanel() {
 
   /* ── Terminal state ─────────────────────────────────── */
   const [terminals, setTerminals] = useState<TermInstance[]>([
-    { id: uuid(), name: 'Terminal 1' },
+    { id: crypto.randomUUID(), name: 'Terminal 1' },
   ])
   const [activeTerminal, setActiveTerminal] = useState<string>(() => terminals[0]?.id || '')
   const [showProfileMenu, setShowProfileMenu] = useState(false)
@@ -258,7 +257,7 @@ export default function BottomPanel() {
     const num = terminals.length + 1
     const name = task ? task.name : profile ? `${profile.name} ${num}` : `Terminal ${num}`
     const t: TermInstance = {
-      id: uuid(),
+      id: crypto.randomUUID(),
       name,
       profileId: profile?.id,
       shellPath: profile?.shellPath,
@@ -283,7 +282,7 @@ export default function BottomPanel() {
         ? prev.filter(t => t.id !== id)
         : next
       if (finalNext.length === 0) {
-        const t: TermInstance = { id: uuid(), name: 'Terminal 1' }
+        const t: TermInstance = { id: crypto.randomUUID(), name: 'Terminal 1' }
         setActiveTerminal(t.id)
         return [t]
       }
@@ -299,7 +298,7 @@ export default function BottomPanel() {
     const parentId = current.splitParentId || current.id
     const num = terminals.length + 1
     const t: TermInstance = {
-      id: uuid(),
+      id: crypto.randomUUID(),
       name: `Terminal ${num}`,
       splitParentId: parentId,
     }

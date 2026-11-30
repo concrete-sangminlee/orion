@@ -1,5 +1,4 @@
 import { create } from 'zustand'
-import { v4 as uuid } from 'uuid'
 import type { ChatMessage } from '@shared/types'
 import type { OmoChatTurn } from '@shared/ipc-contract'
 import { useChatHistoryStore } from './chatHistory'
@@ -122,8 +121,8 @@ export const useChatStore = create<ChatStore>((set, get) => {
         earlier = messages.slice(0, index)
       }
 
-      const requestId = uuid()
-      const updated: ChatMessage[] = [...earlier, { id: uuid(), role: 'user', content: text, timestamp: Date.now() }]
+      const requestId = crypto.randomUUID()
+      const updated: ChatMessage[] = [...earlier, { id: crypto.randomUUID(), role: 'user', content: text, timestamp: Date.now() }]
       set({ messages: updated, pendingTurn: { requestId, replyId: null } })
       syncToHistory(updated)
       window.api.omoSend({
@@ -149,7 +148,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
     beginReply: (requestId, agentName) => {
       const turn = get().pendingTurn
       if (turn?.requestId !== requestId || turn.replyId) return
-      const replyId = uuid()
+      const replyId = crypto.randomUUID()
       set({ pendingTurn: { ...turn, replyId } })
       get().addMessage({ id: replyId, role: 'assistant', content: '', agentName, timestamp: Date.now() })
     },
@@ -168,7 +167,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
       // non-streamed answer (or the error), not the partial chunks.
       const reply = { content, agentName, model }
       if (turn.replyId) updateReply(turn.replyId, (m) => ({ ...m, ...reply }))
-      else get().addMessage({ id: uuid(), role: 'assistant', timestamp: Date.now(), ...reply })
+      else get().addMessage({ id: crypto.randomUUID(), role: 'assistant', timestamp: Date.now(), ...reply })
     },
 
     recordUsage: (inputTokens: number, outputTokens: number) => {

@@ -137,6 +137,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `CHANGELOG.md` and `SECURITY.md` are now shipped in the published npm tarball via the `files` manifest.
 
 ### Changed
+- **The packaged app is 92% smaller: `app.asar` went from 232 MB to 19 MB.** Monaco, React, xterm, lucide and the other renderer libraries were packaged twice, once bundled in `dist/` and again as `node_modules`, and the CLI's dependencies (inquirer, rxjs, openai, highlight.js, …) were packaged though the app never loads them. Only what the main process loads at runtime (`electron-store`, `chokidar`, `@anthropic-ai/sdk`, `node-pty`) is a production dependency now, and source maps stay out of the package.
+- **The CLI is a single self-contained file.** `dist-cli/index.mjs` bundles its dependencies, so it runs without `node_modules` and starts about twice as fast (225 ms instead of 458 ms for `orion --version`).
+- Chat code blocks use Prism with 33 registered languages instead of all ~300: the chat panel's code went from 751 kB to 238 kB. `uuid` is replaced by the built-in `crypto.randomUUID()`.
 - Inline AI edit is Ctrl+I (as in VS Code) instead of Ctrl+K.
 - Ctrl+Shift+S is Save As, as the menus show it (it ran a second copy of Save All).
 - "Check for Updates" opens the releases page; the previous check waited two seconds and always reported that no update was available.
