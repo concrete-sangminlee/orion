@@ -26,13 +26,12 @@ import MarkdownPreview, { markdownPreviewStyles } from '@/components/MarkdownPre
 import JsonTreeViewer from '@/components/JsonTreeViewer'
 import CsvTableViewer from '@/components/CsvTableViewer'
 import {
-  Zap, FolderOpen, MessageSquare, Terminal, Command,
-  ChevronRight, ChevronDown, FilePlus, Loader2, Keyboard, Clock,
-  Search, Settings, GitBranch, Columns, Sparkles,
+  ChevronRight, Loader2,
+  Search, Columns,
   FileText, ZoomIn, ZoomOut, Maximize2, Minimize2,
-  Image as ImageIcon, Folder, File, Hash, Box, Braces, Type as TypeIcon,
+  Image as ImageIcon, Hash, Box, Braces, Type as TypeIcon,
   Upload, Rows2, Link2, Link2Off, X, GitCompare, Eye,
-  GripVertical, GripHorizontal, MoreVertical, Table,
+  GripVertical, GripHorizontal, Table,
 } from 'lucide-react'
 import { useEditorStore as useBreadcrumbEditorStore } from '@/store/editor'
 import { useFileStore } from '@/store/files'
@@ -161,9 +160,6 @@ export default function EditorPanel() {
   useEffect(() => {
     disposeModelsExcept(openFilePathsKey ? openFilePathsKey.split('\0') : [])
   }, [openFilePathsKey])
-  // Editor group management: track files in each group
-  const [group1Files, setGroup1Files] = useState<string[]>([])
-  const [group2Files, setGroup2Files] = useState<string[]>([])
   // Active pane tracking (1 = primary, 2 = split)
   const [activePane, setActivePane] = useState<1 | 2>(1)
   // Split ratio (0-1, proportion of first pane)
@@ -347,8 +343,6 @@ export default function EditorPanel() {
     setLensEditor(editor)
 
     // Register custom Monaco themes from the theme registry
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ;(window as any).monaco = monaco
     for (const t of useThemeStore.getState().themes) {
       if (t.monacoThemeData) {
         try { monaco.editor.defineTheme(t.monacoTheme, t.monacoThemeData) } catch { /* already defined */ }
@@ -1347,13 +1341,9 @@ export default function EditorPanel() {
       const other = openFilesRef.current.find((f) => f.path !== activeFilePathRef.current)
       const splitPath = other?.path || activeFilePathRef.current || null
       setSplitFilePath(splitPath)
-      setGroup1Files(activeFilePathRef.current ? [activeFilePathRef.current] : [])
-      setGroup2Files(splitPath ? [splitPath] : [])
     } else if (splitMode !== 'single') {
       setSplitMode('single')
       setSplitFilePath(null)
-      setGroup1Files([])
-      setGroup2Files([])
     }
   }, [splitMode])
 
@@ -1364,13 +1354,9 @@ export default function EditorPanel() {
       const other = openFilesRef.current.find((f) => f.path !== activeFilePathRef.current)
       const splitPath = other?.path || activeFilePathRef.current || null
       setSplitFilePath(splitPath)
-      setGroup1Files(activeFilePathRef.current ? [activeFilePathRef.current] : [])
-      setGroup2Files(splitPath ? [splitPath] : [])
     } else if (splitMode !== 'single') {
       setSplitMode('single')
       setSplitFilePath(null)
-      setGroup1Files([])
-      setGroup2Files([])
     }
   }, [splitMode])
 
@@ -1381,8 +1367,6 @@ export default function EditorPanel() {
     } else {
       setSplitMode('single')
       setSplitFilePath(null)
-      setGroup1Files([])
-      setGroup2Files([])
     }
   }, [splitMode, handleSplitRight])
 
@@ -1406,11 +1390,8 @@ export default function EditorPanel() {
   // request names the file (Open to the Side, a tab's Split, a tab dropped on
   // the edge): never guess it, and never close a split that is already open.
   const openInSplit = useCallback((mode: 'horizontal' | 'vertical', path: string) => {
-    const mainPath = useEditorStore.getState().activeFilePath
     setSplitMode(mode)
     setSplitFilePath(path)
-    setGroup1Files(mainPath ? [mainPath] : [])
-    setGroup2Files([path])
   }, [])
 
   // Ctrl+\ to toggle split editor
@@ -1512,28 +1493,16 @@ export default function EditorPanel() {
     setDiffDiskContent(null)
   }, [])
 
-  // Move tab from one group to another
+  // Move a tab between the main pane and the side pane. The side pane shows
+  // one file, so moving that file back to the main pane closes the split.
   const handleMoveTabToGroup = useCallback((filePath: string, targetGroup: 1 | 2) => {
     if (targetGroup === 2) {
-      setGroup1Files(prev => prev.filter(p => p !== filePath))
-      setGroup2Files(prev => prev.includes(filePath) ? prev : [...prev, filePath])
       setSplitFilePath(filePath)
-    } else {
-      setGroup2Files(prev => prev.filter(p => p !== filePath))
-      setGroup1Files(prev => prev.includes(filePath) ? prev : [...prev, filePath])
+    } else if (filePath === splitFilePath) {
+      setSplitMode('single')
+      setSplitFilePath(null)
     }
-    // If a group becomes empty, close the split
-    setTimeout(() => {
-      setGroup2Files(prev => {
-        if (prev.length === 0 && splitMode !== 'single') {
-          setSplitMode('single')
-          setSplitFilePath(null)
-          setGroup1Files([])
-        }
-        return prev
-      })
-    }, 0)
-  }, [splitMode])
+  }, [splitFilePath])
 
   // Sync scroll effect
   useEffect(() => {
@@ -2615,7 +2584,7 @@ export default function EditorPanel() {
                         <span style={{ color: 'var(--text-muted)', fontSize: 10, opacity: 0.6 }}>Ctrl+2</span>
                         {/* Close split button */}
                         <button
-                          onClick={(e) => { e.stopPropagation(); setSplitMode('single'); setSplitFilePath(null); setGroup1Files([]); setGroup2Files([]) }}
+                          onClick={(e) => { e.stopPropagation(); setSplitMode('single'); setSplitFilePath(null) }}
                           title="Close Split"
                           style={{
                             width: 18,
@@ -2930,10 +2899,6 @@ function findSymbolChainAtLine(symbols: BreadcrumbSymbol[], line: number): Bread
   return chain
 }
 
-function findSymbolAtLine(symbols: BreadcrumbSymbol[], line: number): BreadcrumbSymbol | null {
-  for (let i = symbols.length - 1; i >= 0; i--) { if (line >= symbols[i].line && line <= symbols[i].endLine) return symbols[i] }
-  return null
-}
 const symbolKindIcons: Record<string, typeof Hash> = { function: Hash, class: Box, interface: Braces, type: TypeIcon, variable: Hash, const: Hash, method: Hash, property: Hash }
 const symbolKindColors: Record<string, string> = { function: '#dcdcaa', class: '#4ec9b0', interface: '#4ec9b0', type: '#4ec9b0', variable: '#9cdcfe', const: '#4fc1ff', method: '#dcdcaa', property: '#9cdcfe' }
 

@@ -11,7 +11,6 @@
 
 import { askAI } from '../ai-client.js';
 import {
-  colors,
   printInfo,
   printError,
   printWarning,

@@ -13,15 +13,13 @@
 import chalk from 'chalk';
 import {
   colors,
-  printHeader,
   printInfo,
   printSuccess,
   printError,
-  printWarning,
   startSpinner,
   stopSpinner,
 } from '../utils.js';
-import { commandHeader, palette } from '../ui.js';
+import { commandHeader } from '../ui.js';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 

@@ -13,7 +13,6 @@ import * as path from 'path';
 import chalk from 'chalk';
 import {
   colors,
-  printHeader,
   printInfo,
   printSuccess,
   printWarning,
@@ -22,9 +21,8 @@ import {
   loadProjectContext,
   readFileContent,
   fileExists,
-  matchGlob,
 } from '../utils.js';
-import { commandHeader, divider, statusLine, palette, table as uiTable } from '../ui.js';
+import { commandHeader, divider, palette, table as uiTable } from '../ui.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -530,11 +528,9 @@ function listRules(): void {
       const fmMatch = raw.match(/^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/);
       let glob = '-';
       let description = '-';
-      let bodyPreview = '';
 
       if (fmMatch) {
         const fmBlock = fmMatch[1];
-        const body = fmMatch[2].trim();
         for (const line of fmBlock.split('\n')) {
           const colonIdx = line.indexOf(':');
           if (colonIdx === -1) continue;
@@ -546,9 +542,6 @@ function listRules(): void {
           if (key === 'glob' || key === 'pattern') glob = value;
           if (key === 'description') description = value;
         }
-        bodyPreview = body.substring(0, 60) + (body.length > 60 ? '...' : '');
-      } else {
-        bodyPreview = raw.trim().substring(0, 60) + (raw.trim().length > 60 ? '...' : '');
       }
 
       rows.push([

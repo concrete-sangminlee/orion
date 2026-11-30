@@ -17,7 +17,6 @@ import {
   colors,
   printInfo,
   printSuccess,
-  printWarning,
   printError,
 } from '../utils.js';
 import {
@@ -30,7 +29,6 @@ import {
   listCheckpoints,
   restoreCheckpoint,
   deleteCheckpoint,
-  type Checkpoint,
 } from '../checkpoint.js';
 import { getPipelineOptions } from '../pipeline.js';
 import { commandHeader, table as uiTable, divider, palette } from '../ui.js';

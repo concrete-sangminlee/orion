@@ -13,17 +13,14 @@ import chalk from 'chalk';
 import { askAI } from '../ai-client.js';
 import {
   colors,
-  printHeader,
   printInfo,
   printSuccess,
   printWarning,
   printError,
   startSpinner,
   stopSpinner,
-  getCurrentDirectoryContext,
-  loadProjectContext,
 } from '../utils.js';
-import { commandHeader, divider, statusLine, palette } from '../ui.js';
+import { commandHeader, divider, palette } from '../ui.js';
 import { renderMarkdown } from '../markdown.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────

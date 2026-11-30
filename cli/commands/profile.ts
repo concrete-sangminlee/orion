@@ -35,7 +35,6 @@ import {
   divider,
   palette,
   table as uiTable,
-  badge,
   keyValue,
   timeAgo,
 } from '../ui.js';
@@ -138,12 +137,6 @@ function setActiveProfileName(name: string): void {
 }
 
 // ─── Profile Display Helpers ────────────────────────────────────────────────
-
-function formatProviderInfo(config: OrionConfig): string {
-  const provider = config.provider || 'ollama';
-  const model = config.model || 'default';
-  return `${provider} / ${model}`;
-}
 
 function formatApiKeyStatus(config: OrionConfig): string {
   const keys: string[] = [];

@@ -9,12 +9,9 @@ import * as path from 'path';
 import inquirer from 'inquirer';
 import {
   colors,
-  printHeader,
-  printDivider,
   printInfo,
   printSuccess,
   printWarning,
-  printKeyValue,
   readConfig,
   writeConfig,
   getConfigPath,

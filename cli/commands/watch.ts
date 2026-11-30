@@ -6,17 +6,14 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import chalk from 'chalk';
 import type { FSWatcher } from 'chokidar';
-import { askAI, type AIStreamCallbacks } from '../ai-client.js';
+import { askAI } from '../ai-client.js';
 import {
   colors,
-  printHeader,
   printDivider,
   printInfo,
   printSuccess,
   printError,
-  printWarning,
   startSpinner,
   stopSpinner,
   readFileContent,
@@ -26,7 +23,7 @@ import {
   matchGlob,
 } from '../utils.js';
 import { renderMarkdown } from '../markdown.js';
-import { commandHeader, divider, statusLine, palette } from '../ui.js';
+import { commandHeader, divider, palette } from '../ui.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -153,7 +150,6 @@ async function handleFileChange(
   context: string,
   projectContext: string,
 ): Promise<void> {
-  const resolvedPath = path.resolve(filePath);
   const fileName = path.basename(filePath);
   const ext = path.extname(filePath);
 
@@ -189,20 +185,17 @@ async function handleFileChange(
   const spinner = startSpinner(`Running ${action} on ${fileName}...`);
 
   try {
-    let fullResponse = '';
     let firstToken = true;
 
     await askAI(systemPrompt, userMessage, {
-      onToken(token: string) {
+      onToken() {
         if (firstToken) {
           stopSpinner(spinner);
           firstToken = false;
         }
-        fullResponse += token;
       },
       onComplete(text: string) {
         if (firstToken) stopSpinner(spinner);
-        fullResponse = text;
         console.log();
         console.log(renderMarkdown(text));
       },

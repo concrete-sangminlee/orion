@@ -144,6 +144,12 @@ describe('registerSnippetCompletionProvider', () => {
     useSnippetStore.setState((s) => ({ userSnippets: [], snippets: s.snippets.filter((x) => x.isBuiltin) }))
   })
 
+  it('returns the id of the snippet it created', () => {
+    const id = useSnippetStore.getState().createSnippet({ name: 'Log', prefix: 'lg', body: 'console.log($1)', description: 'd', language: 'typescript' })
+    useSnippetStore.getState().createSnippet({ name: 'Other', prefix: 'ot', body: 'x', description: 'd', language: 'typescript' })
+    expect(useSnippetStore.getState().userSnippets.find((s) => s.id === id)?.name).toBe('Log')
+  })
+
   it('serves every language from one provider, using the model language', () => {
     useSnippetStore.getState().createSnippet({ name: 'Shebang', prefix: 'shebang', body: '#!/bin/sh', description: 'd', language: 'shell' })
     useSnippetStore.getState().createSnippet({ name: 'Any', prefix: 'todoany', body: 'TODO', description: 'd', language: 'global' })

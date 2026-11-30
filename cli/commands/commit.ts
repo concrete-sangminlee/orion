@@ -7,11 +7,7 @@ import inquirer from 'inquirer';
 import { askAI } from '../ai-client.js';
 import {
   colors,
-  printHeader,
-  printDivider,
   printInfo,
-  printSuccess,
-  printError,
   printWarning,
   startSpinner,
   stopSpinner,

@@ -4,7 +4,6 @@
  * Supports: JS->TS, Python2->3, Class->Hooks, Callbacks->Async/Await, and more.
  */
 
-import * as fs from 'fs';
 import * as path from 'path';
 import inquirer from 'inquirer';
 import { askAI } from '../ai-client.js';
@@ -211,7 +210,7 @@ export async function migrateCommand(filePath: string, options: MigrateCommandOp
     const fullResponse = getResponse();
 
     // Parse response: look for migration notes and separator
-    let migrationNotes: string[] = [];
+    const migrationNotes: string[] = [];
     let migratedContent: string;
 
     if (fullResponse.includes('---MIGRATED---')) {

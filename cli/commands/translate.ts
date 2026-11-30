@@ -94,7 +94,6 @@ async function translateFile(filePath: string, options: TranslateOptions): Promi
   // Read the source file
   const { content: originalContent, language: codeLang } = readFileContent(filePath);
   const lineCount = originalContent.split('\n').length;
-  const fileName = path.basename(filePath);
 
   console.log(commandHeader('Orion Code Translator', [
     ['File', colors.file(resolvedPath)],
@@ -140,7 +139,7 @@ async function translateFile(filePath: string, options: TranslateOptions): Promi
   console.log();
   console.log(`  ${colors.label('Preview (diff):')}`);
   console.log(divider('Changes'));
-  console.log(formatDiff(originalContent, cleanContent, fileName));
+  console.log(formatDiff(originalContent, cleanContent));
   console.log(divider('End'));
   console.log();
 

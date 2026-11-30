@@ -16,25 +16,20 @@ import {
   printInfo,
   printSuccess,
   printError,
-  printWarning,
   startSpinner,
   stopSpinner,
-  readFileContent,
   writeFileContent,
-  fileExists,
   loadProjectContext,
   getCurrentDirectoryContext,
   detectLanguage,
 } from '../utils.js';
-import { renderMarkdown } from '../markdown.js';
 import {
   createStreamHandler,
   createSilentStreamHandler,
   readAndValidateFile,
-  printFileInfo,
 } from '../shared.js';
 import { getPipelineOptions, jsonOutput } from '../pipeline.js';
-import { commandHeader, diffBlock, divider, palette, statusLine, box } from '../ui.js';
+import { commandHeader, diffBlock, palette, statusLine } from '../ui.js';
 import { createBackup } from '../backup.js';
 import inquirer from 'inquirer';
 

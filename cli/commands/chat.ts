@@ -26,7 +26,6 @@ import {
 import {
   colors,
   printHeader,
-  printDivider,
   printInfo,
   printSuccess,
   printWarning,
@@ -51,13 +50,12 @@ import {
   userMessageBox,
   aiResponseHeader,
   tokenCountFooter,
-  divider,
   errorDisplay,
   table as uiTable,
   providerBadge,
   palette,
 } from '../ui.js';
-import { fetchUrl, stripHtmlTags } from './fetch.js';
+import { fetchUrl } from './fetch.js';
 
 const SYSTEM_PROMPT = `You are Orion, an expert AI coding assistant running in a terminal CLI.
 You help developers with coding questions, debugging, architecture, and best practices.
@@ -1068,10 +1066,8 @@ ${colors.label('Model Shortcuts:')}
     }
 
     const spinner = startSpinner('Thinking...');
-    let firstToken = true;
-    let responseBuffer = '';
+    const firstToken = true;
 
-    const display = getProviderDisplay(activeProvider);
     const responseStart = new Date();
 
     try {
@@ -1082,9 +1078,6 @@ ${colors.label('Model Shortcuts:')}
       const messages: AIMessage[] = [effectiveSystem, ...history];
 
       await streamChat(messages, {
-        onToken(token: string) {
-          responseBuffer += token;
-        },
         onComplete(fullText: string) {
           stopSpinner(spinner);
 

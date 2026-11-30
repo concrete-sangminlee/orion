@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { execSync } from 'child_process';
+import { describe, it, expect, vi } from 'vitest';
 
 // ─── Mock Setup ──────────────────────────────────────────────────────────────
 
@@ -124,7 +125,6 @@ function formatDiff(original: string, modified: string): string {
 // isGitRepo
 function isGitRepo(cwd: string): boolean {
   try {
-    const { execSync } = require('child_process');
     execSync('git rev-parse --is-inside-work-tree', {
       encoding: 'utf-8',
       cwd,
@@ -355,7 +355,7 @@ describe('getCurrentDirectoryContext', () => {
     const cwd = process.cwd();
     const parts = cwd.replace(/\\/g, '/').split('/');
     const projectName = parts[parts.length - 1] || '';
-    let context = `Current directory: ${cwd}\nProject: ${projectName}\n`;
+    const context = `Current directory: ${cwd}\nProject: ${projectName}\n`;
     return context;
   }
 

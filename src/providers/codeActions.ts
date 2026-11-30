@@ -420,7 +420,7 @@ export function registerCodeActionProviders(monaco: Monaco) {
           if (/(['"`][^'"`]*['"`])\s*\+\s*\w+|\w+\s*\+\s*(['"`][^'"`]*['"`])/.test(rawExpr)) {
             // Parse concatenation parts
             const parts = rawExpr.split(/\s*\+\s*/)
-            let templateParts: string[] = []
+            const templateParts: string[] = []
             for (const part of parts) {
               const trimPart = part.trim()
               const strMatch = trimPart.match(/^(['"])(.*)\1$/)
@@ -452,7 +452,6 @@ export function registerCodeActionProviders(monaco: Monaco) {
           const condition = ifElseReturnMatch[2]
           const thenLine = model.getLineContent(lineNumber + 1).trim()
           const closeThen = model.getLineContent(lineNumber + 2).trim()
-          const elseLine = model.getLineContent(lineNumber + 3).trim()
 
           // Pattern: if (cond) { return X } else { return Y }
           const thenReturn = thenLine.match(/^return\s+(.+?)\s*;?$/)
@@ -652,9 +651,6 @@ export function registerCodeActionProviders(monaco: Monaco) {
           /^(\s*)export\s+((?:const|let|var|function|class)\s+(\w+))/,
         )
         if (namedExportMatch && !lineContent.includes('export default')) {
-          const indent = namedExportMatch[1]
-          const rest = namedExportMatch[2]
-          const name = namedExportMatch[3]
           const newLine = lineContent.replace(/^(\s*)export\s+/, `$1export default `)
           actions.push({
             title: `Convert to default export`,
@@ -670,7 +666,6 @@ export function registerCodeActionProviders(monaco: Monaco) {
         )
         if (propAccessMatch) {
           const indent = propAccessMatch[1]
-          const stmt = propAccessMatch[2]
           const varName = propAccessMatch[3]
           // Only offer if the variable name is not a keyword
           const keywords = new Set(['if', 'else', 'for', 'while', 'return', 'const', 'let', 'var', 'function', 'class', 'new', 'this', 'typeof', 'import', 'export', 'switch', 'case', 'break', 'continue', 'throw', 'try', 'catch', 'finally', 'default', 'void', 'delete', 'in', 'of', 'instanceof', 'console', 'Math', 'JSON', 'Object', 'Array', 'window', 'document', 'process'])
@@ -1203,10 +1198,8 @@ export function registerCodeActionProviders(monaco: Monaco) {
             const indent = classPropMatch[1]
             const propName = classPropMatch[2]
             const propType = classPropMatch[3]?.trim() || 'unknown'
-            const capName = propName.charAt(0).toUpperCase() + propName.slice(1)
             const privateName = propName.startsWith('_') ? propName : `_${propName}`
             const publicName = propName.startsWith('_') ? propName.slice(1) : propName
-            const capPublic = publicName.charAt(0).toUpperCase() + publicName.slice(1)
 
             const getter = [
               ``,
@@ -1276,11 +1269,9 @@ export function registerCodeActionProviders(monaco: Monaco) {
                 const ifaceStart = fullText.indexOf(ifaceMatch[0])
                 let ifaceBody = ''
                 let braceCount = 0
-                let collecting = false
                 for (let ci = ifaceStart; ci < fullText.length; ci++) {
                   if (fullText[ci] === '{') {
                     braceCount++
-                    collecting = true
                   } else if (fullText[ci] === '}') {
                     braceCount--
                     if (braceCount === 0) {

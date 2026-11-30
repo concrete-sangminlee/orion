@@ -5,8 +5,6 @@ import * as os from 'node:os';
 
 // ─── Mock Setup ──────────────────────────────────────────────────────────────
 
-// Create a reusable identity function for chalk-like color functions
-const id = (s: any) => String(s ?? '');
 
 // Mock chalk fully: every property access and function call returns an identity function
 vi.mock('chalk', () => {

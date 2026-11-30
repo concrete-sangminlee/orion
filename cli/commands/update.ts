@@ -8,10 +8,8 @@
  */
 
 import { execSync } from 'child_process';
-import chalk from 'chalk';
 import {
   colors,
-  printHeader,
   printSuccess,
   printError,
   printInfo,
@@ -19,7 +17,7 @@ import {
   startSpinner,
   stopSpinner,
 } from '../utils.js';
-import { commandHeader, divider, statusLine, badge, keyValue, palette } from '../ui.js';
+import { commandHeader, divider, badge, keyValue, palette } from '../ui.js';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 

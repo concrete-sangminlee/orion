@@ -3,7 +3,6 @@ import {
   setPipelineOptions,
   getPipelineOptions,
   jsonOutput,
-  type PipelineOptions,
 } from '../pipeline.js';
 
 // ─── Tests ───────────────────────────────────────────────────────────────────

@@ -8,7 +8,6 @@ import * as path from 'path';
 import { askAI } from '../ai-client.js';
 import {
   colors,
-  printHeader,
   printDivider,
   printInfo,
   printWarning,
@@ -23,7 +22,7 @@ import {
   printCommandError,
 } from '../shared.js';
 import { readStdin } from '../stdin.js';
-import { commandHeader, statusLine, severityBadge, divider, table as uiTable, palette } from '../ui.js';
+import { commandHeader, severityBadge, palette } from '../ui.js';
 
 const REVIEW_SYSTEM_PROMPT = `You are Orion, an expert code reviewer. Analyze the provided code and give a thorough review.
 
@@ -61,7 +60,6 @@ function colorizeSeverity(line: string): string {
 function renderReviewOutput(text: string): void {
   const lines = text.split('\n');
   const nonSeverityLines: string[] = [];
-  let hasSeverityLines = false;
 
   for (const line of lines) {
     const trimmed = line.trim();
@@ -75,7 +73,6 @@ function renderReviewOutput(text: string): void {
         nonSeverityLines.length = 0;
       }
       console.log(`  ${colorizeSeverity(trimmed)}`);
-      hasSeverityLines = true;
     } else {
       nonSeverityLines.push(line);
     }
@@ -108,12 +105,9 @@ async function reviewSingleFile(filePath: string): Promise<void> {
       ? REVIEW_SYSTEM_PROMPT + '\n\nProject context:\n' + projectContext
       : REVIEW_SYSTEM_PROMPT;
 
-    let fullResponse = '';
-
     await askAI(fullSystemPrompt, userMessage, {
-      onToken(token: string) {
+      onToken() {
         stopSpinner(spinner);
-        fullResponse += token;
       },
       onComplete(text: string) {
         console.log();
@@ -191,12 +185,9 @@ async function reviewStdinContent(content: string): Promise<void> {
       ? REVIEW_SYSTEM_PROMPT + '\n\nProject context:\n' + projectContext
       : REVIEW_SYSTEM_PROMPT;
 
-    let fullResponse = '';
-
     await askAI(fullSystemPrompt, userMessage, {
-      onToken(token: string) {
+      onToken() {
         stopSpinner(spinner);
-        fullResponse += token;
       },
       onComplete(text: string) {
         console.log();

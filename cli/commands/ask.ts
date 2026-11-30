@@ -8,7 +8,6 @@ import * as path from 'path';
 import { askAI } from '../ai-client.js';
 import {
   colors,
-  printDivider,
   startSpinner,
   getCurrentDirectoryContext,
   loadProjectContext,
@@ -166,7 +165,7 @@ export async function askCommand(question: string, extraArgs: string[] = [], opt
   if (options.outputFormat === 'json' || options.outputFormat === 'stream-json') {
     const startTime = Date.now();
     let responseText = '';
-    let inputTokenEst = Math.ceil((fullSystemPrompt.length + userMessage.length) / 4);
+    const inputTokenEst = Math.ceil((fullSystemPrompt.length + userMessage.length) / 4);
 
     try {
       await askAI(fullSystemPrompt, userMessage, {

@@ -189,13 +189,13 @@ function PreviewPanel({ snippet }: { snippet: string }) {
   )
 }
 
-function flattenFiles(nodes: any[], prefix = ''): { name: string; path: string }[] {
+function flattenFiles(nodes: any[]): { name: string; path: string }[] {
   const result: { name: string; path: string }[] = []
   for (const node of nodes) {
     if (node.type === 'file') {
       result.push({ name: node.name, path: node.path })
     } else if (node.children) {
-      result.push(...flattenFiles(node.children, node.path))
+      result.push(...flattenFiles(node.children))
     }
   }
   return result
@@ -263,7 +263,7 @@ function extractSymbols(content: string, fileName: string, filePath: string): Sy
 }
 
 // ── Help mode items ────────────────────────────────────────────────────
-function getHelpItems(onClose: () => void): PaletteItem[] {
+function getHelpItems(): PaletteItem[] {
   return [
     {
       id: 'help-files',
@@ -353,10 +353,10 @@ export default function CommandPalette({ open, mode = 'files', onClose }: Props)
 
   const dispatch = (event: string, detail?: any) => window.dispatchEvent(new CustomEvent(event, { detail }))
 
-  const openFileAction = (f: { path: string; name: string }) => {
+  const openFileAction = useCallback((f: { path: string; name: string }) => {
     onClose()
     void openFileInEditor(f.path)
-  }
+  }, [onClose])
 
   // Wrap command action with MRU tracking
   const withMRU = useCallback((id: string, action: () => void) => {
@@ -457,7 +457,7 @@ export default function CommandPalette({ open, mode = 'files', onClose }: Props)
       .map(f => makeItem(f))
 
     return [...openTabItems, ...recentOnlyItems, ...workspaceOnlyItems]
-  }, [fileTree, onClose, openFiles, recentFiles, pinnedTabs])
+  }, [fileTree, openFileAction, openFiles, recentFiles, pinnedTabs])
 
   // Symbol search items (# mode) with kind icons
   const symbolItems: PaletteItem[] = useMemo(() => {
@@ -559,8 +559,8 @@ export default function CommandPalette({ open, mode = 'files', onClose }: Props)
   // Help mode items
   const helpItems: PaletteItem[] = useMemo(() => {
     if (!isHelpMode) return []
-    return getHelpItems(onClose)
-  }, [isHelpMode, onClose])
+    return getHelpItems()
+  }, [isHelpMode])
 
   // Theme picker items (shown in theme-mode)
   const themeItems: PaletteItem[] = useMemo(() => {
@@ -605,7 +605,7 @@ export default function CommandPalette({ open, mode = 'files', onClose }: Props)
         if (!labelMatch.matches && !descMatch.matches) return null
 
         const ll = item.label.toLowerCase()
-        let score = 0
+        let score: number
         if (ll === lower) score = 100
         else if (ll.startsWith(lower)) score = 80
         else if (ll.includes(lower)) score = 60
@@ -635,7 +635,7 @@ export default function CommandPalette({ open, mode = 'files', onClose }: Props)
       .sort((a, b) => b.score - a.score)
 
     return scored.map(s => s.item).slice(0, 30)
-  }, [themeMode, isFileMode, isSymbolMode, isGotoLineMode, isHelpMode, searchQuery, themeItems, fileItems, mruSortedCommands, symbolItems, gotoLineItems, helpItems])
+  }, [themeMode, isCommandMode, isFileMode, isSymbolMode, isGotoLineMode, isHelpMode, searchQuery, themeItems, fileItems, mruSortedCommands, symbolItems, gotoLineItems, helpItems])
 
   // Compute grouped items for section headers
   const groupedItems = useMemo(() => {

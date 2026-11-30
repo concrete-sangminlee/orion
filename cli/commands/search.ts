@@ -19,7 +19,7 @@ import {
   detectLanguage,
 } from '../utils.js';
 import { createStreamHandler, printCommandError } from '../shared.js';
-import { commandHeader, box, statusLine, divider, palette, table as uiTable } from '../ui.js';
+import { commandHeader, divider, palette } from '../ui.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 

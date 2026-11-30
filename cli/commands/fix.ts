@@ -7,16 +7,12 @@ import inquirer from 'inquirer';
 import { askAI } from '../ai-client.js';
 import {
   colors,
-  printHeader,
-  printDivider,
   printInfo,
   printSuccess,
-  printError,
   printWarning,
   startSpinner,
   writeFileContent,
   readFileContent,
-  formatDiff,
   loadProjectContext,
   detectTestCommand,
   runShellCommand,
@@ -27,7 +23,6 @@ import { renderMarkdown } from '../markdown.js';
 import {
   createSilentStreamHandler,
   readAndValidateFile,
-  printFileInfo,
   printCommandError,
 } from '../shared.js';
 import { getPipelineOptions, jsonOutput } from '../pipeline.js';

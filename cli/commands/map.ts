@@ -13,13 +13,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
   colors,
-  printHeader,
   printSuccess,
   printError,
   printInfo,
-  printWarning,
 } from '../utils.js';
-import { commandHeader, divider, statusLine, palette, table as uiTable, keyValue, box } from '../ui.js';
+import { commandHeader, divider, statusLine, palette, table as uiTable, keyValue } from '../ui.js';
 import { getPipelineOptions, jsonOutput } from '../pipeline.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────
@@ -359,7 +357,6 @@ function renderTree(
   const childPrefix = isRoot ? '' : (isLast ? '   ' : '\u2502  ');
 
   if (node.isDirectory) {
-    const dirIcon = '\u{1F4C1}';
     const dirName = palette.violet.bold(node.name + '/');
     if (!isRoot) {
       lines.push(`  ${prefix}${connector}${dirName}`);
@@ -374,7 +371,6 @@ function renderTree(
   } else {
     const sizeStr = palette.dim(` (${formatSize(node.size)})`);
     const ext = node.extension;
-    const lang = CATEGORY_MAP[ext];
     const fileColor = SOURCE_EXTENSIONS.has(ext) ? palette.blue : palette.dim;
     const fileName = fileColor(node.name);
 

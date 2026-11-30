@@ -158,6 +158,15 @@ const chipBtnBase: React.CSSProperties = {
   whiteSpace: 'nowrap',
 }
 
+/** Show the file (an open tab as it is, unsaved edits included) and put the cursor on `line`. */
+async function openResult(filePath: string, line?: number): Promise<boolean> {
+  const editor = useEditorStore.getState()
+  if (editor.openFiles.some((f) => f.path === filePath)) editor.setActiveFile(filePath)
+  else if (!(await openFileInEditor(filePath))) return false
+  if (line) revealLineInEditor(filePath, line)
+  return true
+}
+
 export default function SearchPanel() {
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<GroupedResult[]>([])
@@ -228,28 +237,21 @@ export default function SearchPanel() {
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'F4' && flatMatches.length > 0) {
         e.preventDefault()
-        if (e.shiftKey) {
-          // Previous match
-          setActiveMatchIndex(prev => {
-            const next = prev <= 0 ? flatMatches.length - 1 : prev - 1
-            const m = flatMatches[next]
-            if (m) openResult(m.filePath, m.line)
-            return next
-          })
-        } else {
-          // Next match
-          setActiveMatchIndex(prev => {
-            const next = prev >= flatMatches.length - 1 ? 0 : prev + 1
-            const m = flatMatches[next]
-            if (m) openResult(m.filePath, m.line)
-            return next
-          })
-        }
+        // Shift+F4 goes to the previous match, F4 to the next one; both wrap.
+        // The file is opened here, not in a state updater, which React may
+        // call twice.
+        const prev = activeMatchIndex
+        const next = e.shiftKey
+          ? (prev <= 0 ? flatMatches.length - 1 : prev - 1)
+          : (prev >= flatMatches.length - 1 ? 0 : prev + 1)
+        setActiveMatchIndex(next)
+        const m = flatMatches[next]
+        if (m) openResult(m.filePath, m.line)
       }
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [flatMatches])
+  }, [flatMatches, activeMatchIndex])
 
   const handleSearch = useCallback(async () => {
     if (!query.trim() || !rootPath) return
@@ -306,15 +308,6 @@ export default function SearchPanel() {
     if (e.key === 'Escape') {
       setShowHistoryDropdown(false)
     }
-  }
-
-  /** Show the file (an open tab as it is, unsaved edits included) and put the cursor on `line`. */
-  const openResult = async (filePath: string, line?: number): Promise<boolean> => {
-    const editor = useEditorStore.getState()
-    if (editor.openFiles.some((f) => f.path === filePath)) editor.setActiveFile(filePath)
-    else if (!(await openFileInEditor(filePath))) return false
-    if (line) revealLineInEditor(filePath, line)
-    return true
   }
 
   const toggleExpand = (path: string) => {

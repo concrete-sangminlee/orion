@@ -51,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `customCSS` passed to `MarkdownPreview` is now sanitized before injection into both the live preview and the exported HTML. `@import` directives, `</style>` breakout attempts, `expression(...)` (legacy IE), and any `url(...)` that isn't a `data:` URI are stripped — closes CSS-based exfiltration via attribute-selector tricks and external resource fetches.
 
 ### Fixed
+- Fixes found by the new lint: F4 / Shift+F4 in Search opened each result twice (the file was opened inside a state updater, which React runs twice in StrictMode); `orion blame` drew every author's bar violet and `orion optimize` left the impact column uncolored (both computed the color and dropped it); a new snippet's category was saved on whichever user snippet happened to be last (`createSnippet` now returns the new id); moving the side pane's file back to the main pane now closes the split; the JSON viewer set state while rendering; Timeline called store hooks inside a dependency list.
 - **Closing discarded unsaved edits without asking.** Ctrl+W, Close Others / Right / All, the close-all button, middle-click and the Open Editors X closed modified tabs silently, and closing, quitting or reloading the window never asked. Every close now asks Save / Don't Save / Cancel; following a link does not.
 - Edits the user discarded (Don't Save, Reload) were kept as "recovery", restored as unsaved changes at the next launch and then auto-saved over the file.
 - **About 120 menu, title bar and command palette entries did nothing** (their events had no listener), and the renderer subscribed to 3 of the native menu's 35 events, so on macOS Cmd+S, Cmd+P and the other menu shortcuts had no effect. One command registry now backs the palette, the title bar, the native menu and the shortcuts; a test fails when an event or menu item has no handler.
@@ -96,6 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `orion search`: same regex hot-loop fix — dropped the `g` flag and removed the per-iteration `lastIndex` resets that were papering over its stateful semantics.
 
 ### Added
+- **ESLint** (`npm run lint`, run by the CI `lint` job, which only built the CLI before): `@eslint/js` and `typescript-eslint` recommended rules plus the React hook rules, tuned to report bugs rather than style. The codebase lints clean with `--max-warnings 0`.
 - **Inline AI completion** (ghost text) with a free local default: a local Ollama model (fill-in-the-middle when the model supports it), or Claude Haiku 5.5 with the stored API key when chosen in Settings. One request per typing pause; a newer request cancels the one in flight.
 - Native Save As for untitled buffers; an `ai:edit` request/response channel for Ctrl+K and the editor's AI actions; real Monaco diagnostics in the Problems panel.
 - The e2e smoke test also runs against the packaged Linux app in CI, and covers file safety, encodings, inline completion and the terminal.
@@ -119,6 +121,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI chat markdown parsing was extracted from `AIChatWidget` into a shared `src/utils/aiChatMarkdown.ts` module. The widget no longer duplicates fenced-code-block detection: both call sites use `hasCodeBlock()` and the shared `CODE_BLOCK_REGEX`.
 
 ### Removed
+- Dead code the lint reported: about 300 unused imports and variables, write-only state (stream token count, editor group lists, file-row selection), an unreachable diff viewer in Source Control, and CLI response buffers that were filled and never read.
 - 153 renderer modules (about 154,000 lines, 72% of the renderer) that the app never imported: simulated panels, duplicate implementations of features the app has, and code calling IPC methods that never existed. They were not shipped, but read as features.
 - The app-level breadcrumb bar, which listed made-up sibling files and folders (the editor's own breadcrumb is real), and menu, palette and status bar entries with nothing behind them (debugger, extensions, remote, accounts, fullscreen, the encoding picker, the memory estimate, the Explorer's Clone Repository, the inline edit's Refine and model picker).
 - Simulated features with nothing behind them: Run and Debug (timers, fake variables and call stack), Extensions (hard-coded catalogue, timed "install"), Testing (`Math.random()` results), AI Agents (mock tasks), the Composer tab (canned diffs), the chat's Agent mode (scripted agent logs), the Ports and Debug Console tabs, the terminal's keyword-table "Generate", the notification center's seeded notifications, and the welcome tab's invented "What's New" list.

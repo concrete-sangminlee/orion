@@ -20,7 +20,7 @@ import {
   printCommandError,
 } from '../shared.js';
 import { readStdin } from '../stdin.js';
-import { commandHeader, badge, table as uiTable, divider, palette } from '../ui.js';
+import { commandHeader, badge, palette } from '../ui.js';
 import { renderMarkdown } from '../markdown.js';
 
 // ─── System Prompts ──────────────────────────────────────────────────────────
@@ -191,12 +191,6 @@ async function benchmarkFile(
     complexity: 'Complexity Analysis',
   };
 
-  const modeBadges: Record<string, string> = {
-    general: 'PERF',
-    memory: 'MEMORY',
-    complexity: 'O(n)',
-  };
-
   console.log(commandHeader('Orion Benchmark', [
     ['File', colors.file(file.resolvedPath)],
     ['Language', `${file.language} \u00B7 ${file.lineCount} lines`],
@@ -227,12 +221,7 @@ async function benchmarkFile(
 
     const userMessage = `Analyze this ${file.language} file (${file.fileName}):\n\n\`\`\`${file.language}\n${file.content}\n\`\`\``;
 
-    let fullResponse = '';
-
     await askAI(fullSystemPrompt, userMessage, {
-      onToken(token: string) {
-        fullResponse += token;
-      },
       onComplete(text: string) {
         spinner.stop();
         console.log();

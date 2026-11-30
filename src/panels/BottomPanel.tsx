@@ -2,7 +2,6 @@ import { useState, useCallback, useEffect, useRef } from 'react'
 import TerminalPanel from './TerminalPanel'
 import ProblemsPanel from './ProblemsPanel'
 import OutputPanel from './OutputPanel'
-import { useAgentStore } from '@/store/agents'
 import { useProblemsStore } from '@/store/problems'
 import { useOutputStore } from '@/store/output'
 import { useFileStore } from '@/store/files'
@@ -10,8 +9,7 @@ import { useToastStore } from '@/store/toast'
 import { ipcErrorMessage } from '@/utils/ipcResult'
 import type { TaskScript } from '@shared/ipc-contract'
 import {
-  Terminal, Activity, AlertTriangle, FileOutput,
-  ChevronRight, AlertCircle, Info, Zap, Plus, X, Trash2,
+  Terminal, AlertTriangle, FileOutput, Plus, X, Trash2,
   ChevronDown, Columns2, Ban,
 } from 'lucide-react'
 import { v4 as uuid } from 'uuid'
@@ -162,15 +160,6 @@ const unixProfiles: TerminalProfile[] = [
 
 const defaultProfiles = isWindows ? windowsProfiles : unixProfiles
 
-/* ── Log type styling ──────────────────────────────────── */
-
-const logTypeConfig: Record<string, { color: string; borderColor: string; Icon: typeof Info }> = {
-  info:       { color: 'var(--accent)',        borderColor: 'rgba(88,166,255,0.3)',  Icon: Info },
-  action:     { color: 'var(--accent-green)',  borderColor: 'rgba(63,185,80,0.3)',   Icon: Zap },
-  delegation: { color: 'var(--accent-purple)', borderColor: 'rgba(188,140,255,0.3)', Icon: ChevronRight },
-  error:      { color: 'var(--accent-red)',    borderColor: 'rgba(248,81,73,0.3)',   Icon: AlertCircle },
-}
-
 /* ── Helpers ───────────────────────────────────────────── */
 
 function loadTabOrder(): Tab[] {
@@ -247,7 +236,6 @@ export default function BottomPanel() {
   const contextMenuRef = useRef<HTMLDivElement>(null)
   const [taskScripts, setTaskScripts] = useState<TaskScript[] | null>(null)
   const taskMenuRef = useRef<HTMLDivElement>(null)
-  const logs = useAgentStore((s) => s.logs)
 
   /* ── Output unread tracking ─────────────────────────── */
   const [outputUnread, setOutputUnread] = useState(0)
@@ -568,7 +556,6 @@ export default function BottomPanel() {
   const problems = useProblemsStore((s) => s.problems)
   const problemsErrorCount = problems.filter((p) => p.severity === 'error').length
   const problemsWarningCount = problems.filter((p) => p.severity === 'warning').length
-  const problemsBadge = problemsErrorCount + problemsWarningCount
   const terminalSessionCount = terminals.filter(t => !t.splitParentId).length
 
   const getBadge = useCallback((tabId: Tab): { count: number; color: string; bgColor: string; secondary?: { count: number; color: string } } | null => {

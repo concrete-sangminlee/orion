@@ -14,13 +14,10 @@ import {
   startSpinner,
   printError,
   printInfo,
-  printSuccess,
-  printWarning,
 } from '../utils.js';
 import { createStreamHandler, printCommandError } from '../shared.js';
-import { commandHeader, divider, palette, box, badge } from '../ui.js';
-import { renderMarkdown } from '../markdown.js';
-import { getPipelineOptions, jsonOutput } from '../pipeline.js';
+import { commandHeader, divider, palette, badge } from '../ui.js';
+import { jsonOutput } from '../pipeline.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
@@ -158,7 +155,7 @@ async function executeRequest(
   } catch (err: any) {
     clearTimeout(timeout);
     if (err.name === 'AbortError') {
-      throw new Error(`Request timed out after ${HTTP_TIMEOUT / 1000}s`);
+      throw new Error(`Request timed out after ${HTTP_TIMEOUT / 1000}s`, { cause: err });
     }
     throw err;
   }

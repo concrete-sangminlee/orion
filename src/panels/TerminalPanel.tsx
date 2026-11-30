@@ -684,6 +684,9 @@ function SingleTerminal({ sessionId, shellPath, shellArgs, initialCommand, onTit
       term.dispose()
       window.api.termKill(sessionId)
     }
+    // One terminal per mount: the session and shell it starts with are fixed
+    // for its lifetime, and re-running this would kill and respawn it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   /* ── Refit on visibility change ── */

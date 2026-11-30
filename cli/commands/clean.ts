@@ -9,12 +9,11 @@ import * as path from 'path';
 import * as os from 'os';
 import inquirer from 'inquirer';
 import {
-  colors,
   printSuccess,
   printWarning,
   printInfo,
 } from '../utils.js';
-import { commandHeader, divider, keyValue, statusLine, palette } from '../ui.js';
+import { commandHeader, divider, statusLine, palette } from '../ui.js';
 import { getPipelineOptions, jsonOutput } from '../pipeline.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────

@@ -8,7 +8,6 @@ import {
   listTemplates,
   writeTemplateFiles,
   boilerplateCommand,
-  type BoilerplateTemplate,
 } from '../commands/boilerplate.js';
 import { setPipelineOptions } from '../pipeline.js';
 
@@ -383,6 +382,7 @@ describe('boilerplate', () => {
     it('skips existing files without --force flag', async () => {
       await boilerplateCommand('editorconfig', { output: tmpDir });
       const original = fs.readFileSync(path.join(tmpDir, '.editorconfig'), 'utf-8');
+      expect(original).toContain('root = true');
       // Modify the file
       fs.writeFileSync(path.join(tmpDir, '.editorconfig'), 'CHANGED', 'utf-8');
       // Re-run without force

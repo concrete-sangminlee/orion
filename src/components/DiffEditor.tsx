@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react'
 import '@/monaco/setup' // bundled Monaco + workers; must run before an Editor mounts
-import { DiffEditor as MonacoDiffEditor, type Monaco } from '@monaco-editor/react'
+import { DiffEditor as MonacoDiffEditor } from '@monaco-editor/react'
 import type { editor as MonacoEditor } from 'monaco-editor'
 import { useThemeStore } from '@/store/theme'
 import {
@@ -52,7 +52,7 @@ export default function DiffEditor({
   /* ── Diff editor mount handler ────────────────────────── */
 
   const handleEditorDidMount = useCallback(
-    (editor: MonacoEditor.IDiffEditor, monaco: Monaco) => {
+    (editor: MonacoEditor.IDiffEditor) => {
       diffEditorRef.current = editor
 
       // Count changes once the diff is computed
@@ -108,7 +108,7 @@ export default function DiffEditor({
       const lineChanges = editor.getLineChanges()
       if (!lineChanges || lineChanges.length === 0) return
 
-      let nextIndex = currentChangeIndex
+      let nextIndex: number
       if (direction === 'next') {
         nextIndex = Math.min(currentChangeIndex + 1, lineChanges.length - 1)
       } else {

@@ -16,12 +16,10 @@ import {
 } from '../utils.js';
 import {
   createStreamHandler,
-  createSilentStreamHandler,
   printCommandError,
 } from '../shared.js';
 import { readStdin } from '../stdin.js';
-import { commandHeader, statusLine, divider, palette, table as uiTable } from '../ui.js';
-import { renderMarkdown } from '../markdown.js';
+import { commandHeader, palette } from '../ui.js';
 
 // ─── System Prompts ─────────────────────────────────────────────────────────
 

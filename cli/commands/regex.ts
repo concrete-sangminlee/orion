@@ -12,16 +12,13 @@ import { askAI } from '../ai-client.js';
 import {
   colors,
   startSpinner,
-  stopSpinner,
 } from '../utils.js';
 import {
   createStreamHandler,
-  createSilentStreamHandler,
   printCommandError,
 } from '../shared.js';
 import { readStdin } from '../stdin.js';
 import { commandHeader, statusLine, divider, palette } from '../ui.js';
-import { renderMarkdown } from '../markdown.js';
 
 // ─── System Prompts ─────────────────────────────────────────────────────────
 
@@ -140,9 +137,9 @@ function testRegex(regexStr: string, testString: string): RegexTestResult | null
   const parsed = parseRegexString(regexStr);
   if (!parsed) return null;
 
-  let regex: RegExp;
   try {
-    regex = new RegExp(parsed.pattern, parsed.flags || 'g');
+    // Validate the pattern before running it.
+    new RegExp(parsed.pattern, parsed.flags || 'g');
   } catch (err: any) {
     console.log(`  ${colors.error('Invalid regex:')} ${err.message}`);
     return null;

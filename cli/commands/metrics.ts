@@ -13,10 +13,8 @@ import * as path from 'path';
 import * as os from 'os';
 import inquirer from 'inquirer';
 import {
-  colors,
   printInfo,
   printSuccess,
-  printError,
   printWarning,
   ensureConfigDir,
 } from '../utils.js';
@@ -29,7 +27,6 @@ import {
   badge,
   keyValue,
   progressBar,
-  box,
 } from '../ui.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────

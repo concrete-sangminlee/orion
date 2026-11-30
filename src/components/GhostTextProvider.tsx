@@ -116,7 +116,7 @@ const LANGUAGE_STRATEGIES: Record<string, Partial<LanguageStrategy>> = {
     preferMultiLine: true,
     triggerPatterns: [
       /(?:function|const|let|var|class|interface|type|export|import|return)\s/,
-      /=>\s*[\({]?\s*$/,
+      /=>\s*[({]?\s*$/,
       /<\w+/,
     ],
   },
@@ -135,7 +135,7 @@ const LANGUAGE_STRATEGIES: Record<string, Partial<LanguageStrategy>> = {
     preferMultiLine: true,
     triggerPatterns: [
       /(?:function|const|let|var|class|export|import|return)\s/,
-      /=>\s*[\({]?\s*$/,
+      /=>\s*[({]?\s*$/,
       /<\w+/,
     ],
   },

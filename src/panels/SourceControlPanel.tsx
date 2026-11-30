@@ -7,7 +7,7 @@ import { pullCurrentBranch, pushCurrentBranch, stashChanges } from '@/hooks/useG
 import { openFileInEditor } from '@/utils/openFileInEditor'
 import { ipcErrorMessage } from '@/utils/ipcResult'
 import type { GitBranch as GitBranchInfo } from '@shared/ipc-contract'
-import { GitBranch, Check, Plus, Minus, RotateCw, FileText, Trash2, ChevronRight, ChevronDown, X, Clock, GitCommit, User, ArrowUp, ArrowDown, Download, Archive, Plus as PlusIcon, AlertTriangle, Package, Play, XCircle, Tag, GitMerge, Copy, Bookmark, BookmarkPlus, Square, CheckSquare, List } from 'lucide-react'
+import { GitBranch, Check, Plus, Minus, RotateCw, FileText, Trash2, ChevronRight, ChevronDown, X, Clock, GitCommit, ArrowUp, ArrowDown, Download, Archive, AlertTriangle, Package, Play, XCircle, Tag, GitMerge, Copy, Bookmark, BookmarkPlus, Square, CheckSquare, List } from 'lucide-react'
 import { checkoutTargetFor, type CheckoutTarget } from '@/commands/gitCheckout'
 
 interface GitFile {
@@ -173,8 +173,6 @@ export default function SourceControlPanel() {
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [ahead, setAhead] = useState(0)
   const [behind, setBehind] = useState(0)
-  const [selectedDiff, setSelectedDiff] = useState<{ path: string; diff: string } | null>(null)
-  const [isDiffLoading, setIsDiffLoading] = useState(false)
 
   // Branch management state
   const [showCreateBranch, setShowCreateBranch] = useState(false)
@@ -432,19 +430,6 @@ export default function SourceControlPanel() {
     } catch (err) {
       appendOutput('Git', `[discard] Failed to discard ${filePath}: ${ipcErrorMessage(err)}`, 'error')
       addToast({ type: 'error', message: ipcErrorMessage(err) || 'Failed to discard changes' })
-    }
-  }
-
-  const handleFileClick = async (filePath: string) => {
-    if (!rootPath) return
-    setIsDiffLoading(true)
-    try {
-      const diff = await window.api.gitDiff(rootPath, filePath)
-      setSelectedDiff({ path: filePath, diff: diff || 'No changes detected' })
-    } catch {
-      setSelectedDiff({ path: filePath, diff: 'Failed to load diff' })
-    } finally {
-      setIsDiffLoading(false)
     }
   }
 
@@ -1994,136 +1979,6 @@ export default function SourceControlPanel() {
         )}
       </div>
 
-      {/* Diff Viewer */}
-      {selectedDiff && (
-        <div
-          style={{
-            flexShrink: 0,
-            maxHeight: '50%',
-            display: 'flex',
-            flexDirection: 'column',
-            borderTop: '2px solid var(--accent-blue, #388bfd)',
-          }}
-        >
-          {/* Diff header */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              padding: '6px 10px',
-              background: 'var(--bg-tertiary, #2d333b)',
-              fontSize: 12,
-              fontWeight: 600,
-              flexShrink: 0,
-              gap: 6,
-            }}
-          >
-            <FileText size={13} style={{ opacity: 0.7, flexShrink: 0 }} />
-            <span
-              style={{
-                flex: 1,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-              title={selectedDiff.path}
-            >
-              {fileName(selectedDiff.path)}
-              {dirName(selectedDiff.path) && (
-                <span style={{ opacity: 0.5, marginLeft: 4, fontWeight: 400 }}>
-                  {dirName(selectedDiff.path)}
-                </span>
-              )}
-            </span>
-            <button
-              onClick={() => setSelectedDiff(null)}
-              title="Close Diff"
-              style={{
-                background: 'none',
-                border: 'none',
-                cursor: 'pointer',
-                padding: 2,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                borderRadius: 3,
-                color: 'var(--text-secondary)',
-                flexShrink: 0,
-              }}
-              className="source-control-action-btn"
-            >
-              <X size={14} />
-            </button>
-          </div>
-
-          {/* Diff content */}
-          <div
-            style={{
-              flex: 1,
-              overflowY: 'auto',
-              overflowX: 'auto',
-              background: 'var(--bg-primary)',
-              fontSize: 12,
-              lineHeight: 1.5,
-              fontFamily: 'var(--font-mono, "Cascadia Code", "Fira Code", "JetBrains Mono", Consolas, monospace)',
-            }}
-          >
-            {isDiffLoading ? (
-              <div
-                style={{
-                  padding: '16px',
-                  color: 'var(--text-disabled, #545d68)',
-                  textAlign: 'center',
-                }}
-              >
-                Loading diff...
-              </div>
-            ) : (
-              selectedDiff.diff.split('\n').map((line, idx) => {
-                const lineStyle = getDiffLineStyle(line)
-                return (
-                  <div
-                    key={idx}
-                    style={{
-                      display: 'flex',
-                      minHeight: 18,
-                      ...lineStyle,
-                    }}
-                  >
-                    <span
-                      style={{
-                        width: 40,
-                        flexShrink: 0,
-                        textAlign: 'right',
-                        paddingRight: 8,
-                        color: 'var(--text-disabled, #545d68)',
-                        userSelect: 'none',
-                        opacity: 0.6,
-                        borderRight: '1px solid var(--border)',
-                      }}
-                    >
-                      {idx + 1}
-                    </span>
-                    <pre
-                      style={{
-                        margin: 0,
-                        paddingLeft: 8,
-                        paddingRight: 8,
-                        whiteSpace: 'pre',
-                        fontFamily: 'inherit',
-                        fontSize: 'inherit',
-                        lineHeight: 'inherit',
-                      }}
-                    >
-                      {line}
-                    </pre>
-                  </div>
-                )
-              })
-            )}
-          </div>
-        </div>
-      )}
     </>
   )
 

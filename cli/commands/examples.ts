@@ -4,9 +4,8 @@
  * Beautiful formatted output with command + description.
  */
 
-import chalk from 'chalk';
 import { colors } from '../utils.js';
-import { commandHeader, divider, box, badge, palette } from '../ui.js';
+import { commandHeader, divider, badge, palette } from '../ui.js';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 

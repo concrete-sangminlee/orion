@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
-import { Sparkles, X, Loader2, Check, ChevronRight, Bug, Type, Zap, FileText, Minimize2, CheckCircle2, XCircle } from 'lucide-react'
+import { Sparkles, X, Loader2, Check, ChevronRight, Bug, Type, Zap, FileText, Minimize2 } from 'lucide-react'
 
 // ── Types ──────────────────────────────────────────────────
 
@@ -199,7 +199,6 @@ export default function InlineEdit({
   selectionRange,
   aiResponse,
   streamingResponse,
-  language,
 }: Props) {
   const [instruction, setInstruction] = useState('')
   const [fadeIn, setFadeIn] = useState(false)
@@ -517,7 +516,6 @@ export default function InlineEdit({
               {hunk.lines.map((line, i) => {
                 const dimmed = hasChanges && hunkStatus === 'rejected' && line.type === 'added'
                 const restored = hasChanges && hunkStatus === 'rejected' && line.type === 'removed'
-                const accepted = hasChanges && hunkStatus === 'accepted'
 
                 const bg = dimmed
                   ? 'var(--inline-edit-dimmed-bg, rgba(255,255,255,0.02))'

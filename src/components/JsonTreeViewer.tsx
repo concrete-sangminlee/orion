@@ -349,16 +349,11 @@ export default function JsonTreeViewer({
   onChange?: (newContent: string) => void
 }) {
   const [filter, setFilter] = useState('')
-  const [parseError, setParseError] = useState<string | null>(null)
-
-  const parsed = useMemo(() => {
+  const { parsed, parseError } = useMemo(() => {
     try {
-      const result = JSON.parse(content)
-      setParseError(null)
-      return result
+      return { parsed: JSON.parse(content), parseError: null }
     } catch (e: unknown) {
-      setParseError((e as Error).message)
-      return null
+      return { parsed: null, parseError: (e as Error).message }
     }
   }, [content])
 

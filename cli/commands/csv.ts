@@ -14,15 +14,13 @@ import { askAI } from '../ai-client.js';
 import {
   colors,
   startSpinner,
-  loadProjectContext,
   printError,
   printInfo,
   printSuccess,
 } from '../utils.js';
 import { createStreamHandler, printCommandError } from '../shared.js';
-import { commandHeader, divider, table as uiTable, palette, box } from '../ui.js';
-import { renderMarkdown } from '../markdown.js';
-import { getPipelineOptions, jsonOutput } from '../pipeline.js';
+import { commandHeader, divider, table as uiTable, palette } from '../ui.js';
+import { jsonOutput } from '../pipeline.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
@@ -238,8 +236,6 @@ function convertToJSON(data: ParsedData): string {
 // ─── Preview Display ─────────────────────────────────────────────────────────
 
 function showDataPreview(data: ParsedData, filePath: string): void {
-  const fileName = path.basename(filePath);
-  const ext = path.extname(filePath).toLowerCase();
 
   console.log(commandHeader('Orion Data Helper', [
     ['File', colors.file(path.resolve(filePath))],

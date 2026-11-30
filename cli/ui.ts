@@ -37,7 +37,7 @@ function getWidth(): number {
 // ─── String Width Helper (strip ANSI) ───────────────────────────────────────
 
 function stripAnsi(str: string): string {
-  // eslint-disable-next-line no-control-regex
+   
   return str.replace(/\x1b\[[0-9;]*m/g, '');
 }
 
@@ -167,7 +167,6 @@ export function table(headers: string[], rows: string[][]): string {
     return Math.max(headerLen, maxDataLen) + 2;
   });
 
-  const totalWidth = colWidths.reduce((a, b) => a + b, 0) + colWidths.length + 1;
   const lines: string[] = [];
 
   // Top border

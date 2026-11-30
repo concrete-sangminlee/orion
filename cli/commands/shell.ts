@@ -20,7 +20,6 @@
 
 import * as readline from 'readline';
 import { spawn } from 'child_process';
-import chalk from 'chalk';
 import { askAI } from '../ai-client.js';
 import {
   colors,
@@ -36,11 +35,8 @@ import {
 } from '../utils.js';
 import { renderMarkdown } from '../markdown.js';
 import {
-  commandHeader,
-  divider,
   palette,
   statusLine,
-  box,
 } from '../ui.js';
 import { createSilentStreamHandler } from '../shared.js';
 import { jsonOutput } from '../pipeline.js';

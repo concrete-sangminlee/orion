@@ -5,7 +5,7 @@ import { v4 as uuid } from 'uuid'
 import {
   Sparkles, Bot, User,
   ArrowUp, Paperclip, AtSign,
-  ChevronDown, Copy, Check, Code, Lightbulb, Wrench, BookOpen,
+  ChevronDown, Copy, Check, Code, Lightbulb, Wrench,
   Play, Trash2, FileCode, X, Plus, PanelLeftClose, PanelLeftOpen,
   MoreHorizontal, Pencil, RotateCw, TextCursorInput, Eye, Settings2,
   Square, Search, TestTube, Pin, PinOff, GitFork, FilePlus, Timer,
@@ -2068,7 +2068,6 @@ export default function ChatPanel() {
   const [showSystemPromptEditor, setShowSystemPromptEditor] = useState(false)
   const [pinnedMessages, setPinnedMessages] = useState<Set<string>>(new Set())
   const [streamStartTime, setStreamStartTime] = useState<number | null>(null)
-  const [streamTokenCount, setStreamTokenCount] = useState(0)
   const [streamStats, setStreamStats] = useState<{ tokensPerSec: number; elapsed: number; estimatedRemaining: number } | null>(null)
 
   // On first mount, ensure there is an active conversation
@@ -2089,12 +2088,10 @@ export default function ChatPanel() {
   useEffect(() => {
     if (isStreaming && !streamStartTime) {
       setStreamStartTime(Date.now())
-      setStreamTokenCount(0)
     }
     if (!isStreaming && streamStartTime) {
       setStreamStartTime(null)
       setStreamStats(null)
-      setStreamTokenCount(0)
     }
   }, [isStreaming, streamStartTime])
 
@@ -2110,7 +2107,6 @@ export default function ChatPanel() {
         // Rough estimate: average response ~500 tokens
         const estimatedTotal = 500
         const remaining = tps > 0 ? Math.max(0, (estimatedTotal - tokenEstimate) / tps) : 0
-        setStreamTokenCount(tokenEstimate)
         setStreamStats({
           tokensPerSec: tps,
           elapsed,

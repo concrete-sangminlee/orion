@@ -10,7 +10,6 @@
 
 import { askAI } from '../ai-client.js';
 import {
-  colors,
   startSpinner,
   isGitRepo,
   runGitCommand,
@@ -22,7 +21,7 @@ import {
 } from '../utils.js';
 import { createStreamHandler, createSilentStreamHandler, printCommandError } from '../shared.js';
 import { renderMarkdown } from '../markdown.js';
-import { commandHeader, divider, palette, severityBadge, table } from '../ui.js';
+import { commandHeader, divider, palette, severityBadge } from '../ui.js';
 import { getPipelineOptions, jsonOutput } from '../pipeline.js';
 
 // ─── System Prompts ──────────────────────────────────────────────────────────
@@ -299,12 +298,10 @@ export async function prCommand(options: PrCommandOptions = {}): Promise<void> {
       : `Review all changes on branch "${currentBranch}" (vs ${baseBranch}).\n\nCommit log:\n${commitLog}\n\nDiff:\n\`\`\`diff\n${diffForAI}\n\`\`\``;
 
     try {
-      let fullResponse = '';
 
       await askAI(fullSystemPrompt, userMessage, {
-        onToken(token: string) {
+        onToken() {
           reviewSpinner.stop();
-          fullResponse += token;
         },
         onComplete(text: string) {
           console.log();

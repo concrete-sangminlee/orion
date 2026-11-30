@@ -16,8 +16,6 @@ import {
   colors,
   ensureConfigDir,
   printSuccess,
-  printError,
-  printWarning,
   printInfo,
 } from '../utils.js';
 import {

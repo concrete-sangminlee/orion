@@ -24,7 +24,7 @@ import {
   ensureConfigDir,
 } from '../utils.js';
 import { printCommandError } from '../shared.js';
-import { commandHeader, statusLine, badge, divider, palette, table as uiTable, truncate, timeAgo } from '../ui.js';
+import { commandHeader, statusLine, palette, table as uiTable, truncate, timeAgo } from '../ui.js';
 import { renderMarkdown } from '../markdown.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────
@@ -378,12 +378,7 @@ Output ONLY the code, wrapped in a markdown code block with the language specifi
   const aiSpinner = startSpinner('Generating snippet with AI...');
 
   try {
-    let generatedCode = '';
-
     await askAI(fullSystemPrompt, userMessage, {
-      onToken(token: string) {
-        generatedCode += token;
-      },
       onComplete(text: string) {
         stopSpinner(aiSpinner);
 

@@ -10,7 +10,7 @@ import {
   File, FileCode, FileCode2, FileText,
   Folder, FolderOpen, FolderPlus, RotateCw,
   Settings, Braces, Hash, Image,
-  FilePlus, Trash2, Edit3, Clipboard, Plus,
+  FilePlus, Trash2, Edit3, Clipboard,
   Globe, Palette, Terminal as TermIcon, Coffee, Gem,
   Database, Lock, Package, Copy, FolderIcon,
   Columns, ExternalLink, Upload, X, Layers,
@@ -288,17 +288,6 @@ function getFileInfo(name: string): IconEntry {
   return { Icon: File, color: '#8b949e' }
 }
 
-/* ── Git status colors ─────────────────────────────────── */
-
-const gitColors: Record<string, string> = {
-  modified:  '#d29922',
-  added:     '#3fb950',
-  deleted:   '#f85149',
-  untracked: '#8b949e',
-  renamed:   '#d2a8ff',
-  conflict:  '#e3b341',
-}
-
 /* ── Indent guide component ────────────────────────────── */
 
 function IndentGuides({ depth }: { depth: number }) {
@@ -569,7 +558,7 @@ function InlineInput({
         inputRef.current.select()
       }
     })
-  }, [])
+  }, [mode, initialValue])
 
   const isFolder = mode === 'new-folder'
   const IconComp = isFolder ? Folder : File
@@ -656,13 +645,11 @@ function FileTreeNode({
   const toggleDir = useFileStore((s) => s.toggleDir)
   const openFile = useEditorStore((s) => s.openFile)
   const activeFilePath = useEditorStore((s) => s.activeFilePath)
-  const pinFile = useEditorStore((s) => s.pinFile)
   const openFileEntry = useEditorStore((s) => s.openFiles.find((f) => f.path === node.path))
   const isFileModified = !!(openFileEntry?.isModified)
   const isAiModified = !!(openFileEntry?.aiModified)
   const [contextActive, setContextActive] = useState(false)
   const [nestedExpanded, setNestedExpanded] = useState(false)
-  const [isSelected, setIsSelected] = useState(false)
   const rowRef = useRef<HTMLDivElement>(null)
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const isExpanded = expandedDirs.has(node.path)
@@ -703,7 +690,6 @@ function FileTreeNode({
   }
 
   const handleClick = () => {
-    setIsSelected(true)
     if (isDir) {
       toggleDir(node.path)
       return
@@ -827,8 +813,6 @@ function FileTreeNode({
         }}
         onDragOver={isDir && onFolderDragOver ? (e) => onFolderDragOver(e, node.path) : undefined}
         onDragLeave={isDir && onFolderDragLeave ? onFolderDragLeave : undefined}
-        onFocus={() => setIsSelected(true)}
-        onBlur={() => setIsSelected(false)}
       >
         {/* Indent guides */}
         <IndentGuides depth={depth} />
@@ -1207,24 +1191,6 @@ function countFiles(nodes: FileNode[]): number {
   return count
 }
 
-/* ── Collect ancestor folder paths for sticky scroll ───── */
-
-function collectVisibleFolderPaths(
-  nodes: FileNode[],
-  expandedDirs: Set<string>,
-  depth: number,
-  result: { path: string; name: string; depth: number }[],
-): void {
-  for (const node of nodes) {
-    if (node.type === 'directory') {
-      result.push({ path: node.path, name: node.name, depth })
-      if (expandedDirs.has(node.path) && node.children) {
-        collectVisibleFolderPaths(node.children, expandedDirs, depth + 1, result)
-      }
-    }
-  }
-}
-
 /* ── File Explorer panel ───────────────────────────────── */
 
 export default function FileExplorer() {
@@ -1249,7 +1215,6 @@ export default function FileExplorer() {
 
   // Search/filter state
   const [searchQuery, setSearchQuery] = useState('')
-  const [compactFoldersEnabled, setCompactFoldersEnabled] = useState(true)
   const [nestingEnabled, setNestingEnabled] = useState(true)
 
   // Apply search filter
@@ -1260,11 +1225,11 @@ export default function FileExplorer() {
 
   const displayTree = useMemo(() => {
     let tree = nestingEnabled ? applyFileNesting(searchFilteredTree) : searchFilteredTree
-    if (compactFoldersEnabled && !searchQuery.trim()) {
+    if (!searchQuery.trim()) {
       tree = compactFolders(tree)
     }
     return tree
-  }, [searchFilteredTree, nestingEnabled, compactFoldersEnabled, searchQuery])
+  }, [searchFilteredTree, nestingEnabled, searchQuery])
 
   // Sticky parent header state (multi-level)
   const treeContainerRef = useRef<HTMLDivElement>(null)
@@ -1319,7 +1284,7 @@ export default function FileExplorer() {
     }
   }
 
-  const handleRefresh = async () => {
+  const handleRefresh = useCallback(async () => {
     if (!rootPath) return
     try {
       setFileTree(await window.api.readDir(rootPath))
@@ -1327,7 +1292,7 @@ export default function FileExplorer() {
       // Keep showing the last known tree rather than an empty workspace.
       addToast({ type: 'error', message: `Could not refresh the file list: ${ipcErrorMessage(err)}` })
     }
-  }
+  }, [rootPath, setFileTree, addToast])
 
   const handleCollapseAll = useCallback(() => {
     useFileStore.setState({ expandedDirs: new Set() })

@@ -75,7 +75,7 @@ describe('ipcResult helpers', () => {
       resolveFirstWrite = resolve
     })
 
-    apiWrite.mockImplementation((filePath: string, content: string) => {
+    apiWrite.mockImplementation((filePath: string) => {
       calls.push(filePath)
       if (calls.length === 1) {
         return firstWriteDone.then(() => ({ success: true }))

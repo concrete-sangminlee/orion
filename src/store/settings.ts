@@ -888,7 +888,7 @@ interface SettingsStore {
   resetAll: () => void
 }
 
-export const useSettingsStore = create<SettingsStore>((set, get) => ({
+export const useSettingsStore = create<SettingsStore>((set) => ({
   // Legacy shape — kept in sync automatically by the helpers below.
   settings: {
     theme: 'dark',

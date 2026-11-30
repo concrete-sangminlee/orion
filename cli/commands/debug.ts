@@ -8,7 +8,6 @@
  *   orion debug --stacktrace              # Paste a stack trace for analysis
  */
 
-import * as fs from 'fs';
 import * as readline from 'readline';
 import { askAI } from '../ai-client.js';
 import {
@@ -197,12 +196,7 @@ async function debugFile(filePath: string): Promise<void> {
 
     const userMessage = `Analyze this ${file.language} file for potential bugs (${file.fileName}):\n\n\`\`\`${file.language}\n${file.content}\n\`\`\``;
 
-    let fullResponse = '';
-
     await askAI(fullSystemPrompt, userMessage, {
-      onToken(token: string) {
-        fullResponse += token;
-      },
       onComplete(text: string) {
         spinner.stop();
         console.log();

@@ -168,7 +168,7 @@ function extractToc(content: string): TocEntry[] {
     const m = line.match(/^(#{1,6})\s+(.+)$/)
     if (m) {
       const level = m[1].length
-      const text = m[2].replace(/[*_`~\[\]]/g, '')
+      const text = m[2].replace(/[*_`~[\]]/g, '')
       const id = 'heading-' + text.toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, '')
       entries.push({ level, text, id })
     }
@@ -201,7 +201,7 @@ function renderFlowchartSvg(code: string): string {
   // Parse simple nodes like A[Text] --> B[Text]
   const nodeMap = new Map<string, { label: string; x: number; y: number }>()
   const edges: Array<{ from: string; to: string; label?: string }> = []
-  const nodeRegex = /(\w+)\s*[\[({]([^}\])]+)[\])}]/g
+  const nodeRegex = /(\w+)\s*[[({]([^}\])]+)[\])}]/g
   const edgeRegex = /(\w+)\s*(?:-->|==>|-.->|--[>|])\s*(?:\|([^|]*)\|)?\s*(\w+)/g
   let m: RegExpExecArray | null
 
@@ -385,12 +385,12 @@ export function parseMarkdown(content: string): string {
   html = html.replace(/`([^`\n]+)`/g, '<code class="md-inline-code">$1</code>')
 
   // Headings (ATX style, h1-h6) with anchors
-  html = html.replace(/^######\s+(.+)$/gm, (_, t) => { const id = 'heading-' + t.replace(/[*_`~\[\]]/g, '').toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, ''); return `<h6 class="md-h6" id="${id}">${t}</h6>` })
-  html = html.replace(/^#####\s+(.+)$/gm, (_, t) => { const id = 'heading-' + t.replace(/[*_`~\[\]]/g, '').toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, ''); return `<h5 class="md-h5" id="${id}">${t}</h5>` })
-  html = html.replace(/^####\s+(.+)$/gm, (_, t) => { const id = 'heading-' + t.replace(/[*_`~\[\]]/g, '').toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, ''); return `<h4 class="md-h4" id="${id}">${t}</h4>` })
-  html = html.replace(/^###\s+(.+)$/gm, (_, t) => { const id = 'heading-' + t.replace(/[*_`~\[\]]/g, '').toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, ''); return `<h3 class="md-h3" id="${id}">${t}</h3>` })
-  html = html.replace(/^##\s+(.+)$/gm, (_, t) => { const id = 'heading-' + t.replace(/[*_`~\[\]]/g, '').toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, ''); return `<h2 class="md-h2" id="${id}">${t}</h2>` })
-  html = html.replace(/^#\s+(.+)$/gm, (_, t) => { const id = 'heading-' + t.replace(/[*_`~\[\]]/g, '').toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, ''); return `<h1 class="md-h1" id="${id}">${t}</h1>` })
+  html = html.replace(/^######\s+(.+)$/gm, (_, t) => { const id = 'heading-' + t.replace(/[*_`~[\]]/g, '').toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, ''); return `<h6 class="md-h6" id="${id}">${t}</h6>` })
+  html = html.replace(/^#####\s+(.+)$/gm, (_, t) => { const id = 'heading-' + t.replace(/[*_`~[\]]/g, '').toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, ''); return `<h5 class="md-h5" id="${id}">${t}</h5>` })
+  html = html.replace(/^####\s+(.+)$/gm, (_, t) => { const id = 'heading-' + t.replace(/[*_`~[\]]/g, '').toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, ''); return `<h4 class="md-h4" id="${id}">${t}</h4>` })
+  html = html.replace(/^###\s+(.+)$/gm, (_, t) => { const id = 'heading-' + t.replace(/[*_`~[\]]/g, '').toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, ''); return `<h3 class="md-h3" id="${id}">${t}</h3>` })
+  html = html.replace(/^##\s+(.+)$/gm, (_, t) => { const id = 'heading-' + t.replace(/[*_`~[\]]/g, '').toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, ''); return `<h2 class="md-h2" id="${id}">${t}</h2>` })
+  html = html.replace(/^#\s+(.+)$/gm, (_, t) => { const id = 'heading-' + t.replace(/[*_`~[\]]/g, '').toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, ''); return `<h1 class="md-h1" id="${id}">${t}</h1>` })
 
   // Display math $$...$$
   html = html.replace(/\$\$([\s\S]*?)\$\$/g, (_, math) => {
@@ -398,7 +398,7 @@ export function parseMarkdown(content: string): string {
   })
 
   // Inline math $...$
-  html = html.replace(/\$([^\$\n]+?)\$/g, '<code class="md-math-inline">$1</code>')
+  html = html.replace(/\$([^$\n]+?)\$/g, '<code class="md-math-inline">$1</code>')
 
   // Bold + Italic combos
   html = html.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
@@ -660,6 +660,17 @@ function SearchBar({
     inputRef.current?.focus()
   }, [])
 
+  const scrollToMatch = useCallback((index: number) => {
+    if (!previewRef.current) return
+    const marks = previewRef.current.querySelectorAll('mark.md-search-highlight')
+    marks.forEach(m => (m as HTMLElement).style.background = 'rgba(255,213,79,0.35)')
+    const target = marks[index] as HTMLElement
+    if (target) {
+      target.style.background = 'rgba(255,140,0,0.7)'
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+  }, [previewRef])
+
   const clearHighlights = useCallback(() => {
     if (!previewRef.current) return
     const marks = previewRef.current.querySelectorAll('mark.md-search-highlight')
@@ -726,18 +737,7 @@ function SearchBar({
     } else {
       setCurrentMatch(0)
     }
-  }, [previewRef, clearHighlights])
-
-  const scrollToMatch = useCallback((index: number) => {
-    if (!previewRef.current) return
-    const marks = previewRef.current.querySelectorAll('mark.md-search-highlight')
-    marks.forEach(m => (m as HTMLElement).style.background = 'rgba(255,213,79,0.35)')
-    const target = marks[index] as HTMLElement
-    if (target) {
-      target.style.background = 'rgba(255,140,0,0.7)'
-      target.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    }
-  }, [previewRef])
+  }, [previewRef, clearHighlights, scrollToMatch])
 
   const goNext = useCallback(() => {
     if (matchCount === 0) return
@@ -851,7 +851,7 @@ export default function MarkdownPreview({ content, style, customCSS = '', onNavi
 
   // Word and character count
   const stats = useMemo(() => {
-    const text = body.replace(/[#*`~\[\]()>|_-]/g, '')
+    const text = body.replace(/[#*`~[\]()>|_-]/g, '')
     const words = text.trim().split(/\s+/).filter(w => w.length > 0).length
     const chars = content.length
     const lines = content.split('\n').length

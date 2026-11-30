@@ -16,15 +16,13 @@ import {
   colors,
   printInfo,
   printError,
-  printWarning,
   startSpinner,
-  readFileContent,
   fileExists,
   loadProjectContext,
 } from '../utils.js';
 import { createStreamHandler, readAndValidateFile, printCommandError } from '../shared.js';
 import { readStdin } from '../stdin.js';
-import { commandHeader, divider, palette } from '../ui.js';
+import { commandHeader, palette } from '../ui.js';
 
 // ─── System Prompts ─────────────────────────────────────────────────────────
 
@@ -192,7 +190,7 @@ export async function summarizeCommand(
 
   let userMessage: string;
   let systemPrompt: string;
-  let headerMeta: [string, string][] = [];
+  let headerMeta: [string, string][];
 
   if (target) {
     const resolvedTarget = path.resolve(target);

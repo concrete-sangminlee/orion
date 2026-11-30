@@ -6,8 +6,8 @@ import {
   Code, ChevronDown, ChevronRight, Save, Search,
   Eye, Lock, Copy, FileJson, Info, Zap,
   Tag, AlertTriangle, BarChart3,
-  GripVertical, ArrowUpDown, Star, Clock,
-  Hash, FolderOpen, Check,
+  GripVertical, ArrowUpDown,
+  Hash, FolderOpen,
 } from 'lucide-react'
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -279,7 +279,7 @@ function highlightBody(body: string): React.ReactNode[] {
     lastIndex = match.index + match[0].length
   }
   if (lastIndex < body.length) {
-    parts.push(<span key={key++}>{body.slice(lastIndex)}</span>)
+    parts.push(<span key={key}>{body.slice(lastIndex)}</span>)
   }
   return parts
 }
@@ -384,7 +384,6 @@ function SnippetForm({
   const [showPreview, setShowPreview] = useState(false)
   const [showHelp, setShowHelp] = useState(false)
   const [helpTab, setHelpTab] = useState<'tabstops' | 'variables' | 'transforms'>('tabstops')
-  const [newTag, setNewTag] = useState('')
   const bodyRef = useRef<HTMLTextAreaElement>(null)
 
   const update = (key: keyof SnippetFormData, value: string) =>
@@ -1486,7 +1485,6 @@ export default function SnippetManager({ open, onClose }: Props) {
   // ── State ──────────────────────────────────────────────────────────────
   const [sideTab, setSideTab] = useState<SideTab>('snippets')
   const [filterLang, setFilterLang] = useState<string>('all')
-  const [filterCategory, setFilterCategory] = useState<string>('all')
   const [filterSource, setFilterSource] = useState<'all' | 'builtin' | 'user'>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -1534,14 +1532,6 @@ export default function SnippetManager({ open, onClose }: Props) {
     // Language filter
     if (filterLang !== 'all') result = result.filter((s) => s.language === filterLang)
 
-    // Category filter
-    if (filterCategory !== 'all') {
-      result = result.filter((s) => {
-        const m = getMetaForSnippet(snippetMeta, s.id)
-        return m.category === filterCategory
-      })
-    }
-
     // Conflicts only
     if (showConflictsOnly) {
       result = result.filter((s) => prefixConflicts.has(s.id))
@@ -1574,7 +1564,7 @@ export default function SnippetManager({ open, onClose }: Props) {
     }
 
     return result
-  }, [snippets, filterLang, filterCategory, filterSource, searchQuery, sortBy, showConflictsOnly, snippetMeta, prefixConflicts])
+  }, [snippets, filterLang, filterSource, searchQuery, sortBy, showConflictsOnly, snippetMeta, prefixConflicts])
 
   // Group snippets
   const grouped = useMemo(() => {
@@ -1648,13 +1638,7 @@ export default function SnippetManager({ open, onClose }: Props) {
       })
       // Save meta for the new snippet
       if (data.category !== 'Uncategorized') {
-        // We need the ID; for now use a heuristic since createSnippet may not return id
-        // The newest snippet will be the last user snippet
-        const newest = useSnippetStore.getState().userSnippets
-        if (newest.length > 0) {
-          const newId = newest[newest.length - 1].id
-          updateMeta(newId, { category: data.category })
-        }
+        updateMeta(id, { category: data.category })
       }
       setShowAddForm(false)
     },
