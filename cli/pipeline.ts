@@ -17,6 +17,17 @@ export function setPipelineOptions(opts: Partial<PipelineOptions>) {
   pipelineOpts = { ...pipelineOpts, ...opts };
 }
 
+// The command being run, for cost and usage records (set before each action).
+let activeCommandName = 'unknown';
+
+export function setActiveCommandName(name: string): void {
+  activeCommandName = name;
+}
+
+export function getActiveCommandName(): string {
+  return activeCommandName;
+}
+
 export function getPipelineOptions(): PipelineOptions {
   return pipelineOpts;
 }

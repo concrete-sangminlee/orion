@@ -94,6 +94,7 @@ vi.mock('../utils.js', () => {
     loadChatSession: vi.fn(),
     listChatSessions: vi.fn().mockReturnValue([]),
     trackCost: vi.fn(),
+    trackTokens: vi.fn(),
     estimateTokens: vi.fn().mockReturnValue(0),
   };
 });

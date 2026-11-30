@@ -48,6 +48,29 @@ describe.runIf(fs.existsSync(CLI))('CLI command dispatch', () => {
     expect(code).toBe(1)
   })
 
+  it('keeps global flags given before an alias', () => {
+    expect(orion('alias', 'set', 'ex2', 'examples').code).toBe(0)
+    const { code, output } = orion('--quiet', 'ex2')
+    expect(output).not.toContain('too many arguments')
+    expect(code).toBe(0)
+  })
+
+  it('records commands for orion history and orion metrics, with the exit code', () => {
+    const { code } = orion('review', 'missing.ts')
+    expect(code).toBe(1)
+    const history = JSON.parse(fs.readFileSync(path.join(home, '.orion', 'command-history.json'), 'utf8'))
+    const entries = Array.isArray(history) ? history : history.entries
+    expect(entries.at(-1)).toMatchObject({ command: 'review', args: ['review', 'missing.ts'], exitCode: 1 })
+    const metrics = JSON.parse(fs.readFileSync(path.join(home, '.orion', 'metrics.json'), 'utf8'))
+    expect(metrics.commandsRun.review).toBe(1)
+  })
+
+  it('prints JSON for `orion info --json`', () => {
+    const { code, output } = orion('info', '--json')
+    expect(code).toBe(0)
+    expect(JSON.parse(output)).toHaveProperty('orion')
+  })
+
   it('still shows the quick reference for a bare `orion`', () => {
     const { code, output } = orion()
     expect(code).toBe(0)

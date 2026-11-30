@@ -351,7 +351,6 @@ const EXAMPLES_DB: CommandExamples[] = [
       { command: 'orion undo', description: 'Undo last file change' },
       { command: 'orion undo --list', description: 'List available backups' },
       { command: 'orion undo --file src/app.ts', description: 'Undo a specific file' },
-      { command: 'orion undo --checkpoint', description: 'Restore a workspace checkpoint' },
       { command: 'orion undo --clean', description: 'Remove backups older than 7 days' },
     ],
   },

@@ -7,7 +7,8 @@
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import chalk from 'chalk';
-import { readConfig, colors, trackCost, estimateTokens } from './utils.js';
+import { readConfig, colors, trackCost, trackTokens, estimateTokens } from './utils.js';
+import { getActiveCommandName, setActiveCommandName } from './pipeline.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -477,11 +478,12 @@ async function streamOllama(
 
 // ─── Active Command Tracking (for cost attribution) ──────────────────────────
 
-let _activeCommand: string = 'unknown';
+// The running command is recorded by the CLI entry (pipeline.ts); this setter
+// is kept for callers that set it themselves.
 
 /** Set the active command name for cost tracking attribution. */
 export function setActiveCommand(command: string): void {
-  _activeCommand = command;
+  setActiveCommandName(command);
 }
 
 export async function streamChat(
@@ -515,7 +517,8 @@ export async function streamChat(
 
     // The tokens were spent even if the reply is rejected below.
     const outputTokens = estimateTokens(result.text);
-    trackCost(config.provider, config.model, inputTokens, outputTokens, _activeCommand);
+    trackCost(config.provider, config.model, inputTokens, outputTokens, getActiveCommandName());
+    trackTokens(config.provider, inputTokens + outputTokens);
 
     if (result.truncated && options.requireComplete) {
       throw new Error(

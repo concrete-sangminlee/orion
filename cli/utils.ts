@@ -965,6 +965,18 @@ export function trackUsage(
   }
 }
 
+/** Add tokens spent with `provider` to the metrics, without counting a command. */
+export function trackTokens(provider: string, tokens: number): void {
+  if (!(tokens > 0)) return;
+  try {
+    const metrics = loadMetricsInternal();
+    metrics.tokensUsed[provider] = (metrics.tokensUsed[provider] || 0) + tokens;
+    saveMetricsInternal(metrics);
+  } catch {
+    // Never break the command for metrics.
+  }
+}
+
 /**
  * Increment the session count in metrics.
  * Call this when a new interactive session (chat, session resume) starts.

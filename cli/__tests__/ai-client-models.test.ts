@@ -24,6 +24,7 @@ vi.mock('openai', () => ({
 vi.mock('../utils.js', () => ({
   readConfig: () => ({ ...mocks.config }),
   trackCost: vi.fn(),
+  trackTokens: vi.fn(),
   estimateTokens: (text: string) => Math.ceil(text.length / 4),
   colors: new Proxy({}, { get: () => (s: string) => s }),
 }));

@@ -43,6 +43,7 @@ import {
   saveChatSession,
   loadChatSession,
   listChatSessions,
+  trackSession,
   type ChatSession,
 } from '../utils.js';
 import { renderMarkdown } from '../markdown.js';
@@ -141,6 +142,7 @@ function generateSessionId(): string {
 }
 
 export async function chatCommand(): Promise<void> {
+  trackSession();
   printHeader('Orion Interactive Chat');
 
   // Detect all available providers

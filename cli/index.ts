@@ -15,9 +15,10 @@ import { Command } from 'commander';
 import chalk from 'chalk';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { printBanner, colors, printError, printInfo } from './utils.js';
+import { printBanner, colors, printError, printInfo, trackUsage } from './utils.js';
 import { suggestCommands } from './suggest.js';
-import { getPipelineOptions, setPipelineOptions } from './pipeline.js';
+import { getPipelineOptions, setActiveCommandName, setPipelineOptions } from './pipeline.js';
+import { recordCommand } from './commands/history.js';
 import { errorDisplay, palette } from './ui.js';
 
 // ─── ESM compatibility ──────────────────────────────────────────────────────
@@ -26,6 +27,31 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const CURRENT_VERSION = '2.2.0';
+
+// ─── Usage records (orion history, orion metrics, costs) ────────────────────
+
+/** "session resume", "plugin install", "ask": the command as typed, without the program name. */
+function commandPath(command: Command): string {
+  const names: string[] = [];
+  for (let c: Command | null = command; c && c.parent; c = c.parent) names.unshift(c.name());
+  return names.join(' ') || command.name();
+}
+
+let usageRecorded = false;
+
+/**
+ * Count the command for `orion metrics`, name it in cost records, and add it
+ * to `orion history` with its exit code when the process ends (most failure
+ * paths call process.exit directly, so a postAction hook would miss them).
+ */
+function recordUsage(name: string): void {
+  setActiveCommandName(name);
+  if (usageRecorded) return;
+  usageRecorded = true;
+  trackUsage(name);
+  const args = process.argv.slice(2);
+  process.once('exit', (code) => recordCommand(name, args, code ?? 0));
+}
 
 // ─── Error Handler Factory ──────────────────────────────────────────────────
 
@@ -62,8 +88,9 @@ program
     printBanner();
     return '';
   })
-  .hook('preAction', async () => {
+  .hook('preAction', async (_program, actionCommand) => {
     const opts = program.opts();
+    recordUsage(commandPath(actionCommand));
     setPipelineOptions({
       json: opts.json || false,
       yes: opts.yes || false,
@@ -690,12 +717,11 @@ program
 
 program
   .command('undo')
-  .description('Undo last file change (restore from backup or checkpoint)')
+  .description('Undo last file change (restore from backup)')
   .option('--list', 'List available backups')
   .option('--file <file>', 'Undo a specific file')
   .option('--clean', 'Remove old backups (older than 7 days)')
-  .option('--checkpoint', 'List and restore workspace checkpoints (multi-file undo)')
-  .action(async (options: { list?: boolean; file?: string; clean?: boolean; checkpoint?: boolean }) => {
+  .action(async (options: { list?: boolean; file?: string; clean?: boolean }) => {
     try {
       const { undoCommand } = await import('./commands/undo.js');
       await undoCommand(options);
@@ -902,7 +928,7 @@ program
   .command('learn')
   .description('Analyze codebase patterns and generate .orion/patterns.md for AI accuracy')
   .option('--update', 'Update patterns from recent changes instead of full re-analysis')
-  .option('--auto', 'Enable auto-learn mode: detect and record patterns from AI interactions')
+  .option('--auto', 'Create .orion/patterns.md for conventions to add by hand (automatic detection is not available)')
   .action(async (options: { update?: boolean; auto?: boolean }) => {
     try {
       const { learnCommand } = await import('./commands/learn.js');
@@ -1388,7 +1414,6 @@ function showQuickReference(): void {
   console.log(palette.violet.bold('  Safety'));
   console.log();
   console.log(cmd('orion undo', '', 'Undo last file change'));
-  console.log(cmd('orion undo', '--checkpoint', 'Restore a workspace checkpoint'));
   console.log(cmd('orion status', '', 'Show environment status'));
   console.log(cmd('orion doctor', '', 'Full health check'));
   console.log(cmd('orion clean', '', 'Interactive cleanup'));
@@ -1449,7 +1474,7 @@ function showQuickReference(): void {
   console.log(palette.violet.bold('  Extensibility'));
   console.log();
   console.log(cmd('orion plugin', 'list', 'List installed plugins'));
-  console.log(cmd('orion plugin', 'install ./p.js', 'Install a local plugin'));
+  console.log(cmd('orion plugin', 'install ./p.cjs', 'Install a local plugin (.cjs, .mjs or .js)'));
   console.log(cmd('orion plugin', 'remove <name>', 'Remove an installed plugin'));
   console.log(cmd('orion plugin', 'create <name>', 'Scaffold a new plugin'));
   console.log(cmd('orion api', '<query>', 'Look up API documentation'));
