@@ -23,13 +23,10 @@ import {
 import {
   commandHeader,
   divider,
-  statusLine,
   palette,
   table as uiTable,
   keyValue,
   progressBar,
-  box,
-  badge,
 } from '../ui.js';
 import { getPipelineOptions, jsonOutput } from '../pipeline.js';
 

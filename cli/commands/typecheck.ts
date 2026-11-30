@@ -23,7 +23,7 @@ import {
   readAndValidateFile,
   printCommandError,
 } from '../shared.js';
-import { commandHeader, statusLine, badge, divider, palette, table as uiTable } from '../ui.js';
+import { commandHeader, statusLine, badge, divider, palette } from '../ui.js';
 import { renderMarkdown } from '../markdown.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────
@@ -244,7 +244,7 @@ function discoverFiles(dir: string): string[] {
 
 // ─── Display Helpers ────────────────────────────────────────────────────────
 
-function displayQuickAnalysis(issues: TypeIssue[], filePath: string): void {
+function displayQuickAnalysis(issues: TypeIssue[]): void {
   if (issues.length === 0) {
     console.log(statusLine('\u2713', palette.green('No obvious type issues detected by quick scan')));
     console.log();
@@ -325,7 +325,7 @@ async function analyzeFile(filePath: string, options: TypecheckOptions): Promise
   console.log(`  ${palette.violet.bold('Quick Scan')}`);
   console.log(divider());
   const quickIssues = quickTypeAnalysis(file.content, lang);
-  displayQuickAnalysis(quickIssues, filePath);
+  displayQuickAnalysis(quickIssues);
 
   // AI deep analysis
   console.log(`  ${palette.violet.bold('AI Type Analysis')}`);
@@ -357,12 +357,8 @@ async function analyzeFile(filePath: string, options: TypecheckOptions): Promise
   );
 
   try {
-    let fullResponse = '';
 
     await askAI(fullSystemPrompt, userMessage, {
-      onToken(token: string) {
-        fullResponse += token;
-      },
       onComplete(text: string) {
         stopSpinner(aiSpinner);
         console.log();
@@ -462,12 +458,8 @@ async function analyzeDirectory(dirPath: string, options: TypecheckOptions): Pro
   const aiSpinner = startSpinner(options.strict ? 'Running strict type analysis...' : 'Analyzing types...');
 
   try {
-    let fullResponse = '';
 
     await askAI(fullSystemPrompt, userMessage, {
-      onToken(token: string) {
-        fullResponse += token;
-      },
       onComplete(text: string) {
         stopSpinner(aiSpinner);
         console.log();
@@ -499,7 +491,7 @@ export async function typecheckCommand(target: string, options: TypecheckOptions
 
   const resolvedTarget = path.resolve(target);
 
-  let isDirectory = false;
+  let isDirectory: boolean;
   try {
     const stat = fs.statSync(resolvedTarget);
     isDirectory = stat.isDirectory();

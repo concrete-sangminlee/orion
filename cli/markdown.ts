@@ -13,8 +13,6 @@ import chalk from 'chalk';
 
 // ─── Color Palette ──────────────────────────────────────────────────────────
 
-const purple = chalk.hex('#9B59B6');
-const violet = chalk.hex('#7C5CFC');
 const blue = chalk.hex('#38BDF8');
 const dm = chalk.dim;
 

@@ -1,3 +1,4 @@
+import { loader } from '@monaco-editor/react'
 import { create } from 'zustand'
 import { themes as builtInThemes, getThemeById as getBuiltInThemeById, type Theme } from '@/themes'
 
@@ -80,14 +81,13 @@ function applyThemeToDOM(theme: Theme, overrides?: Record<string, string>) {
 
 /**
  * Register a custom Monaco theme definition if it has not already been registered.
- * Monaco must be available on the window (via @monaco-editor/react) for this to work;
- * if it isn't yet loaded, the EditorPanel's onMount handler will pick it up.
+ * Monaco is configured by src/monaco/setup.ts when the editor panel loads; until
+ * then the EditorPanel's onMount handler registers the themes.
  */
 function registerMonacoThemeIfNeeded(theme: Theme) {
   if (!theme.monacoThemeData) return
   if (registeredMonacoThemes.has(theme.monacoTheme)) return
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const monaco = (window as any).monaco
+  const monaco = loader.__getMonacoInstance()
   if (monaco?.editor?.defineTheme) {
     monaco.editor.defineTheme(theme.monacoTheme, theme.monacoThemeData)
     registeredMonacoThemes.add(theme.monacoTheme)

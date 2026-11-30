@@ -15,22 +15,18 @@ import {
   colors,
   printInfo,
   printError,
-  printDivider,
   startSpinner,
   stopSpinner,
   getCurrentDirectoryContext,
   loadProjectContext,
 } from '../utils.js';
-import { renderMarkdown } from '../markdown.js';
 import { createSilentStreamHandler } from '../shared.js';
 import { jsonOutput } from '../pipeline.js';
 import {
   commandHeader,
   table as uiTable,
   divider,
-  statusLine,
   badge,
-  box,
   palette,
 } from '../ui.js';
 
@@ -88,7 +84,6 @@ Rules:
 
 function parsePlan(rawResponse: string, task: string): Plan {
   const steps: PlanStep[] = [];
-  const stepRegex = /## Step (\d+):\s*(.+?)(?:\n|\r\n)/g;
   const sections = rawResponse.split(/## Step \d+:/);
 
   // Skip the first section (preamble before Step 1)

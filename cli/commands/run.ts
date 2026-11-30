@@ -15,7 +15,6 @@ import inquirer from 'inquirer';
 import { askAI } from '../ai-client.js';
 import {
   colors,
-  printHeader,
   printInfo,
   printSuccess,
   printError,
@@ -31,7 +30,7 @@ import {
   createSilentStreamHandler,
 } from '../shared.js';
 import { getPipelineOptions, jsonOutput } from '../pipeline.js';
-import { commandHeader, diffBlock, divider, palette, statusLine, box } from '../ui.js';
+import { commandHeader, diffBlock, divider, palette, statusLine } from '../ui.js';
 import { createBackup } from '../backup.js';
 
 // ─── Prompts ────────────────────────────────────────────────────────────────

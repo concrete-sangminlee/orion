@@ -12,6 +12,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import chalk from 'chalk';
 import { askAI } from '../ai-client.js';
 import {
   colors,
@@ -22,7 +23,7 @@ import {
 } from '../utils.js';
 import { readAndValidateFile, printCommandError } from '../shared.js';
 import { renderMarkdown } from '../markdown.js';
-import { commandHeader, badge, divider, palette, table as uiTable, statusLine } from '../ui.js';
+import { commandHeader, badge, divider, palette, table as uiTable } from '../ui.js';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -401,7 +402,7 @@ function displayHeuristicFindings(findings: HeuristicFinding[]): void {
   for (const f of findings) {
     const impactColor = IMPACT_COLORS[f.impact] || '#22C55E';
     rows.push([
-      f.impact,
+      chalk.hex(impactColor)(f.impact),
       f.type,
       `${f.file}:${f.line}`,
     ]);
@@ -447,7 +448,6 @@ function buildCodeContext(files: FileEntry[], maxChars: number): string {
         parts.push(header);
         parts.push(content.substring(0, remaining));
         parts.push('\n... (truncated)');
-        totalChars = maxChars;
       }
       break;
     }
@@ -564,12 +564,10 @@ export async function optimizeCommand(target: string, options: OptimizeOptions =
   const userMessage = `Analyze this code for ${mode} optimizations:\n${codeContext}${heuristicsContext}`;
 
   try {
-    let fullResponse = '';
 
     await askAI(fullSystemPrompt, userMessage, {
-      onToken(token: string) {
+      onToken() {
         aiSpinner.stop();
-        fullResponse += token;
       },
       onComplete(text: string) {
         console.log();

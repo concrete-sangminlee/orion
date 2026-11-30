@@ -18,10 +18,9 @@ import {
   ensureConfigDir,
   printSuccess,
   printError,
-  printWarning,
   printInfo,
 } from '../utils.js';
-import { commandHeader, statusLine, divider, palette, table as uiTable } from '../ui.js';
+import { commandHeader, divider, palette, table as uiTable } from '../ui.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 

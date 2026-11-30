@@ -16,12 +16,10 @@ import {
   loadProjectContext,
   getCurrentDirectoryContext,
   printError,
-  printInfo,
 } from '../utils.js';
-import { createStreamHandler, readAndValidateFile, printCommandError } from '../shared.js';
+import { createStreamHandler, printCommandError } from '../shared.js';
 import { commandHeader, divider, table as uiTable, palette, badge } from '../ui.js';
-import { renderMarkdown } from '../markdown.js';
-import { getPipelineOptions, jsonOutput } from '../pipeline.js';
+import { jsonOutput } from '../pipeline.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
@@ -146,7 +144,7 @@ function computeDiff(contentA: string, contentB: string): DiffResult {
   }
 
   // Convert to DiffLine format
-  let stats = { added: 0, removed: 0, modified: 0, unchanged: 0 };
+  const stats = { added: 0, removed: 0, modified: 0, unchanged: 0 };
 
   for (const entry of rawDiff) {
     if (entry.type === 'same') {
@@ -180,18 +178,12 @@ function computeDiff(contentA: string, contentB: string): DiffResult {
 
 // ─── Display ─────────────────────────────────────────────────────────────────
 
-function displayDiff(diff: DiffResult, fileA: string, fileB: string): void {
-  const nameA = path.basename(fileA);
-  const nameB = path.basename(fileB);
-
+function displayDiff(diff: DiffResult): void {
   // Show diff with colored output
   const changelines = diff.lines.filter(l => l.type !== 'same');
-  const displayLines = diff.lines.length > MAX_DIFF_LINES
-    ? diff.lines.filter(l => l.type !== 'same').slice(0, MAX_DIFF_LINES)
-    : diff.lines;
 
   // Group consecutive changes with context
-  let contextWindow = 3; // lines of context around changes
+  const contextWindow = 3; // lines of context around changes
   const visibleLines: Set<number> = new Set();
 
   diff.lines.forEach((line, idx) => {
@@ -330,7 +322,7 @@ export async function diffFilesCommand(
   // Display diff
   console.log(divider('Diff'));
   console.log();
-  displayDiff(diff, fileA, fileB);
+  displayDiff(diff);
   console.log();
 
   // AI analysis

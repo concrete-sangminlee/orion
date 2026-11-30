@@ -19,9 +19,9 @@ import {
   getCurrentDirectoryContext,
   loadProjectContext,
 } from '../utils.js';
-import { createStreamHandler, printCommandError } from '../shared.js';
+import { printCommandError } from '../shared.js';
 import { renderMarkdown } from '../markdown.js';
-import { commandHeader, box, statusLine, divider, palette, severityBadge } from '../ui.js';
+import { commandHeader, statusLine, divider, palette, severityBadge } from '../ui.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
@@ -257,12 +257,10 @@ export async function diffCommand(ref?: string, options: Omit<DiffOptions, 'ref'
     : `Review this git diff (${description}):\n\n\`\`\`diff\n${diffForAI}\n\`\`\``;
 
   try {
-    let fullResponse = '';
 
     await askAI(fullSystemPrompt, userMessage, {
-      onToken(token: string) {
+      onToken() {
         aiSpinner.stop();
-        fullResponse += token;
       },
       onComplete(text: string) {
         console.log();

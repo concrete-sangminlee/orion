@@ -1,6 +1,5 @@
 import type { BrowserWindow } from 'electron'
 import fs from 'fs/promises'
-import path from 'path'
 import chokidar, { type FSWatcher } from 'chokidar'
 import { IPC } from '../../shared/ipc-channels'
 import { resolveActiveWorkspacePath, WorkspacePathAccessError } from './workspace-path-guard'

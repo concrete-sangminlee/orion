@@ -1284,7 +1284,7 @@ function renderNode(node: EmmetNode, isJsx: boolean, indent: string, tabStopCoun
  */
 function expandFullAbbreviation(abbr: string, isJsx: boolean): { snippet: string; detail: string } | null {
   // Must contain at least one Emmet operator or modifier to trigger full parse
-  if (!/[>+^()*#.\[\]{}]/.test(abbr)) return null
+  if (!/[>+^()*#.[\]{}]/.test(abbr)) return null
   // Quick sanity: must start with valid char
   if (!/^[a-zA-Z.#(]/.test(abbr)) return null
 
@@ -1626,7 +1626,7 @@ function createEmmetCompletionProvider(monaco: Monaco): languages.CompletionItem
 
       // Extract the abbreviation: go back from cursor to find the emmet expression
       // Extended regex to capture grouping, attributes, text content, numbering
-      const abbrMatch = textUntilPosition.match(/([a-zA-Z!.#][a-zA-Z0-9.#>*+^:\-$@()\[\]{}|]*)$/)
+      const abbrMatch = textUntilPosition.match(/([a-zA-Z!.#][a-zA-Z0-9.#>*+^:\-$@()[\]{}|]*)$/)
       if (!abbrMatch) return { suggestions: [] }
 
       const abbr = abbrMatch[1]

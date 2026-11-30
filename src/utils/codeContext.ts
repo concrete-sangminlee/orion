@@ -370,17 +370,7 @@ export function extractCurrentScope(content: string, cursorLine: number): { text
 
   // Walk backwards to find the start of the enclosing function/class/method
   let scopeStart = cursorLine
-  let braceDepth = 0
   let foundOpener = false
-
-  // First: count brace depth at cursor to understand nesting
-  for (let i = 0; i <= cursorLine; i++) {
-    const line = lines[i]
-    for (const ch of line) {
-      if (ch === '{') braceDepth++
-      if (ch === '}') braceDepth--
-    }
-  }
 
   // Walk backwards from cursor to find the function/class declaration
   const scopePattern = /^\s*(export\s+)?(default\s+)?(async\s+)?(function|class|const\s+\w+\s*=\s*(async\s*)?\(|const\s+\w+\s*=\s*(async\s*)?(\([^)]*\)|[a-zA-Z_]\w*)\s*=>|interface|type\s+\w+|enum|def\s+|fn\s+|func\s+|pub\s+)/
@@ -495,7 +485,7 @@ export function extractTypeDefinitions(content: string): string[] {
 }
 
 /** Extract a structural outline of the file (function signatures, class names, exports) */
-export function extractFileOutline(content: string, language: string | null): string {
+export function extractFileOutline(content: string): string {
   const lines = content.split('\n')
   const outlineLines: string[] = []
 
@@ -680,7 +670,7 @@ export function scoreContextChunk(
   totalLines: number,
 ): ContextChunk {
   let relevanceScore = chunk.relevanceScore
-  let recencyScore = chunk.recencyScore
+  const recencyScore = chunk.recencyScore
 
   // Boost relevance if the chunk is near the cursor
   if (cursorLine !== null && totalLines > 0) {
@@ -857,7 +847,7 @@ export function buildSmartContextChunks(
   }
 
   // Priority 4: File outline/structure
-  const outline = extractFileOutline(content, language)
+  const outline = extractFileOutline(content)
   if (outline) {
     chunks.push(scoreContextChunk({
       source: 'file-outline',

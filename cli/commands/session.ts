@@ -9,11 +9,9 @@ import * as path from 'path';
 import * as os from 'os';
 import chalk from 'chalk';
 import inquirer from 'inquirer';
-import { streamChat, type AIMessage, type AIProvider, getProviderInfo } from '../ai-client.js';
+import { streamChat, type AIMessage, getProviderInfo } from '../ai-client.js';
 import {
   colors,
-  printHeader,
-  printDivider,
   printInfo,
   printSuccess,
   printError,

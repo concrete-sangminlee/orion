@@ -1,4 +1,5 @@
 /** @vitest-environment jsdom */
+import { StrictMode } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FileSearchMatch, FileSearchResult } from '@shared/ipc-contract'
@@ -276,5 +277,29 @@ describe('Find in Files', () => {
     expect(previous.setPosition).not.toHaveBeenCalled()
     expect(useEditorStore.getState().openFiles[0]).toMatchObject({ path: '/w/a.ts', content: 'one\ntwo\nfoo three\n', isModified: false })
     expect(useEditorStore.getState().activeFilePath).toBe('/w/a.ts')
+  })
+})
+
+describe('F4 navigation', () => {
+  it('opens the next match on F4 and the previous on Shift+F4, wrapping, once per key press', async () => {
+    disk = { '/w/a.ts': 'hit one\n', '/w/b.ts': 'x\nhit two\n' }
+    useEditorStore.setState({ openFiles: [tab('/w/a.ts'), tab('/w/b.ts')], activeFilePath: null })
+    // The app renders in StrictMode, which runs state updaters twice.
+    cleanup()
+    render(<StrictMode><SearchPanel /></StrictMode>)
+    await searchFor('hit')
+    const setActiveFile = vi.spyOn(useEditorStore.getState(), 'setActiveFile')
+    const opened = () => setActiveFile.mock.calls.map(([p]) => p)
+
+    fireEvent.keyDown(window, { key: 'F4' })
+    await waitFor(() => expect(screen.queryByText('Match 1 of 2')).not.toBeNull())
+    fireEvent.keyDown(window, { key: 'F4' })
+    await waitFor(() => expect(screen.queryByText('Match 2 of 2')).not.toBeNull())
+    fireEvent.keyDown(window, { key: 'F4' })
+    await waitFor(() => expect(screen.queryByText('Match 1 of 2')).not.toBeNull())
+    fireEvent.keyDown(window, { key: 'F4', shiftKey: true })
+    await waitFor(() => expect(screen.queryByText('Match 2 of 2')).not.toBeNull())
+
+    expect(opened()).toEqual(['/w/a.ts', '/w/b.ts', '/w/a.ts', '/w/b.ts'])
   })
 })

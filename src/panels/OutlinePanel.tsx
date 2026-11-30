@@ -331,21 +331,6 @@ const kindColors: Record<DocSymbol['kind'], string> = {
   namespace: '#81a1c1',
 }
 
-// Letter-based icon labels (VS Code-style short labels shown in icon badges)
-const kindLetters: Record<DocSymbol['kind'], string> = {
-  function: 'F',
-  class: 'C',
-  interface: 'I',
-  type: 'T',
-  variable: 'V',
-  method: 'M',
-  property: 'P',
-  enum: 'E',
-  import: 'Im',
-  export: 'Ex',
-  namespace: 'N',
-}
-
 const kindLabels: Record<DocSymbol['kind'], string> = {
   function: 'Function',
   class: 'Class',

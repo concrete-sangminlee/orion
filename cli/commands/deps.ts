@@ -10,13 +10,11 @@ import { askAI } from '../ai-client.js';
 import {
   colors,
   printInfo,
-  printSuccess,
   printError,
-  printWarning,
   startSpinner,
   loadProjectContext,
 } from '../utils.js';
-import { createSilentStreamHandler, createStreamHandler, printCommandError } from '../shared.js';
+import { createSilentStreamHandler, printCommandError } from '../shared.js';
 import { getPipelineOptions, jsonOutput } from '../pipeline.js';
 import { commandHeader, divider, statusLine, palette } from '../ui.js';
 import { renderMarkdown } from '../markdown.js';

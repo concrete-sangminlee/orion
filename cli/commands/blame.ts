@@ -8,8 +8,8 @@
  *   orion blame src/app.ts --hotspots      # Find most frequently changed sections
  */
 
-import * as fs from 'fs';
 import * as path from 'path';
+import chalk from 'chalk';
 import { askAI } from '../ai-client.js';
 import {
   colors,
@@ -21,7 +21,7 @@ import {
 } from '../utils.js';
 import { printCommandError, readAndValidateFile } from '../shared.js';
 import { renderMarkdown } from '../markdown.js';
-import { commandHeader, badge, divider, palette, table as uiTable, statusLine } from '../ui.js';
+import { commandHeader, badge, divider, palette, table as uiTable } from '../ui.js';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -285,14 +285,13 @@ function displayAuthorTable(stats: AuthorStats[], authorColorMap: Map<string, st
   const rows: string[][] = [];
 
   for (const stat of stats.slice(0, 15)) {
-    const colorHex = getAuthorColor(stat.author, authorColorMap);
-    const colorFn = palette.violet; // fallback
+    const color = chalk.hex(getAuthorColor(stat.author, authorColorMap));
     const bar = '\u2588'.repeat(Math.max(1, Math.round(stat.percentage / 5)));
 
     rows.push([
-      stat.author,
+      color(stat.author),
       String(stat.lines),
-      `${stat.percentage}% ${palette.dim(bar)}`,
+      `${stat.percentage}% ${color(bar)}`,
       String(stat.commits.size),
       formatDate(stat.latestDate),
     ]);
@@ -529,11 +528,9 @@ export async function blameCommand(filePath: string, options: BlameOptions = {})
       : LINE_EXPLAIN_PROMPT;
 
     try {
-      let fullResponse = '';
       await askAI(systemPrompt, `Explain why this line was changed:\n\n${lineContext}`, {
-        onToken(token: string) {
+        onToken() {
           aiSpinner.stop();
-          fullResponse += token;
         },
         onComplete(text: string) {
           console.log();
@@ -575,11 +572,9 @@ export async function blameCommand(filePath: string, options: BlameOptions = {})
         : HOTSPOT_PROMPT;
 
       try {
-        let fullResponse = '';
         await askAI(systemPrompt, `Analyze these code hotspots:\n\n${hotspotData}`, {
-          onToken(token: string) {
+          onToken() {
             aiSpinner.stop();
-            fullResponse += token;
           },
           onComplete(text: string) {
             console.log();
@@ -620,11 +615,9 @@ export async function blameCommand(filePath: string, options: BlameOptions = {})
     : BLAME_SUMMARY_PROMPT;
 
   try {
-    let fullResponse = '';
     await askAI(systemPrompt, `Analyze the blame data for ${relativePath}:\n\n${summaryData}`, {
-      onToken(token: string) {
+      onToken() {
         aiSpinner.stop();
-        fullResponse += token;
       },
       onComplete(text: string) {
         console.log();

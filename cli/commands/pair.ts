@@ -11,21 +11,18 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as readline from 'readline';
 import chalk from 'chalk';
-import { askAI, streamChat, type AIMessage } from '../ai-client.js';
+import { streamChat, type AIMessage } from '../ai-client.js';
 import {
   colors,
-  printHeader,
   printInfo,
   printSuccess,
-  printWarning,
   printError,
   startSpinner,
   stopSpinner,
   getCurrentDirectoryContext,
   loadProjectContext,
-  readFileContent,
 } from '../utils.js';
-import { commandHeader, divider, statusLine, palette } from '../ui.js';
+import { commandHeader, divider, palette } from '../ui.js';
 import { renderMarkdown } from '../markdown.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -196,14 +193,9 @@ Briefly review these changes. Only comment if you see something worth mentioning
       ...state.conversationHistory,
     ];
 
-    let fullResponse = '';
     await streamChat(messages, {
-      onToken(token: string) {
-        fullResponse += token;
-      },
       onComplete(text: string) {
         stopSpinner(spinner);
-        fullResponse = text;
 
         // Only show if AI had something meaningful to say
         const trimmed = text.trim().toLowerCase();
@@ -255,7 +247,6 @@ async function handleUserInput(
   input: string,
   state: PairState,
   projectContext: string,
-  rl: readline.Interface,
 ): Promise<boolean> {
   const trimmed = input.trim();
   if (!trimmed) return false;
@@ -345,14 +336,9 @@ async function handleUserInput(
       ...state.conversationHistory,
     ];
 
-    let fullResponse = '';
     await streamChat(messages, {
-      onToken(token: string) {
-        fullResponse += token;
-      },
       onComplete(text: string) {
         stopSpinner(spinner);
-        fullResponse = text;
         console.log();
         console.log(`  ${palette.violet('\u2728 Orion:')}`);
         console.log();
@@ -491,7 +477,7 @@ export async function pairCommand(): Promise<void> {
   process.stdout.write(`  ${palette.dim('Pair>')} `);
 
   rl.on('line', async (line: string) => {
-    const shouldExit = await handleUserInput(line, state, fullProjectContext, rl);
+    const shouldExit = await handleUserInput(line, state, fullProjectContext);
     if (shouldExit) {
       // Show session summary
       const elapsed = Math.floor((Date.now() - state.sessionStart.getTime()) / 60000);

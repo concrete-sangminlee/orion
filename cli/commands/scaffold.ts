@@ -19,11 +19,9 @@ import {
   printInfo,
   printSuccess,
   printError,
-  printWarning,
   startSpinner,
   stopSpinner,
   writeFileContent,
-  loadProjectContext,
 } from '../utils.js';
 import {
   createSilentStreamHandler,

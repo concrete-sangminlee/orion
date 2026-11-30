@@ -5,9 +5,8 @@
  */
 
 import * as path from 'path';
-import chalk from 'chalk';
 import type { Ora } from 'ora';
-import { askAI, type AIStreamCallbacks } from './ai-client.js';
+import { type AIStreamCallbacks } from './ai-client.js';
 import { renderMarkdown } from './markdown.js';
 import {
   colors,
@@ -18,7 +17,7 @@ import {
   printError,
   printInfo,
 } from './utils.js';
-import { errorDisplay, palette } from './ui.js';
+import { errorDisplay } from './ui.js';
 
 // ─── Stream Handler Factory ─────────────────────────────────────────────────
 
@@ -27,8 +26,6 @@ export interface StreamHandlerOptions {
   label?: string;
   /** Whether to render the final output as markdown (default: true) */
   markdown?: boolean;
-  /** Whether to print streaming tokens to stdout (default: true) */
-  showStreaming?: boolean;
   /** Callback to run with the full response text after streaming completes */
   onResponse?: (fullText: string) => void;
 }
@@ -54,7 +51,6 @@ export function createStreamHandler(
   const {
     label,
     markdown = true,
-    showStreaming = true,
     onResponse,
   } = options;
 

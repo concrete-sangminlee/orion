@@ -258,6 +258,16 @@ function getBadgeType(key?: string): 'error' | 'info' {
 }
 
 /* ── Main Component ────────────────────────────────────────────── */
+/** Files with a git status anywhere in the tree. */
+function countGitFiles(nodes: FileNode[]): number {
+  let count = 0
+  for (const node of nodes) {
+    if (node.gitStatus) count++
+    if (node.children) count += countGitFiles(node.children)
+  }
+  return count
+}
+
 export default function ActivityBar({ activeView, onViewChange, onSettingsClick }: Props) {
   const [hoveredView, setHoveredView] = useState<string | null>(null)
   const [tooltipRect, setTooltipRect] = useState<DOMRect | null>(null)
@@ -295,21 +305,12 @@ export default function ActivityBar({ activeView, onViewChange, onSettingsClick 
     }
   }, [])
 
-  // Count files with git status recursively from the file tree
-  const countGitFiles = useCallback((nodes: FileNode[]): number => {
-    let count = 0
-    for (const node of nodes) {
-      if (node.gitStatus) count++
-      if (node.children) count += countGitFiles(node.children)
-    }
-    return count
-  }, [])
 
   const gitChangedCount = useMemo(() => {
     const treeCount = countGitFiles(fileTree)
     if (treeCount > 0) return treeCount
     return openFiles.filter((f: OpenFile) => f.isModified || f.aiModified).length
-  }, [fileTree, openFiles, countGitFiles])
+  }, [fileTree, openFiles])
 
   const getBadgeCount = useCallback((key?: string): number => {
     switch (key) {
@@ -486,7 +487,7 @@ export default function ActivityBar({ activeView, onViewChange, onSettingsClick 
         }}
       >
         {/* ── Top panel icons ──────────────────────────────────── */}
-        {visibleItems.map(({ view, Icon, label, shortcut, badgeKey }, index) => {
+        {visibleItems.map(({ view, Icon, label, badgeKey }, index) => {
           const isActive = activeView === view
           const isHovered = hoveredView === view
           const badgeCount = getBadgeCount(badgeKey)

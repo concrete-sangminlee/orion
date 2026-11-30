@@ -415,11 +415,12 @@ export function useAutoSave() {
 
   // Clean up timer on unmount
   useEffect(() => {
+    const timers = delayTimerRefs.current
     return () => {
-      for (const timer of delayTimerRefs.current.values()) {
+      for (const timer of timers.values()) {
         clearTimeout(timer)
       }
-      delayTimerRefs.current.clear()
+      timers.clear()
     }
   }, [])
 

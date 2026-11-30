@@ -20,8 +20,6 @@ import * as path from 'path';
 import chalk from 'chalk';
 import { askAI } from '../ai-client.js';
 import {
-  colors,
-  printHeader,
   printInfo,
   printSuccess,
   printError,
@@ -31,18 +29,14 @@ import {
   getCurrentDirectoryContext,
   loadProjectContext,
 } from '../utils.js';
-import { renderMarkdown } from '../markdown.js';
 import {
   commandHeader,
   divider,
   palette,
-  statusLine,
   table as uiTable,
   badge,
-  box,
-  progressBar,
 } from '../ui.js';
-import { createStreamHandler, createSilentStreamHandler } from '../shared.js';
+import { createStreamHandler } from '../shared.js';
 import { jsonOutput } from '../pipeline.js';
 
 // ─── Types ──────────────────────────────────────────────────────────────────

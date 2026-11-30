@@ -1,4 +1,4 @@
-import { FileText, FileCode, FileJson, Image, Film, Music, Archive, Database, FileSpreadsheet, Braces, Hash, Settings, Lock, Terminal as TerminalIcon, Globe, BookOpen, Palette, Box, Cpu, Shield } from 'lucide-react'
+import { FileText, FileCode, Image, Film, Music, Archive, Database, FileSpreadsheet, Braces, Settings, Lock, Terminal as TerminalIcon, Globe, BookOpen, Palette, Box, Cpu, Shield } from 'lucide-react'
 
 interface FileIconProps {
   fileName: string

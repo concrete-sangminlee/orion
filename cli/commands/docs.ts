@@ -26,7 +26,7 @@ import {
   printCommandError,
 } from '../shared.js';
 import { readStdin } from '../stdin.js';
-import { commandHeader, badge, divider, box, palette } from '../ui.js';
+import { commandHeader, divider, palette } from '../ui.js';
 import { renderMarkdown } from '../markdown.js';
 
 // ─── System Prompts ──────────────────────────────────────────────────────────

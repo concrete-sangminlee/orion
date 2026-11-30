@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { Readable } from 'stream';
 
 // ─── Inline implementation matching stdin.ts logic for isolated testing ──────

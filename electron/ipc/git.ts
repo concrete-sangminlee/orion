@@ -79,7 +79,7 @@ async function runGitExec(
   } catch (err: any) {
     // execFile kills git at the timeout; the partial stderr it leaves (often
     // hook output) does not say why the command stopped.
-    if (err?.killed) throw new Error(`git ${args[0]} timed out after ${Math.round(timeout / 1000)} s`)
+    if (err?.killed) throw new Error(`git ${args[0]} timed out after ${Math.round(timeout / 1000)} s`, { cause: err })
     throw err
   }
 }
@@ -120,7 +120,7 @@ async function runGitMutation(
   try {
     return await runGitExec(cwd, args, { timeout: MUTATION_TIMEOUT_MS, ...options })
   } catch (err: any) {
-    throw new Error(gitErrorMessage(err))
+    throw new Error(gitErrorMessage(err), { cause: err })
   }
 }
 
@@ -509,7 +509,6 @@ export function registerGitHandlers() {
       // Parse hunk headers like @@ -oldStart,oldCount +newStart,newCount @@
       const match = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/)
       if (match) {
-        const oldStart = parseInt(match[1], 10)
         const oldCount = parseInt(match[2] ?? '1', 10)
         const newStart = parseInt(match[3], 10)
         const newCount = parseInt(match[4] ?? '1', 10)

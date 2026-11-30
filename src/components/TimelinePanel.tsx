@@ -654,16 +654,20 @@ export default function TimelinePanel() {
   }, [rootPath, activeFilePath, addGitCommits])
 
   const activeFile = openFiles.find((f) => f.path === activeFilePath)
+  // The getters read the store; its snapshot and commit lists are listed as
+  // dependencies so the memos recompute when they change.
+  const storedSnapshots = useFileHistoryStore((s) => s.snapshots)
+  const storedGitCommits = useFileHistoryStore((s) => s.gitCommits)
   const snapshots = useMemo(
     () => (activeFilePath ? getSnapshots(activeFilePath) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeFilePath, useFileHistoryStore((s) => s.snapshots)]
+    [activeFilePath, getSnapshots, storedSnapshots]
   )
 
   const timeline = useMemo(
     () => (activeFilePath ? getTimeline(activeFilePath) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeFilePath, useFileHistoryStore((s) => s.snapshots), useFileHistoryStore((s) => s.gitCommits), showGitCommits]
+    [activeFilePath, getTimeline, storedSnapshots, storedGitCommits]
   )
 
   const displayEntries = useMemo(() => {

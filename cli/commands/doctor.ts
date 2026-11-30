@@ -6,16 +6,14 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import * as os from 'os';
 import { execSync } from 'child_process';
 import {
-  colors,
   readConfig,
   getConfigPath,
   printInfo,
 } from '../utils.js';
 import { commandHeader, divider, statusLine, palette } from '../ui.js';
-import { getPipelineOptions, jsonOutput } from '../pipeline.js';
+import { jsonOutput } from '../pipeline.js';
 import { getBackupStats } from '../backup.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -306,7 +304,6 @@ function checkContextFile(): CheckResult {
 
 function checkDiskSpace(): CheckResult {
   const backupStats = getBackupStats();
-  const backupsDir = path.join(process.cwd(), '.orion', 'backups');
 
   // Check free disk space
   let freeSpace: number | null = null;

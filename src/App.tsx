@@ -132,6 +132,31 @@ const initialLayout = loadLayout({
   chatVisible: true,
 })
 
+// --- Resizer constraints (constant, so the resize callbacks stay stable) ---
+const sideConstraints: ResizerConstraints = {
+  min: SIDE_PANEL_MIN, max: SIDE_PANEL_MAX,
+  defaultSize: DEFAULT_SIDE_PANEL_WIDTH,
+  snapPoints: SIDE_PANEL_SNAP_POINTS, snapThreshold: 5,
+}
+const rightConstraints: ResizerConstraints = {
+  min: RIGHT_PANEL_MIN, max: RIGHT_PANEL_MAX,
+  defaultSize: DEFAULT_RIGHT_PANEL_WIDTH,
+  snapPoints: RIGHT_PANEL_SNAP_POINTS, snapThreshold: 5,
+}
+const bottomConstraints: ResizerConstraints = {
+  min: BOTTOM_PANEL_MIN, max: BOTTOM_PANEL_MAX,
+  defaultSize: DEFAULT_BOTTOM_PANEL_HEIGHT,
+  snapPoints: BOTTOM_PANEL_SNAP_POINTS, snapThreshold: 5,
+}
+
+const applySnap = (value: number, c: ResizerConstraints): number => {
+  if (!c.snapPoints) return value
+  for (const sp of c.snapPoints) {
+    if (Math.abs(value - sp) <= (c.snapThreshold ?? 5)) return sp
+  }
+  return value
+}
+
 export default function App() {
   const [splashDone, setSplashDone] = useState(false)
   const [activeView, setActiveView] = useState<PanelView>('explorer')
@@ -401,31 +426,6 @@ export default function App() {
       })
     }
   }, [applyWorkspaceTree])
-
-  // --- Resizer constraints ---
-  const sideConstraints: ResizerConstraints = {
-    min: SIDE_PANEL_MIN, max: SIDE_PANEL_MAX,
-    defaultSize: DEFAULT_SIDE_PANEL_WIDTH,
-    snapPoints: SIDE_PANEL_SNAP_POINTS, snapThreshold: 5,
-  }
-  const rightConstraints: ResizerConstraints = {
-    min: RIGHT_PANEL_MIN, max: RIGHT_PANEL_MAX,
-    defaultSize: DEFAULT_RIGHT_PANEL_WIDTH,
-    snapPoints: RIGHT_PANEL_SNAP_POINTS, snapThreshold: 5,
-  }
-  const bottomConstraints: ResizerConstraints = {
-    min: BOTTOM_PANEL_MIN, max: BOTTOM_PANEL_MAX,
-    defaultSize: DEFAULT_BOTTOM_PANEL_HEIGHT,
-    snapPoints: BOTTOM_PANEL_SNAP_POINTS, snapThreshold: 5,
-  }
-
-  const applySnap = (value: number, c: ResizerConstraints): number => {
-    if (!c.snapPoints) return value
-    for (const sp of c.snapPoints) {
-      if (Math.abs(value - sp) <= (c.snapThreshold ?? 5)) return sp
-    }
-    return value
-  }
 
   const handleSideResize = useCallback((delta: number) => {
     setSidePanelWidth((w) => {

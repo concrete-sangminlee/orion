@@ -6,23 +6,18 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import * as os from 'os';
-import chalk from 'chalk';
-import { streamChat, type AIProvider, resolveProviderConfig, getAvailableProviders } from '../ai-client.js';
+import { streamChat, type AIProvider, getAvailableProviders } from '../ai-client.js';
 import {
   colors,
-  printHeader,
   printDivider,
   printInfo,
-  printSuccess,
   printError,
-  ensureConfigDir,
   getCurrentDirectoryContext,
   loadProjectContext,
   readConfig,
 } from '../utils.js';
 import { renderMarkdown } from '../markdown.js';
-import { commandHeader, table as uiTable, statusLine, divider, palette } from '../ui.js';
+import { commandHeader, table as uiTable, divider, palette } from '../ui.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -67,7 +62,7 @@ const STATUS_LABELS: Record<AgentStatus, (s: string) => string> = {
 
 // ─── Dashboard Renderer ──────────────────────────────────────────────────────
 
-function renderDashboard(tasks: AgentTask[], final: boolean = false): string {
+function renderDashboard(tasks: AgentTask[]): string {
   const width = 56;
   const dm = palette.dim;
   const lines: string[] = [];
@@ -346,7 +341,7 @@ export async function agentCommand(taskDescriptions: string[], options: AgentOpt
 
   // Final dashboard update
   clearLines(dashboardLineCount);
-  console.log(renderDashboard(tasks, true));
+  console.log(renderDashboard(tasks));
   console.log();
 
   // Summary

@@ -85,7 +85,7 @@ function isDispatchHelper(callee: ts.Expression): boolean {
 type Use = 'dispatch' | 'listen' | 'other'
 
 /** How an expression holding an event name is used where it appears. */
-function useOf(expr: ts.Node): Use | 'unknown' {
+function usageOf(expr: ts.Node): Use | 'unknown' {
   const parent = expr.parent
   if (ts.isNewExpression(parent) && parent.arguments?.[0] === expr && /^(Custom)?Event$/.test(parent.expression.getText())) {
     return 'dispatch'
@@ -103,7 +103,7 @@ function useOf(expr: ts.Node): Use | 'unknown' {
 
 /** Uses of `expr`, following it through `const x = expr` to the uses of `x`. */
 function usesThrough(expr: ts.Node, source: ts.SourceFile): Use[] {
-  const direct = useOf(expr)
+  const direct = usageOf(expr)
   if (direct !== 'unknown') return [direct]
   const parent = expr.parent
   if (!ts.isVariableDeclaration(parent) || parent.initializer !== expr || !ts.isIdentifier(parent.name)) return []
@@ -111,7 +111,7 @@ function usesThrough(expr: ts.Node, source: ts.SourceFile): Use[] {
   const uses: Use[] = []
   walk(source, (ref) => {
     if (ts.isIdentifier(ref) && ref.text === name.text && ref !== name) {
-      const use = useOf(ref)
+      const use = usageOf(ref)
       if (use !== 'unknown') uses.push(use)
     }
   })
@@ -142,7 +142,7 @@ function census(files: string[]): Census {
       const where = `${rel}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}`
       const parent = node.parent
 
-      const direct = useOf(node)
+      const direct = usageOf(node)
       if (direct !== 'unknown') return record(direct, name, where)
 
       // `const handlers = { 'orion:x': () => ... }` registered in a loop.
@@ -220,7 +220,7 @@ function buildAppMenuEvents(): string[] {
 
 /** The channel each window.api.onApp* method subscribes to. */
 function channelsOfSubscribers(methodNames: Iterable<string>): Set<string> {
-  let subscribed = ''
+  let subscribed: string | undefined
   const ipc: IpcRendererLike = {
     invoke: async () => undefined,
     send: () => {},
@@ -230,7 +230,7 @@ function channelsOfSubscribers(methodNames: Iterable<string>): Set<string> {
   const api = createElectronApi(ipc) as unknown as Record<string, (callback: () => void) => unknown>
   const channels = new Set<string>()
   for (const name of methodNames) {
-    subscribed = ''
+    subscribed = undefined
     api[name]?.(() => {})
     if (subscribed) channels.add(subscribed)
   }

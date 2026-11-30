@@ -15,8 +15,6 @@ import {
   printWarning,
   startSpinner,
   writeFileContent,
-  readFileContent,
-  fileExists,
   loadProjectContext,
 } from '../utils.js';
 import {

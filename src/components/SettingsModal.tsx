@@ -283,6 +283,8 @@ export default function SettingsModal({ open, onClose }: Props) {
       setWsSaved(false)
       setWsSaveError(null)
     }
+    // Loads fresh state each time the dialog opens, not on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
   // Keep local workspace state in sync when store updates
@@ -1439,7 +1441,7 @@ function ProfilesPanel({ onProfileSwitched }: { onProfileSwitched: () => void })
   const [showImport, setShowImport] = useState(false)
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean } | null>(null)
 
-  useEffect(() => { _load() }, [])
+  useEffect(() => { _load() }, [_load])
 
   const iconOptions = ['\u{1F4BB}', '\u{1F3E0}', '\u{1F680}', '\u{1F3A8}', '\u2699\uFE0F', '\u{1F4DA}', '\u{1F4A1}', '\u26A1', '\u{1F527}', '\u{1F9EA}', '\u{1F33F}', '\u{1F525}']
 

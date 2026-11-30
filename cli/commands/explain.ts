@@ -6,20 +6,16 @@
 import { askAI } from '../ai-client.js';
 import {
   colors,
-  printHeader,
-  printDivider,
-  printInfo,
   startSpinner,
   loadProjectContext,
 } from '../utils.js';
 import {
   createStreamHandler,
   readAndValidateFile,
-  printFileInfo,
   printCommandError,
 } from '../shared.js';
 import { readStdin } from '../stdin.js';
-import { commandHeader, divider, palette } from '../ui.js';
+import { commandHeader, palette } from '../ui.js';
 
 const EXPLAIN_SYSTEM_PROMPT = `You are Orion, an expert code explainer. Explain what the provided file does clearly and concisely.
 

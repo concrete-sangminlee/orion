@@ -83,7 +83,7 @@ function ShortcutKeys({ shortcut }: { shortcut: string }) {
 export default function KeyboardShortcuts({ open, onClose }: Props) {
   const [filter, setFilter] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
-  const entries = useMemo(shortcutEntries, [])
+  const entries = useMemo(() => shortcutEntries(), [])
 
   useEffect(() => {
     if (!open) return

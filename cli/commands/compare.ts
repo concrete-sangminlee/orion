@@ -7,7 +7,6 @@
  *   orion compare --approach "Redux vs Zustand for this project"  # Compare tech approaches
  */
 
-import * as path from 'path';
 import { askAI } from '../ai-client.js';
 import {
   colors,
@@ -18,9 +17,8 @@ import {
   printInfo,
 } from '../utils.js';
 import { readAndValidateFile, createStreamHandler, printCommandError } from '../shared.js';
-import { renderMarkdown } from '../markdown.js';
 import { commandHeader, divider, table, palette } from '../ui.js';
-import { getPipelineOptions, jsonOutput } from '../pipeline.js';
+import { jsonOutput } from '../pipeline.js';
 
 // ─── System Prompts ──────────────────────────────────────────────────────────
 
@@ -121,8 +119,6 @@ export async function compareCommand(
   files: string[],
   options: CompareCommandOptions = {}
 ): Promise<void> {
-  const pipelineOpts = getPipelineOptions();
-
   // ─── Approach Comparison Mode ─────────────────────────────────────────
   if (options.approach) {
     await compareApproaches(options.approach);

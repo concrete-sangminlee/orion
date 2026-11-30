@@ -299,7 +299,7 @@ export default function OutputPanel() {
 
   /* ── Mark active channel as "seen" ─────────────────────────── */
 
-  const allLines = channels.get(active) ?? []
+  const allLines = useMemo(() => channels.get(active) ?? [], [channels, active])
 
   useEffect(() => {
     setLastSeen((prev) => {

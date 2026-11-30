@@ -20,7 +20,7 @@ import {
   colors,
   ensureConfigDir,
 } from '../utils.js';
-import { commandHeader, statusLine, divider, palette, table as uiTable, truncate, timeAgo } from '../ui.js';
+import { commandHeader, statusLine, palette, table as uiTable, truncate, timeAgo } from '../ui.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 

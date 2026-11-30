@@ -167,7 +167,7 @@ function pruneConversations(convos: Conversation[]): Conversation[] {
   const now = Date.now()
 
   // First: remove non-favorite conversations older than 30 days
-  let pruned = convos.filter(
+  const pruned = convos.filter(
     (c) => c.favorite || now - c.updatedAt < MAX_AGE_MS,
   )
 

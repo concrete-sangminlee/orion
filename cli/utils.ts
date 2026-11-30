@@ -6,7 +6,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { execSync, execFileSync, exec } from 'child_process';
+import { execSync, execFileSync } from 'child_process';
 import chalk from 'chalk';
 import ora, { type Ora } from 'ora';
 
@@ -189,7 +189,7 @@ export function runGitCommand(...args: string[]): string {
     }).trim();
   } catch (err: any) {
     if (err.stderr) {
-      throw new Error(`Git error: ${err.stderr.toString().trim()}`);
+      throw new Error(`Git error: ${err.stderr.toString().trim()}`, { cause: err });
     }
     throw err;
   }
@@ -425,7 +425,7 @@ export function gitAutoCommit(filePath: string, description: string): string {
 
 // ─── Diff Formatting ─────────────────────────────────────────────────────────
 
-export function formatDiff(original: string, modified: string, filename?: string): string {
+export function formatDiff(original: string, modified: string): string {
   const origLines = original.split(/\r?\n/);
   const modLines = modified.split(/\r?\n/);
   const output: string[] = [];
@@ -498,7 +498,7 @@ export function matchGlob(pattern: string, filePath: string): boolean {
   const normalizedPattern = pattern.replace(/\\/g, '/');
 
   // Escape regex special chars except our wildcards
-  let regexStr = normalizedPattern
+  const regexStr = normalizedPattern
     .replace(/[.+^${}()|[\]\\]/g, '\\$&')
     .replace(/\*\*\//g, '\u0001')      // placeholder for **/
     .replace(/\*\*/g, '\u0000')        // placeholder for **

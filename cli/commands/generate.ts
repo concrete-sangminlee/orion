@@ -30,7 +30,6 @@ import {
   loadProjectContext,
   detectLanguage,
 } from '../utils.js';
-import { renderMarkdown } from '../markdown.js';
 import {
   createSilentStreamHandler,
 } from '../shared.js';
@@ -39,9 +38,7 @@ import {
   commandHeader,
   table as uiTable,
   divider,
-  statusLine,
   badge,
-  box,
   palette,
 } from '../ui.js';
 
@@ -57,13 +54,6 @@ interface ProjectType {
   styling?: string;
   stateManagement?: string;
   testFramework?: string;
-}
-
-interface GenerateResult {
-  filePath: string;
-  content: string;
-  type: GeneratorType;
-  name: string;
 }
 
 // ─── Valid Generator Types ───────────────────────────────────────────────────

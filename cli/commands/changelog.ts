@@ -3,7 +3,6 @@
  * Generates organized changelogs from git commit history using AI categorization.
  */
 
-import * as fs from 'fs';
 import * as path from 'path';
 import { askAI } from '../ai-client.js';
 import {
@@ -18,9 +17,9 @@ import {
   loadProjectContext,
   writeFileContent,
 } from '../utils.js';
-import { createSilentStreamHandler, createStreamHandler, printCommandError } from '../shared.js';
+import { createSilentStreamHandler, printCommandError } from '../shared.js';
 import { getPipelineOptions, jsonOutput } from '../pipeline.js';
-import { commandHeader, divider, box, palette } from '../ui.js';
+import { commandHeader } from '../ui.js';
 import { renderMarkdown } from '../markdown.js';
 
 // ─── System Prompt ───────────────────────────────────────────────────────────

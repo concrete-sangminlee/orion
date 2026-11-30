@@ -27,11 +27,8 @@ import {
   palette,
   badge,
   keyValue,
-  progressBar,
-  box,
 } from '../ui.js';
-import { renderMarkdown } from '../markdown.js';
-import { getPipelineOptions, jsonOutput } from '../pipeline.js';
+import { jsonOutput } from '../pipeline.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
@@ -461,7 +458,7 @@ function showLocByLanguage(stats: ProjectStats): void {
 
 // ─── Complexity Analysis ─────────────────────────────────────────────────────
 
-async function analyzeComplexity(stats: ProjectStats, files: FileInfo[]): Promise<void> {
+async function analyzeComplexity(stats: ProjectStats): Promise<void> {
   showFullDashboard(stats);
 
   console.log(divider('AI Complexity Analysis'));
@@ -561,7 +558,7 @@ export async function statsCommand(
 
   // Route to the appropriate mode
   if (options.complexity) {
-    await analyzeComplexity(stats, files);
+    await analyzeComplexity(stats);
   } else if (options.loc) {
     console.log(commandHeader('Orion LOC Report', [
       ['Root', colors.file(rootDir)],

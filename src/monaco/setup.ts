@@ -44,6 +44,10 @@ self.MonacoEnvironment = {
 
 loader.config({ monaco })
 
+// The smoke test (e2e/electron-smoke.mjs) reads and drives the editors through
+// this, in the dev build and in the packaged app.
+;(window as unknown as { monaco: typeof monaco }).monaco = monaco
+
 /**
  * Monaco model URI for a file. Each open file gets its own model, so undo
  * history, view state and TypeScript diagnostics stay per file.

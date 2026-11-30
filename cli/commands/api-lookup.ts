@@ -21,7 +21,6 @@ import {
 } from '../shared.js';
 import { readStdin } from '../stdin.js';
 import { commandHeader, palette } from '../ui.js';
-import { renderMarkdown } from '../markdown.js';
 
 // ─── System Prompt ──────────────────────────────────────────────────────────
 

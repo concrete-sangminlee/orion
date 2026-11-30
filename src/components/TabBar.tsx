@@ -596,14 +596,12 @@ function TabOverflowDropdown({
 
 function TabSwitcherOverlay({
   openFiles,
-  activeFilePath,
   onSelect,
   onClose,
   selectedIndex,
 }: {
   openFiles: { path: string; name: string; isModified: boolean }[]
-  activeFilePath: string | null
-  onSelect: (path: string) => void
+    onSelect: (path: string) => void
   onClose: () => void
   selectedIndex: number
 }) {
@@ -1057,8 +1055,6 @@ export default function TabBar() {
                 e.stopPropagation()
                 setDragOverPath(null)
 
-                // Check if it is a cross-group drop (from dataTransfer)
-                const droppedPath = e.dataTransfer.getData('application/x-orion-tab')
                 const fromIndex = dragIndexRef.current
                 if (fromIndex !== -1 && fromIndex !== index) {
                   reorderFiles(fromIndex, index)
@@ -1448,7 +1444,6 @@ export default function TabBar() {
       {tabSwitcher && openFiles.length > 1 && (
         <TabSwitcherOverlay
           openFiles={openFiles}
-          activeFilePath={activeFilePath}
           onSelect={(path) => setActiveFile(path)}
           onClose={() => setTabSwitcher(false)}
           selectedIndex={switcherIndex}

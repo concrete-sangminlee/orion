@@ -26,7 +26,8 @@ export interface VSCodeSnippetFormat {
 interface SnippetStore {
   snippets: Snippet[]
   userSnippets: Snippet[]
-  createSnippet: (snippet: Omit<Snippet, 'id' | 'isBuiltin'>) => void
+  /** Adds a user snippet and returns its id. */
+  createSnippet: (snippet: Omit<Snippet, 'id' | 'isBuiltin'>) => string
   updateSnippet: (id: string, changes: Partial<Omit<Snippet, 'id' | 'isBuiltin'>>) => void
   deleteSnippet: (id: string) => void
   getSnippetsForLanguage: (langId: string) => Snippet[]
@@ -1497,16 +1498,19 @@ export const useSnippetStore = create<SnippetStore>((set, get) => {
     snippets: [...BUILTIN_SNIPPETS, ...initialUserSnippets],
     userSnippets: initialUserSnippets,
 
-    createSnippet: (snippet) =>
+    createSnippet: (snippet) => {
+      const id = genId()
       set((state) => {
-        const newSnippet: Snippet = { ...snippet, id: genId(), isBuiltin: false }
+        const newSnippet: Snippet = { ...snippet, id, isBuiltin: false }
         const nextUser = [...state.userSnippets, newSnippet]
         saveUserSnippets(nextUser)
         return {
           snippets: [...BUILTIN_SNIPPETS, ...nextUser],
           userSnippets: nextUser,
         }
-      }),
+      })
+      return id
+    },
 
     updateSnippet: (id, changes) =>
       set((state) => {
@@ -1554,7 +1558,7 @@ export const useSnippetStore = create<SnippetStore>((set, get) => {
     },
 
     // Legacy compat aliases
-    addSnippet: (snippet) => get().createSnippet(snippet),
+    addSnippet: (snippet) => { get().createSnippet(snippet) },
 
     removeSnippet: (id) => get().deleteSnippet(id),
 

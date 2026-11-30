@@ -19,8 +19,8 @@ import {
   detectLanguage,
   loadProjectContext,
 } from '../utils.js';
-import { createStreamHandler, readAndValidateFile, printCommandError } from '../shared.js';
-import { commandHeader, statusLine, badge, divider, palette, table as uiTable } from '../ui.js';
+import { readAndValidateFile, printCommandError } from '../shared.js';
+import { commandHeader, statusLine, badge, divider, palette } from '../ui.js';
 import { renderMarkdown } from '../markdown.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────
@@ -85,7 +85,7 @@ const SECURITY_PATTERNS: SecurityPattern[] = [
   {
     name: 'Hardcoded API Key',
     severity: 'CRITICAL',
-    pattern: /(?:api[_-]?key|apikey|secret[_-]?key|auth[_-]?token|access[_-]?token|private[_-]?key)\s*[:=]\s*["'][A-Za-z0-9_\-]{16,}/gi,
+    pattern: /(?:api[_-]?key|apikey|secret[_-]?key|auth[_-]?token|access[_-]?token|private[_-]?key)\s*[:=]\s*["'][A-Za-z0-9_-]{16,}/gi,
     description: 'Hardcoded API key, secret, or token in source code',
     category: 'Hardcoded Secrets',
   },
@@ -99,7 +99,7 @@ const SECURITY_PATTERNS: SecurityPattern[] = [
   {
     name: 'AWS Credentials',
     severity: 'CRITICAL',
-    pattern: /AKIA[0-9A-Z]{16}|(?:aws_secret_access_key|aws_access_key_id)\s*[:=]\s*["'][A-Za-z0-9\/+=]{20,}/gi,
+    pattern: /AKIA[0-9A-Z]{16}|(?:aws_secret_access_key|aws_access_key_id)\s*[:=]\s*["'][A-Za-z0-9/+=]{20,}/gi,
     description: 'AWS access key or secret key found in source code',
     category: 'Hardcoded Secrets',
   },
@@ -463,8 +463,8 @@ function colorizeSecurityOutput(text: string): void {
 async function scanTarget(target: string, options: SecurityOptions): Promise<void> {
   const resolvedTarget = path.resolve(target);
 
-  let files: string[] = [];
-  let isDirectory = false;
+  let files: string[];
+  let isDirectory: boolean;
 
   try {
     const stat = fs.statSync(resolvedTarget);
@@ -542,12 +542,8 @@ async function scanTarget(target: string, options: SecurityOptions): Promise<voi
   const aiSpinner = startSpinner('Running AI security analysis...');
 
   try {
-    let fullResponse = '';
 
     await askAI(fullSystemPrompt, userMessage, {
-      onToken(token: string) {
-        fullResponse += token;
-      },
       onComplete(text: string) {
         stopSpinner(aiSpinner);
         console.log();

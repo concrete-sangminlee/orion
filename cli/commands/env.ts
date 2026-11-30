@@ -22,10 +22,9 @@ import {
   stopSpinner,
   loadProjectContext,
   getCurrentDirectoryContext,
-  detectLanguage,
 } from '../utils.js';
 import { createStreamHandler, printCommandError } from '../shared.js';
-import { commandHeader, divider, box, palette } from '../ui.js';
+import { commandHeader, divider, palette } from '../ui.js';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 

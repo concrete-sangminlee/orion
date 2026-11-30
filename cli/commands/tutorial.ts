@@ -5,7 +5,6 @@
  */
 
 import * as readline from 'readline';
-import chalk from 'chalk';
 import {
   colors,
   readConfig,
@@ -19,7 +18,6 @@ import {
   divider,
   box,
   badge,
-  statusLine,
   palette,
 } from '../ui.js';
 
@@ -38,16 +36,6 @@ function pause(): Promise<void> {
     rl.question(palette.dim('  Press Enter to continue...'), () => {
       rl.close();
       resolve();
-    });
-  });
-}
-
-function askYesNo(question: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    rl.question(`  ${palette.violet('?')} ${question} ${palette.dim('(y/n)')} `, (answer) => {
-      rl.close();
-      resolve(answer.trim().toLowerCase().startsWith('y'));
     });
   });
 }
