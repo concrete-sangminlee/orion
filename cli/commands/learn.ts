@@ -530,12 +530,8 @@ export async function learnCommand(options: LearnOptions = {}): Promise<void> {
   // ── Auto-learn watch mode ───────────────────────────────────────────
   if (options.auto) {
     console.log(commandHeader('Orion Learn - Auto Mode', [
-      ['Mode', 'Watching for patterns'],
+      ['Mode', 'Prepare patterns file'],
     ]));
-
-    printInfo('Auto-learn mode enabled.');
-    printInfo('Patterns will be appended to .orion/patterns.md after each AI interaction.');
-    console.log();
 
     const orionDir = path.join(process.cwd(), '.orion');
     if (!fs.existsSync(orionDir)) {
@@ -548,17 +544,15 @@ export async function learnCommand(options: LearnOptions = {}): Promise<void> {
       fs.writeFileSync(patternsFile, header, 'utf-8');
       printSuccess(`Created ${colors.file('.orion/patterns.md')}`);
     } else {
-      printInfo(`${colors.file('.orion/patterns.md')} already exists, will append new patterns.`);
+      printInfo(`${colors.file('.orion/patterns.md')} already exists.`);
     }
 
-    printSuccess('Auto-learn is now active for this session.');
-    printInfo('Detected patterns will be automatically appended to .orion/patterns.md.');
-    printInfo('Press Ctrl+C to stop watching.');
+    // Nothing calls autoLearnFromInteraction() yet, so do not claim that
+    // patterns will be detected from later AI interactions.
+    printWarning('Automatic pattern detection from AI interactions is not available yet; nothing is being watched.');
+    printInfo(`Run ${colors.command('orion learn')} to analyze the codebase, or add conventions to ${colors.file('.orion/patterns.md')} by hand.`);
+    printInfo('The contents of .orion/patterns.md are included in the project context of AI prompts.');
     console.log();
-
-    // Keep the process alive - in practice this flag is read by chat/ask commands
-    // to call autoLearnFromInteraction() after each response.
-    // Here we just confirm the mode is ready.
     return;
   }
 

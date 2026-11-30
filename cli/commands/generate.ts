@@ -32,6 +32,8 @@ import {
 } from '../utils.js';
 import {
   createSilentStreamHandler,
+  readAndValidateFile,
+  type ValidatedFile,
 } from '../shared.js';
 import { getPipelineOptions, jsonOutput } from '../pipeline.js';
 import {
@@ -486,6 +488,18 @@ export async function generateCommand(type: string, name: string, options?: { fo
     process.exit(1);
   }
 
+  // Tests are written for an existing source file, which the AI must see
+  let sourceFile: ValidatedFile | null = null;
+  if (validType === 'test') {
+    sourceFile = readAndValidateFile(name);
+    if (!sourceFile) {
+      printError(`Cannot generate tests: could not read source file "${name}".`);
+      console.log();
+      process.exit(1);
+      return;
+    }
+  }
+
   // Detect project type
   const projectSpinner = startSpinner('Detecting project type...');
   const project = detectProjectType();
@@ -540,6 +554,15 @@ export async function generateCommand(type: string, name: string, options?: { fo
       '',
       `Project context:`,
       dirContext,
+      ...(sourceFile
+        ? [
+          '',
+          `Source file to test: ${path.relative(process.cwd(), sourceFile.resolvedPath)} (${sourceFile.language}, ${sourceFile.lineCount} lines)`,
+          `\`\`\`${sourceFile.language}`,
+          sourceFile.content,
+          '```',
+        ]
+        : []),
     ].join('\n');
 
     const fullPrompt = projectContext

@@ -90,7 +90,28 @@ export interface FetchResult {
  * For JSON/text, returns content as-is.
  * Truncates to MAX_CONTENT_SIZE.
  */
-export async function fetchUrl(url: string, raw = false): Promise<FetchResult> {
+/**
+ * Read at most `maxChars` characters of a response body, then cancel the rest
+ * of the download instead of buffering the whole body first.
+ */
+async function readBodyLimited(response: Response, maxChars: number): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  while (text.length < maxChars) {
+    const { done, value } = await reader.read();
+    if (done) {
+      text += decoder.decode();
+      return text.substring(0, maxChars);
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  await reader.cancel().catch(() => { /* already closed */ });
+  return text.substring(0, maxChars);
+}
+
+export async function fetchUrl(url: string, raw = false, timeoutMs = FETCH_TIMEOUT): Promise<FetchResult> {
   // Validate URL
   let parsedUrl: URL;
   try {
@@ -116,10 +137,12 @@ export async function fetchUrl(url: string, raw = false): Promise<FetchResult> {
     };
   }
 
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT);
+  // The timer covers the whole request, body included: a server that sends
+  // headers and then trickles the body must not hang the command.
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
+  try {
     const response = await fetch(url, {
       signal: controller.signal,
       headers: {
@@ -128,9 +151,8 @@ export async function fetchUrl(url: string, raw = false): Promise<FetchResult> {
       },
     });
 
-    clearTimeout(timeout);
-
     if (!response.ok) {
+      await response.body?.cancel().catch(() => { /* ignore */ });
       return {
         url,
         content: null,
@@ -141,12 +163,8 @@ export async function fetchUrl(url: string, raw = false): Promise<FetchResult> {
     }
 
     const contentType = response.headers.get('content-type') || 'text/plain';
-    let body = await response.text();
-
-    // Truncate if too large
-    if (body.length > MAX_CONTENT_SIZE) {
-      body = body.substring(0, MAX_CONTENT_SIZE);
-    }
+    // Stop downloading once the size limit is reached
+    const body = await readBodyLimited(response, MAX_CONTENT_SIZE);
 
     // Process based on content type
     let content: string;
@@ -177,8 +195,8 @@ export async function fetchUrl(url: string, raw = false): Promise<FetchResult> {
       error: null,
     };
   } catch (err: any) {
-    const errorMsg = err.name === 'AbortError'
-      ? `Request timed out after ${FETCH_TIMEOUT / 1000}s`
+    const errorMsg = err.name === 'AbortError' || controller.signal.aborted
+      ? `Request timed out after ${timeoutMs / 1000}s`
       : err.message || 'Unknown fetch error';
 
     return {
@@ -188,6 +206,8 @@ export async function fetchUrl(url: string, raw = false): Promise<FetchResult> {
       statusCode: 0,
       error: errorMsg,
     };
+  } finally {
+    clearTimeout(timeout);
   }
 }
 

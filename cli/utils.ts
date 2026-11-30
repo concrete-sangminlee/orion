@@ -565,17 +565,26 @@ function parseFrontmatter(content: string): { meta: Record<string, string>; body
 /**
  * Loads project context from hierarchical context files (like Claude Code's CLAUDE.md).
  *
- * Three levels of context are merged in order:
- *   1. Global:  ~/.orion/global-context.md   (user-wide rules)
- *   2. Project: .orion/context.md            (walks up ancestor directories)
- *   3. Local:   .orion/rules/*.md            (path-scoped rules, glob matching)
+ * These sources are merged in order:
+ *   1. Global:   ~/.orion/global-context.md   (user-wide rules)
+ *   2. Project:  .orion/context.md            (walks up ancestor directories)
+ *   3. Local:    .orion/rules/*.md            (path-scoped rules, glob matching)
+ *   4. Patterns: .orion/patterns.md           (written by `orion learn`)
+ *   5. Files:    .orion/context-files.json    (added with `orion context add`)
+ *
+ * Patterns and context files are read only from inside the current project
+ * directory (a `..` path or a symlink that leads out of it is skipped), missing
+ * files are skipped, and each file and their sum are capped so one huge file
+ * cannot blow up the prompt.
  *
  * @param currentFilePath - Optional path of the file currently being worked on.
  *                          When provided, only rules whose glob matches this path
  *                          are injected.
+ * @param options.attachments - Set to false to leave out patterns and context
+ *                          files (4 and 5), e.g. to count them separately.
  * Returns the combined context string, ready to inject into system prompts.
  */
-export function loadProjectContext(currentFilePath?: string): string {
+export function loadProjectContext(currentFilePath?: string, options: { attachments?: boolean } = {}): string {
   const sections: string[] = [];
 
   // ── 1. Global context ─────────────────────────────────────────────────
@@ -640,6 +649,80 @@ export function loadProjectContext(currentFilePath?: string): string {
         } catch { /* skip unreadable rule */ }
       }
     } catch { /* skip unreadable directory */ }
+  }
+
+  // ── 4 & 5. Learned patterns and files added with `orion context add` ──
+  if (options.attachments !== false) {
+    const MAX_FILE_BYTES = 32 * 1024;
+    const MAX_TOTAL_BYTES = 128 * 1024;
+    let budget = MAX_TOTAL_BYTES;
+    const included = new Set<string>();
+    const omitted: string[] = [];
+    let projectRoot: string | undefined;
+    try { projectRoot = fs.realpathSync(cwd); } catch { /* cwd unreadable: skip attachments */ }
+
+    // Reads up to `limit` bytes of `relPath` if it is a regular text file whose
+    // real path (symlinks resolved) lies inside the project; otherwise null.
+    const readInsideProject = (relPath: string, limit: number): { text: string; size: number } | null => {
+      if (!projectRoot) return null;
+      let realPath: string;
+      try { realPath = fs.realpathSync(path.resolve(cwd, relPath)); } catch { return null; }
+      const rel = path.relative(projectRoot, realPath);
+      if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return null;
+      if (included.has(realPath)) return null;
+      try {
+        const stat = fs.statSync(realPath);
+        if (!stat.isFile()) return null;
+        const buf = Buffer.alloc(Math.min(stat.size, limit));
+        const fd = fs.openSync(realPath, 'r');
+        let bytesRead = 0;
+        try { bytesRead = fs.readSync(fd, buf, 0, buf.length, 0); } finally { fs.closeSync(fd); }
+        const bytes = buf.subarray(0, bytesRead);
+        if (bytes.includes(0)) return null; // binary
+        included.add(realPath);
+        let text = bytes.toString('utf-8');
+        if (stat.size > bytesRead) text = text.replace(/�$/, ''); // cut mid-character
+        return { text, size: stat.size };
+      } catch {
+        return null;
+      }
+    };
+
+    const truncationNote = (shown: number, size: number) =>
+      size > shown ? `\n\n[... truncated: showing the first ${shown} of ${size} bytes]` : '';
+
+    const patterns = readInsideProject(path.join('.orion', 'patterns.md'), Math.min(MAX_FILE_BYTES, budget));
+    if (patterns && patterns.text.trim()) {
+      const shown = Buffer.byteLength(patterns.text, 'utf-8');
+      budget -= shown;
+      sections.push(`## [Patterns] (.orion/patterns.md)\n\n${patterns.text.trim()}${truncationNote(shown, patterns.size)}`);
+    }
+
+    let listed: unknown[] = [];
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(cwd, '.orion', 'context-files.json'), 'utf-8'));
+      if (Array.isArray(parsed?.files)) listed = parsed.files;
+    } catch { /* no context files */ }
+
+    for (const entry of listed) {
+      if (typeof entry !== 'string' || !entry.trim()) continue;
+      if (budget <= 0) {
+        omitted.push(entry);
+        continue;
+      }
+      const file = readInsideProject(entry, Math.min(MAX_FILE_BYTES, budget));
+      if (!file || !file.text.trim()) continue;
+      const shown = Buffer.byteLength(file.text, 'utf-8');
+      budget -= shown;
+      const lang = detectLanguage(entry);
+      sections.push(
+        `## [Context File] ${entry}\n\n\`\`\`${lang === 'text' ? '' : lang}\n${file.text}\n\`\`\`${truncationNote(shown, file.size)}`
+      );
+    }
+
+    if (omitted.length > 0) {
+      sections.push(`## [Context Files Omitted]\n\nThe context size limit was reached; not included: ${omitted.join(', ')}`);
+    }
   }
 
   if (sections.length === 0) {

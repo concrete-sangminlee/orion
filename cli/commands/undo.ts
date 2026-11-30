@@ -21,9 +21,10 @@ import {
 } from '../utils.js';
 import {
   listBackups,
-  getMostRecentBackup,
-  restoreBackup,
+  getNextUndoBackup,
+  undoToBackup,
   cleanOldBackups,
+  type BackupEntry,
 } from '../backup.js';
 import {
   listCheckpoints,
@@ -61,34 +62,77 @@ async function showBackupList(filePath?: string): Promise<void> {
 
   console.log();
   console.log(uiTable(
-    ['#', 'Original File', 'Date', 'Size'],
+    ['#', 'Original File', 'Date', 'Size', 'Note'],
     entries.map((e, i) => [
       palette.dim(String(i + 1)),
       palette.blue(path.basename(e.original)),
       palette.dim(formatDate(e.date)),
       palette.dim(formatSize(e.size)),
+      palette.dim(backupNote(e)),
     ])
   ));
   console.log();
   printInfo(`${entries.length} backup(s) found`);
-  printInfo(`Restore with: ${colors.command('orion undo')} or ${colors.command('orion undo --file <name>')}`);
+  printInfo(`Undo the latest change with: ${colors.command('orion undo')} or ${colors.command('orion undo --file <name>')}`);
   console.log();
+
+  // Let the user restore any listed backup (non-interactive mode only lists)
+  if (getPipelineOptions().yes) return;
+
+  const { choice } = await inquirer.prompt([
+    {
+      type: 'list',
+      name: 'choice',
+      message: 'Restore one of these backups?',
+      choices: [
+        { name: 'No, just list them', value: -1 },
+        ...entries.map((e, i) => ({
+          name: `#${i + 1} ${path.basename(e.original)} (${formatDate(e.date)})${backupNote(e) ? ` - ${backupNote(e)}` : ''}`,
+          value: i,
+        })),
+      ],
+    },
+  ]);
+
+  if (choice >= 0) {
+    await performUndo(filePath, entries[choice]);
+  }
+}
+
+function backupNote(entry: BackupEntry): string {
+  if (entry.kind === 'undo') return 'before undo';
+  return entry.restored ? 'restored' : '';
 }
 
 // ─── Undo (Restore) ─────────────────────────────────────────────────────────
 
-async function performUndo(filePath?: string): Promise<void> {
-  const backup = getMostRecentBackup(filePath);
+/**
+ * Restore `chosen`, or else the next older backup that has not been restored
+ * yet, after saving the file's current content as a backup.
+ */
+async function performUndo(filePath?: string, chosen?: BackupEntry): Promise<void> {
+  const backup = chosen ?? getNextUndoBackup(filePath);
 
   if (!backup) {
     console.log();
-    if (filePath) {
-      printError(`No backups found for: ${filePath}`);
+    if (listBackups(filePath).length > 0) {
+      printError(`No older backups left to undo${filePath ? ` for: ${filePath}` : ''}.`);
+      printInfo(`Run ${colors.command('orion undo --list')} to restore a specific backup.`);
     } else {
-      printError('No backups available to undo.');
+      if (filePath) {
+        printError(`No backups found for: ${filePath}`);
+      } else {
+        printError('No backups available to undo.');
+      }
+      printInfo('Backups are created automatically when you use `orion edit` or `orion fix`.');
+      printInfo(`Run ${colors.command('orion undo --list')} to see available backups.`);
     }
-    printInfo('Backups are created automatically when you use `orion edit` or `orion fix`.');
-    printInfo(`Run ${colors.command('orion undo --list')} to see available backups.`);
+    console.log();
+    return;
+  }
+
+  if (backup.original === '(unknown)') {
+    printError(`Backup ${backup.path} does not record which file it belongs to, so it cannot be restored automatically.`);
     console.log();
     return;
   }
@@ -120,11 +164,15 @@ async function performUndo(filePath?: string): Promise<void> {
 
   if (confirm) {
     try {
-      restoreBackup(backup.path, backup.original);
+      const snapshot = undoToBackup(backup);
       printSuccess(`Restored: ${colors.file(backup.original)}`);
       printInfo(`From backup: ${palette.dim(backup.path)}`);
+      if (snapshot) {
+        printInfo(`The replaced content was saved to ${palette.dim(snapshot)}; restore it from ${colors.command('orion undo --list')}.`);
+      }
     } catch (err: any) {
       printError(`Failed to restore: ${err.message}`);
+      process.exitCode = 1;
     }
   } else {
     printInfo('Undo cancelled.');

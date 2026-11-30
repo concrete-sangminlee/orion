@@ -5,7 +5,7 @@
  */
 
 import * as path from 'path';
-import { askAI } from '../ai-client.js';
+import { askAI, streamChat, type AIMessage } from '../ai-client.js';
 import {
   colors,
   startSpinner,
@@ -99,8 +99,12 @@ export async function askCommand(question: string, extraArgs: string[] = [], opt
     process.exit(1);
   }
 
-  // Read piped stdin data if available
-  const stdinData = await readStdin();
+  const jsonMode = options.outputFormat === 'json' || options.outputFormat === 'stream-json';
+  const multiTurn = !jsonMode && !!options.maxTurns && options.maxTurns > 1;
+
+  // Read piped stdin data if available. In multi-turn mode stdin carries the
+  // follow-up turns, one per line, so it must not be swallowed as context.
+  const stdinData = multiTurn ? null : await readStdin();
 
   // Load referenced files
   let fileContext = '';
@@ -133,7 +137,7 @@ export async function askCommand(question: string, extraArgs: string[] = [], opt
     userMessage += fileContext;
   }
 
-  const isHeadless = options.outputFormat === 'json' || options.outputFormat === 'stream-json' || (options.maxTurns && options.maxTurns > 1);
+  const isHeadless = jsonMode || multiTurn;
 
   if (!isHeadless) {
     console.log(commandHeader('Orion Quick Ask'));
@@ -162,7 +166,7 @@ export async function askCommand(question: string, extraArgs: string[] = [], opt
     : baseSystemPrompt + context;
 
   // ── JSON output mode (headless) ─────────────────────────────────────────
-  if (options.outputFormat === 'json' || options.outputFormat === 'stream-json') {
+  if (jsonMode) {
     const startTime = Date.now();
     let responseText = '';
     const inputTokenEst = Math.ceil((fullSystemPrompt.length + userMessage.length) / 4);
@@ -210,52 +214,50 @@ export async function askCommand(question: string, extraArgs: string[] = [], opt
   }
 
   // ── Multi-turn headless mode ────────────────────────────────────────────
-  if (options.maxTurns && options.maxTurns > 1) {
+  if (multiTurn) {
+    const maxTurns = options.maxTurns!;
     const readline = await import('readline');
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: false });
-    const messages: { role: string; content: string }[] = [
-      { role: 'user', content: userMessage },
-    ];
+    // Start iterating now so lines that arrive during the first turn are buffered.
+    const lines = rl[Symbol.asyncIterator]();
+    const history: AIMessage[] = [{ role: 'user', content: userMessage }];
     let turn = 0;
 
-    // First turn
-    try {
+    // Each request is the system prompt plus the whole conversation so far,
+    // whose last entry is the newest user message.
+    const runTurn = async () => {
       let response = '';
-      await askAI(fullSystemPrompt, userMessage, {
+      await streamChat([{ role: 'system', content: fullSystemPrompt }, ...history], {
         onToken(token: string) { response += token; },
         onComplete(text: string) { response = text; },
       });
       turn++;
       console.log(response);
-      messages.push({ role: 'assistant', content: response });
+      history.push({ role: 'assistant', content: response });
+    };
+
+    // First turn
+    try {
+      await runTurn();
     } catch (err: any) {
+      rl.close();
       printCommandError(err, 'ask', 'Run `orion config` to check your AI provider settings.');
       process.exit(1);
     }
 
-    // Subsequent turns from stdin
-    if (turn < options.maxTurns) {
-      for await (const line of rl) {
-        if (turn >= options.maxTurns) break;
-        const trimmed = line.trim();
-        if (!trimmed || trimmed === '/exit' || trimmed === '/quit') break;
+    // Subsequent turns from stdin, one line each
+    while (turn < maxTurns) {
+      const next = await lines.next();
+      if (next.done) break;
+      const trimmed = next.value.trim();
+      if (!trimmed || trimmed === '/exit' || trimmed === '/quit') break;
 
-        messages.push({ role: 'user', content: trimmed });
-        const historyContext = messages.map(m => `${m.role}: ${m.content}`).join('\n\n');
-
-        try {
-          let response = '';
-          await askAI(fullSystemPrompt, historyContext + '\n\nuser: ' + trimmed, {
-            onToken(token: string) { response += token; },
-            onComplete(text: string) { response = text; },
-          });
-          turn++;
-          console.log(response);
-          messages.push({ role: 'assistant', content: response });
-        } catch (err: any) {
-          printCommandError(err, 'ask', 'Run `orion config` to check your AI provider settings.');
-          break;
-        }
+      history.push({ role: 'user', content: trimmed });
+      try {
+        await runTurn();
+      } catch (err: any) {
+        printCommandError(err, 'ask', 'Run `orion config` to check your AI provider settings.');
+        break;
       }
     }
     rl.close();

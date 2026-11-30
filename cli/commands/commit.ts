@@ -133,27 +133,32 @@ export async function commitCommand(): Promise<void> {
       action = answer.action;
     }
 
-    if (action === 'commit') {
+    // Every path that would commit goes through here, so --dry-run always holds
+    const commitOrDryRun = (message: string) => {
       // Dry-run mode: show the commit message but don't actually commit
       if (pipelineOpts.dryRun) {
         printInfo('Dry run: commit was not created.');
-        jsonOutput('commit_result', { success: true, message: commitMessage, dryRun: true });
-      } else {
-        const commitSpinner = startSpinner('Committing...');
-        try {
-          const result = commitWithMessage(commitMessage);
-          stopSpinner(commitSpinner, 'Committed successfully!');
-          if (!pipelineOpts.quiet) {
-            console.log(colors.dim(`  ${result}`));
-          }
-          jsonOutput('commit_result', { success: true, result });
-        } catch (err: any) {
-          stopSpinner(commitSpinner, `Commit failed: ${err.message}`, false);
-          printInfo('Check that your staged files are valid and try again.');
-          jsonOutput('commit_result', { success: false, error: err.message });
-          process.exit(1);
-        }
+        jsonOutput('commit_result', { success: true, message, dryRun: true });
+        return;
       }
+      const commitSpinner = startSpinner('Committing...');
+      try {
+        const result = commitWithMessage(message);
+        stopSpinner(commitSpinner, 'Committed successfully!');
+        if (!pipelineOpts.quiet) {
+          console.log(colors.dim(`  ${result}`));
+        }
+        jsonOutput('commit_result', { success: true, result });
+      } catch (err: any) {
+        stopSpinner(commitSpinner, `Commit failed: ${err.message}`, false);
+        printInfo('Check that your staged files are valid and try again.');
+        jsonOutput('commit_result', { success: false, error: err.message });
+        process.exit(1);
+      }
+    };
+
+    if (action === 'commit') {
+      commitOrDryRun(commitMessage);
     } else if (action === 'edit') {
       const { editedMessage } = await inquirer.prompt([
         {
@@ -165,15 +170,7 @@ export async function commitCommand(): Promise<void> {
       ]);
 
       if (editedMessage.trim()) {
-        const commitSpinner = startSpinner('Committing...');
-        try {
-          const result = commitWithMessage(editedMessage.trim());
-          stopSpinner(commitSpinner, 'Committed successfully!');
-          console.log(colors.dim(`  ${result}`));
-        } catch (err: any) {
-          stopSpinner(commitSpinner, `Commit failed: ${err.message}`, false);
-          process.exit(1);
-        }
+        commitOrDryRun(editedMessage.trim());
       } else {
         printWarning('Empty message. Commit cancelled.');
       }
