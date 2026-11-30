@@ -1,116 +1,19 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 
-// ─── Mock chalk ──────────────────────────────────────────────────────────────
-
-vi.mock('chalk', () => {
-  const identity = (s: string) => s;
-  const chainable: any = new Proxy(identity, {
-    get: () => chainable,
-    apply: (_t: any, _this: any, args: any[]) => args[0],
-  });
-  return { default: chainable };
-});
-
-// ─── Set NO_COLOR so ui.ts uses identity wrappers ───────────────────────────
-
-beforeEach(() => {
+// Real chalk without colors: set before ui.ts reads the environment.
+vi.hoisted(() => {
   process.env.NO_COLOR = '1';
+  process.env.FORCE_COLOR = '0';
 });
 
-// ─── Inline implementations (matching ui.ts logic for testability) ──────────
-
-function stripAnsi(str: string): string {
-   
-  return str.replace(/\x1b\[[0-9;]*m/g, '');
-}
-
-function visibleLength(str: string): number {
-  return stripAnsi(str).length;
-}
-
-function box(
-  content: string,
-  options?: { title?: string; width?: number; padding?: number }
-): string {
-  const width = options?.width || 60;
-  const pad = options?.padding ?? 1;
-  const innerWidth = width - 2;
-  const lines: string[] = [];
-
-  // Top border
-  if (options?.title) {
-    const titleStr = ` ${options.title} `;
-    const remaining = innerWidth - visibleLength(titleStr) - 1;
-    lines.push('  \u256D\u2500' + titleStr + '\u2500'.repeat(Math.max(remaining, 0)) + '\u256E');
-  } else {
-    lines.push('  \u256D' + '\u2500'.repeat(innerWidth) + '\u256E');
-  }
-
-  // Top padding
-  for (let i = 0; i < pad; i++) {
-    lines.push('  \u2502' + ' '.repeat(innerWidth) + '\u2502');
-  }
-
-  // Content lines
-  const contentLines = content.split('\n');
-  for (const line of contentLines) {
-    const stripped = stripAnsi(line);
-    const usedWidth = stripped.length;
-    const rightPad = innerWidth - usedWidth - 2;
-    if (rightPad >= 0) {
-      lines.push('  \u2502 ' + line + ' '.repeat(rightPad) + ' \u2502');
-    } else {
-      lines.push('  \u2502 ' + line.substring(0, innerWidth - 2) + ' \u2502');
-    }
-  }
-
-  // Bottom padding
-  for (let i = 0; i < pad; i++) {
-    lines.push('  \u2502' + ' '.repeat(innerWidth) + '\u2502');
-  }
-
-  // Bottom border
-  lines.push('  \u2570' + '\u2500'.repeat(innerWidth) + '\u256F');
-
-  return lines.join('\n');
-}
-
-function divider(label?: string): string {
-  const width = 60;
-  if (label) {
-    const labelStr = ` ${label} `;
-    const remaining = width - visibleLength(labelStr);
-    const left = Math.floor(remaining / 2);
-    const right = remaining - left;
-    return '  ' + '\u2500'.repeat(left) + labelStr + '\u2500'.repeat(right);
-  }
-  return '  ' + '\u2500'.repeat(width);
-}
-
-function badge(text: string, _color: string): string {
-  // In NO_COLOR mode, badge returns [text]
-  return `[${text}]`;
-}
-
-function truncate(text: string, maxLen: number): string {
-  if (text.length <= maxLen) return text;
-  return text.substring(0, maxLen - 1) + '\u2026';
-}
-
-function timeAgo(date: Date): string {
-  const seconds = Math.floor((Date.now() - date.getTime()) / 1000);
-  if (seconds < 5) return 'just now';
-  if (seconds < 60) return `${seconds}s ago`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d ago`;
-  return date.toLocaleDateString();
-}
-
-// ─── Tests ───────────────────────────────────────────────────────────────────
+// The real module, not a copy: a copy kept passing when the code changed.
+import {
+  box,
+  divider,
+  badge,
+  truncate,
+  timeAgo,
+} from '../ui.js';
 
 describe('box', () => {
   it('creates a bordered box with content', () => {

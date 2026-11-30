@@ -802,6 +802,7 @@ export function listChatSessions(): ChatSession[] {
 
 const KNOWN_MODELS: Record<string, string[]> = {
   anthropic: [
+    'claude-fable-5-2',
     'claude-fable-5-1',
     'claude-opus-5-5',
     'claude-sonnet-5-5',
@@ -1015,6 +1016,7 @@ interface CostData {
 // Provider pricing per 1M tokens (USD). Anthropic rates are first-party API
 // list prices (Claude Haiku 5.5: prompts up to 100K tokens).
 const COST_PRICING: Record<string, { input: number; output: number }> = {
+  'claude-fable-5-2':             { input: 8.00,  output: 40.00 },
   'claude-fable-5-1':             { input: 10.00, output: 50.00 },
   'claude-opus-5-5':              { input: 4.00,  output: 20.00 },
   'claude-sonnet-5-5':            { input: 2.00,  output: 10.00 },

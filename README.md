@@ -315,7 +315,7 @@ On macOS, use Cmd instead of Ctrl. While the editor or the terminal has focus, C
 | Provider | Models | Cost | Setup |
 |----------|--------|------|-------|
 | **Ollama** | llama3.2 (default), deepseek-r1, mistral, qwen2.5-coder, + any installed model | **Free** | `ollama pull llama3.2` |
-| **Anthropic** | Claude Opus 5.5 (default), Sonnet 5.5, Haiku 5.5, Fable 5.1 | API key | [console.anthropic.com](https://console.anthropic.com) |
+| **Anthropic** | Claude Opus 5.5 (default), Sonnet 5.5, Haiku 5.5, Fable 5.2 | API key | [console.anthropic.com](https://console.anthropic.com) |
 | **OpenAI** | GPT-4o (default), GPT-4o-mini, o3, o3-mini | API key | [platform.openai.com](https://platform.openai.com) |
 
 These are the CLI's models (`/models` in `orion chat` lists them). The CLI uses the provider chosen with `orion config`; otherwise it uses Anthropic or OpenAI when `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` (or a key saved by `orion config`) is set, then a running Ollama. The desktop IDE's chat offers Ollama, Claude Opus 5.5, GPT-6.1 Sol, Kimi K3.1 Pro, Gemini 3.6 Flash and NVIDIA NIM models (Llama 3.3, Nemotron, DeepSeek R1, Qwen 2.5), with keys entered in Settings.

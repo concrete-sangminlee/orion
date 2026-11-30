@@ -76,7 +76,7 @@ describe('Claude model shortcuts', () => {
     ['claude-opus', 'claude-opus-5-5'],
     ['claude-sonnet', 'claude-sonnet-5-5'],
     ['claude-haiku', 'claude-haiku-5-5'],
-    ['claude-fable', 'claude-fable-5-1'],
+    ['claude-fable', 'claude-fable-5-2'],
     ['  Claude-Sonnet ', 'claude-sonnet-5-5'],
   ])('resolves "%s" to %s', (input, model) => {
     expect(resolveModelShortcut(input)).toEqual({ provider: 'anthropic', model });
@@ -89,7 +89,7 @@ describe('Claude model shortcuts', () => {
       opus: 'claude-opus-5-5',
       sonnet: 'claude-sonnet-5-5',
       haiku: 'claude-haiku-5-5',
-      fable: 'claude-fable-5-1',
+      fable: 'claude-fable-5-2',
     });
   });
 
@@ -105,7 +105,7 @@ describe('Claude model shortcuts', () => {
 
 describe('anthropicAcceptsSampling', () => {
   it.each([
-    'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-1', 'claude-fable-5',
+    'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2', 'claude-fable-5-1', 'claude-fable-5',
     'claude-opus-5', 'claude-sonnet-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-mythos-5-1',
     'anthropic.claude-opus-5-5', 'claude-opus-6',
   ])('omits temperature for %s', (model) => {
