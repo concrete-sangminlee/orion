@@ -1,200 +1,16 @@
-import { execSync } from 'child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 
-// ─── Mock Setup ──────────────────────────────────────────────────────────────
-
-vi.mock('chalk', () => {
-  const identity = (s: string) => s;
-  const chainable: any = new Proxy(identity, {
-    get: () => chainable,
-    apply: (_t: any, _this: any, args: any[]) => args[0],
-  });
-  return { default: chainable };
+// The real utils.ts functions, not copies (readConfig/writeConfig are
+// covered in config.test.ts against a temporary home directory).
+vi.hoisted(() => {
+  process.env.NO_COLOR = '1';
+  process.env.FORCE_COLOR = '0';
 });
 
-vi.mock('ora', () => ({
-  default: () => ({
-    start: vi.fn().mockReturnThis(),
-    stop: vi.fn(),
-    succeed: vi.fn(),
-    fail: vi.fn(),
-  }),
-}));
-
-// ─── Inline implementations (matching utils.ts logic for isolated testing) ──
-
-// readConfig / writeConfig core logic
-const DEFAULT_CONFIG = {
-  provider: 'ollama' as const,
-  model: 'llama3.2',
-  ollamaHost: 'http://localhost:11434',
-  theme: 'dark' as const,
-  maxTokens: 4096,
-  temperature: 0.7,
-};
-
-function simulateReadConfig(fileContent: string | null): Record<string, unknown> {
-  if (fileContent === null) {
-    return { ...DEFAULT_CONFIG };
-  }
-  try {
-    return { ...DEFAULT_CONFIG, ...JSON.parse(fileContent) };
-  } catch {
-    return { ...DEFAULT_CONFIG };
-  }
-}
-
-// detectLanguage
-const LANGUAGE_MAP: Record<string, string> = {
-  '.ts': 'typescript', '.tsx': 'typescript',
-  '.js': 'javascript', '.jsx': 'javascript',
-  '.py': 'python', '.rs': 'rust', '.go': 'go',
-  '.java': 'java', '.c': 'c', '.cpp': 'cpp',
-  '.h': 'c', '.hpp': 'cpp', '.cs': 'csharp',
-  '.rb': 'ruby', '.php': 'php', '.swift': 'swift',
-  '.kt': 'kotlin', '.scala': 'scala', '.r': 'r',
-  '.sql': 'sql', '.sh': 'bash', '.bash': 'bash',
-  '.zsh': 'zsh', '.ps1': 'powershell',
-  '.html': 'html', '.css': 'css', '.scss': 'scss',
-  '.less': 'less', '.json': 'json', '.yaml': 'yaml',
-  '.yml': 'yaml', '.xml': 'xml', '.md': 'markdown',
-  '.toml': 'toml', '.ini': 'ini', '.cfg': 'ini',
-  '.env': 'env', '.dockerfile': 'dockerfile',
-  '.vue': 'vue', '.svelte': 'svelte',
-  '.lua': 'lua', '.dart': 'dart',
-  '.ex': 'elixir', '.exs': 'elixir',
-  '.erl': 'erlang', '.hs': 'haskell',
-  '.ml': 'ocaml', '.clj': 'clojure', '.lisp': 'lisp',
-};
-
-function getExtname(filePath: string): string {
-  const lastDot = filePath.lastIndexOf('.');
-  if (lastDot <= 0 || lastDot === filePath.length - 1) return '';
-  // Handle special files like .gitignore
-  const base = getBasename(filePath);
-  if (base.startsWith('.') && !base.includes('.', 1)) return '';
-  return filePath.substring(lastDot);
-}
-
-function getBasename(filePath: string): string {
-  const parts = filePath.replace(/\\/g, '/').split('/');
-  return parts[parts.length - 1] || '';
-}
-
-function detectLanguage(filePath: string): string {
-  const ext = getExtname(filePath).toLowerCase();
-  if (LANGUAGE_MAP[ext]) return LANGUAGE_MAP[ext];
-  const basename = getBasename(filePath).toLowerCase();
-  if (basename === 'dockerfile') return 'dockerfile';
-  if (basename === 'makefile') return 'makefile';
-  if (basename === '.gitignore') return 'gitignore';
-  return 'text';
-}
-
-// maskApiKey
-function maskApiKey(key: string): string {
-  if (!key || key.length < 8) return '****';
-  return key.substring(0, 4) + '****' + key.substring(key.length - 4);
-}
-
-// formatDiff (plain text version, matching logic from utils.ts)
-function formatDiff(original: string, modified: string): string {
-  const origLines = original.split(/\r?\n/);
-  const modLines = modified.split(/\r?\n/);
-  const output: string[] = [];
-  const maxLines = Math.max(origLines.length, modLines.length);
-
-  for (let i = 0; i < maxLines; i++) {
-    const origLine = origLines[i];
-    const modLine = modLines[i];
-
-    if (origLine === undefined && modLine !== undefined) {
-      output.push('+ ' + modLine);
-    } else if (origLine !== undefined && modLine === undefined) {
-      output.push('- ' + origLine);
-    } else if (origLine !== modLine) {
-      output.push('- ' + origLine);
-      output.push('+ ' + modLine);
-    } else {
-      output.push('  ' + origLine);
-    }
-  }
-  return output.join('\n');
-}
-
-// isGitRepo
-function isGitRepo(cwd: string): boolean {
-  try {
-    execSync('git rev-parse --is-inside-work-tree', {
-      encoding: 'utf-8',
-      cwd,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// ─── Tests ───────────────────────────────────────────────────────────────────
-
-describe('readConfig / writeConfig', () => {
-  it('readConfig returns default config when no file exists', () => {
-    const result = simulateReadConfig(null);
-    expect(result.provider).toBe('ollama');
-    expect(result.model).toBe('llama3.2');
-    expect(result.maxTokens).toBe(4096);
-    expect(result.temperature).toBe(0.7);
-    expect(result.theme).toBe('dark');
-    expect(result.ollamaHost).toBe('http://localhost:11434');
-  });
-
-  it('writeConfig writes and readConfig reads back correctly', () => {
-    const config = {
-      provider: 'anthropic',
-      model: 'claude-sonnet-4-20250514',
-      anthropicApiKey: 'sk-test-1234',
-      maxTokens: 8192,
-      temperature: 0.5,
-    };
-
-    // Simulate write then read
-    const json = JSON.stringify(config, null, 2);
-    const result = simulateReadConfig(json);
-
-    expect(result.provider).toBe('anthropic');
-    expect(result.model).toBe('claude-sonnet-4-20250514');
-    expect(result.anthropicApiKey).toBe('sk-test-1234');
-    expect(result.maxTokens).toBe(8192);
-    expect(result.temperature).toBe(0.5);
-  });
-
-  it('readConfig returns defaults when config file is corrupted JSON', () => {
-    const result = simulateReadConfig('{broken json!!!');
-    expect(result.provider).toBe('ollama');
-    expect(result.model).toBe('llama3.2');
-  });
-
-  it('readConfig merges partial config with defaults', () => {
-    const partial = JSON.stringify({ provider: 'openai', model: 'gpt-4o' });
-    const result = simulateReadConfig(partial);
-
-    // Overridden values
-    expect(result.provider).toBe('openai');
-    expect(result.model).toBe('gpt-4o');
-    // Default values preserved
-    expect(result.maxTokens).toBe(4096);
-    expect(result.temperature).toBe(0.7);
-    expect(result.theme).toBe('dark');
-  });
-
-  it('readConfig handles empty JSON object', () => {
-    const result = simulateReadConfig('{}');
-    expect(result.provider).toBe('ollama');
-    expect(result.model).toBe('llama3.2');
-    expect(result.maxTokens).toBe(4096);
-  });
-});
+import { detectLanguage, formatDiff, getCurrentDirectoryContext, isGitRepo, maskApiKey } from '../utils.js';
 
 describe('detectLanguage', () => {
   it('returns typescript for .ts files', () => {
@@ -300,7 +116,8 @@ describe('maskApiKey', () => {
 describe('formatDiff', () => {
   it('shows no changes for identical content', () => {
     const result = formatDiff('hello\nworld', 'hello\nworld');
-    expect(result).toBe('  hello\n  world');
+    // Unchanged lines are indented to line up with "- " and "+ " lines.
+    expect(result).toBe('    hello\n    world');
   });
 
   it('shows additions for new lines', () => {
@@ -337,44 +154,28 @@ describe('formatDiff', () => {
 });
 
 describe('isGitRepo', () => {
-  it('returns a boolean value', () => {
-    const result = isGitRepo(process.cwd());
-    expect(typeof result).toBe('boolean');
+  it('detects the current project as a git repo', () => {
+    expect(isGitRepo()).toBe(true);
   });
 
-  it('detects the current project as a git repo', () => {
-    // The project_cursor_clone is a git repo
-    const result = isGitRepo(process.cwd());
-    expect(result).toBe(true);
+  it('is false outside a repository', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orion-not-git-'));
+    const cwd = process.cwd();
+    try {
+      process.chdir(dir);
+      expect(isGitRepo()).toBe(false);
+    } finally {
+      process.chdir(cwd);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
 describe('getCurrentDirectoryContext', () => {
-  // Inline implementation matching utils.ts
-  function getCurrentDirectoryContext(): string {
-    const cwd = process.cwd();
-    const parts = cwd.replace(/\\/g, '/').split('/');
-    const projectName = parts[parts.length - 1] || '';
-    const context = `Current directory: ${cwd}\nProject: ${projectName}\n`;
-    return context;
-  }
-
-  it('returns a string containing the current directory', () => {
+  it('names the current directory and the project', () => {
     const context = getCurrentDirectoryContext();
     expect(context).toContain(process.cwd());
-    expect(context).toContain('Project:');
-  });
-
-  it('includes project name from directory basename', () => {
-    const context = getCurrentDirectoryContext();
-    const parts = process.cwd().replace(/\\/g, '/').split('/');
-    const projectName = parts[parts.length - 1] || '';
-    expect(context).toContain(`Project: ${projectName}`);
-  });
-
-  it('returns a multi-line string', () => {
-    const context = getCurrentDirectoryContext();
-    const lines = context.split('\n').filter(Boolean);
-    expect(lines.length).toBeGreaterThanOrEqual(2);
+    expect(context).toContain(`Project: ${path.basename(process.cwd())}`);
+    expect(context.split('\n').filter(Boolean).length).toBeGreaterThanOrEqual(2);
   });
 });

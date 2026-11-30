@@ -1,13 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { Readable } from 'stream';
 
-// ─── Inline implementation matching stdin.ts logic for isolated testing ──────
-
-/**
- * Simulate readStdin behavior based on the source in cli/stdin.ts.
- * We cannot directly import because it mutates process.stdin,
- * so we test the logic inline against controlled readable streams.
- */
+// The real readStdin, given a stream instead of process.stdin.
+import { readStdin } from '../stdin.js';
 
 function createMockStdin(data: string | null, isTTY: boolean): {
   isTTY: boolean;
@@ -24,26 +19,8 @@ function createMockStdin(data: string | null, isTTY: boolean): {
   return { isTTY, readable };
 }
 
-async function readStdinFrom(
-  stream: Readable,
-  isTTY: boolean
-): Promise<string | null> {
-  // Mirrors the logic in cli/stdin.ts
-  if (isTTY) return null;
-
-  return new Promise((resolve) => {
-    let data = '';
-    stream.setEncoding('utf-8');
-    stream.on('data', (chunk: string) => {
-      data += chunk;
-    });
-    stream.on('end', () => {
-      resolve(data || null);
-    });
-    setTimeout(() => {
-      if (!data) resolve(null);
-    }, 500);
-  });
+function readStdinFrom(stream: Readable, isTTY: boolean): Promise<string | null> {
+  return readStdin(Object.assign(stream, { isTTY }), 500);
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -173,5 +150,15 @@ describe('readStdin', () => {
       const result = await resultPromise;
       expect(result).toBe('part1-part2');
     });
+  });
+});
+
+describe('readStdin on a pipe that stays open and silent', () => {
+  it('gives up after the timeout and stops reading', async () => {
+    const silent = new Readable({ read() {} });
+    const result = await readStdin(Object.assign(silent, { isTTY: false }), 50);
+    expect(result).toBeNull();
+    expect(silent.listenerCount('data')).toBe(0);
+    expect(silent.isPaused()).toBe(true);
   });
 });

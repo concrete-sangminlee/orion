@@ -64,7 +64,7 @@ export const ANTHROPIC_MODELS = {
   opus: 'claude-opus-5-5',
   sonnet: 'claude-sonnet-5-5',
   haiku: 'claude-haiku-5-5',
-  fable: 'claude-fable-5-1',
+  fable: 'claude-fable-5-2',
 } as const;
 
 /** Default model per provider when neither the user nor the config names one. */
@@ -99,7 +99,7 @@ export function anthropicAcceptsSampling(model: string): boolean {
   return major < 4 || (major === 4 && minor < 7);
 }
 
-const MODEL_SHORTCUTS: Record<string, { provider: AIProvider; model: string }> = {
+export const MODEL_SHORTCUTS: Record<string, { provider: AIProvider; model: string }> = {
   'claude': { provider: 'anthropic', model: DEFAULT_MODELS.anthropic },
   'claude-opus': { provider: 'anthropic', model: ANTHROPIC_MODELS.opus },
   'claude-sonnet': { provider: 'anthropic', model: ANTHROPIC_MODELS.sonnet },

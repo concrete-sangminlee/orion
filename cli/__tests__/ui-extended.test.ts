@@ -1,247 +1,28 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 
-// ─── Mock chalk ──────────────────────────────────────────────────────────────
-
-vi.mock('chalk', () => {
-  const identity = (s: string) => s;
-  const chainable: any = new Proxy(identity, {
-    get: () => chainable,
-    apply: (_t: any, _this: any, args: any[]) => args[0],
-  });
-  return { default: chainable };
-});
-
-// ─── Set NO_COLOR so ui.ts uses identity wrappers ───────────────────────────
-
-beforeEach(() => {
+// Real chalk without colors: set before ui.ts reads the environment.
+vi.hoisted(() => {
   process.env.NO_COLOR = '1';
+  process.env.FORCE_COLOR = '0';
 });
 
-// ─── Inline implementations (matching ui.ts logic for testability) ──────────
-
-function stripAnsi(str: string): string {
-   
-  return str.replace(/\x1b\[[0-9;]*m/g, '');
-}
-
-function visibleLength(str: string): number {
-  return stripAnsi(str).length;
-}
-
-function box(
-  content: string,
-  options?: { title?: string; color?: string; width?: number; padding?: number }
-): string {
-  const width = options?.width || 60;
-  const pad = options?.padding ?? 1;
-  const innerWidth = width - 2;
-  const lines: string[] = [];
-
-  if (options?.title) {
-    const titleStr = ` ${options.title} `;
-    const remaining = innerWidth - visibleLength(titleStr) - 1;
-    lines.push('  \u256D\u2500' + titleStr + '\u2500'.repeat(Math.max(remaining, 0)) + '\u256E');
-  } else {
-    lines.push('  \u256D' + '\u2500'.repeat(innerWidth) + '\u256E');
-  }
-
-  for (let i = 0; i < pad; i++) {
-    lines.push('  \u2502' + ' '.repeat(innerWidth) + '\u2502');
-  }
-
-  const contentLines = content.split('\n');
-  for (const line of contentLines) {
-    const stripped = stripAnsi(line);
-    const usedWidth = stripped.length;
-    const rightPad = innerWidth - usedWidth - 2;
-    if (rightPad >= 0) {
-      lines.push('  \u2502 ' + line + ' '.repeat(rightPad) + ' \u2502');
-    } else {
-      lines.push('  \u2502 ' + line.substring(0, innerWidth - 2) + ' \u2502');
-    }
-  }
-
-  for (let i = 0; i < pad; i++) {
-    lines.push('  \u2502' + ' '.repeat(innerWidth) + '\u2502');
-  }
-
-  lines.push('  \u2570' + '\u2500'.repeat(innerWidth) + '\u256F');
-  return lines.join('\n');
-}
-
-function divider(label?: string): string {
-  const width = 60;
-  if (label) {
-    const labelStr = ` ${label} `;
-    const remaining = width - visibleLength(labelStr);
-    const left = Math.floor(remaining / 2);
-    const right = remaining - left;
-    return '  ' + '\u2500'.repeat(left) + labelStr + '\u2500'.repeat(right);
-  }
-  return '  ' + '\u2500'.repeat(width);
-}
-
-function keyValue(pairs: [string, string][]): string {
-  const maxKeyLen = Math.max(...pairs.map(([k]) => k.length));
-  return pairs
-    .map(([key, value]) => {
-      const paddedKey = key.padEnd(maxKeyLen);
-      return '  ' + paddedKey + '  ' + value;
-    })
-    .join('\n');
-}
-
-type StatusIcon = '\u2713' | '\u2717' | '!' | 'i' | '\u25CF' | '\u25CB' | '\u25D0' | '\u27F3';
-
-function statusLine(icon: StatusIcon, text: string): string {
-  return '  ' + icon + ' ' + text;
-}
-
-function progressBar(current: number, total: number, width?: number): string {
-  const barWidth = width || 30;
-  const ratio = Math.min(current / total, 1);
-  const filled = Math.round(barWidth * ratio);
-  const empty = barWidth - filled;
-  const bar = '\u2588'.repeat(filled) + '\u2591'.repeat(empty);
-  const pct = ` ${Math.round(ratio * 100)}%`;
-  return '  ' + bar + pct;
-}
-
-function table(headers: string[], rows: string[][]): string {
-  const colWidths = headers.map((h, i) => {
-    const headerLen = visibleLength(h);
-    const maxDataLen = Math.max(0, ...rows.map(r => visibleLength(r[i] || '')));
-    return Math.max(headerLen, maxDataLen) + 2;
-  });
-  const lines: string[] = [];
-
-  lines.push(
-    '  \u250C' +
-    colWidths.map(w => '\u2500'.repeat(w)).join('\u252C') +
-    '\u2510'
-  );
-
-  const headerCells = headers.map((h, i) => {
-    return ' ' + h + ' '.repeat(colWidths[i] - visibleLength(h) - 1);
-  });
-  lines.push('  \u2502' + headerCells.join('\u2502') + '\u2502');
-
-  lines.push(
-    '  \u251C' +
-    colWidths.map(w => '\u2500'.repeat(w)).join('\u253C') +
-    '\u2524'
-  );
-
-  for (const row of rows) {
-    const cells = headers.map((_, i) => {
-      const val = row[i] || '';
-      const padLen = colWidths[i] - visibleLength(val) - 1;
-      return ' ' + val + ' '.repeat(Math.max(padLen, 0));
-    });
-    lines.push('  \u2502' + cells.join('\u2502') + '\u2502');
-  }
-
-  lines.push(
-    '  \u2514' +
-    colWidths.map(w => '\u2500'.repeat(w)).join('\u2534') +
-    '\u2518'
-  );
-
-  return lines.join('\n');
-}
-
-function badge(text: string, _color: string): string {
-  return `[${text}]`;
-}
-
-const PROVIDER_COLORS: Record<string, string> = {
-  anthropic: '#D4A574',
-  claude: '#D4A574',
-  openai: '#74AA9C',
-  gpt: '#74AA9C',
-  ollama: '#A0A0A0',
-};
-
-const PROVIDER_NAMES: Record<string, string> = {
-  anthropic: 'Claude',
-  openai: 'GPT',
-  ollama: 'Ollama',
-};
-
-function providerBadge(provider: string, model?: string): string {
-  const color = PROVIDER_COLORS[provider.toLowerCase()] || '#7C5CFC';
-  const name = PROVIDER_NAMES[provider.toLowerCase()] || provider;
-  const badgeStr = badge(name, color);
-  if (model) {
-    return badgeStr + ' ' + model;
-  }
-  return badgeStr;
-}
-
-function timeAgo(date: Date): string {
-  const seconds = Math.floor((Date.now() - date.getTime()) / 1000);
-  if (seconds < 5) return 'just now';
-  if (seconds < 60) return `${seconds}s ago`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d ago`;
-  return date.toLocaleDateString();
-}
-
-function truncate(text: string, maxLen: number): string {
-  if (text.length <= maxLen) return text;
-  return text.substring(0, maxLen - 1) + '\u2026';
-}
-
-function severityBadge(level: 'error' | 'warning' | 'info'): string {
-  switch (level) {
-    case 'error':
-      return badge('ERROR', '#EF4444');
-    case 'warning':
-      return badge('WARN', '#F59E0B');
-    case 'info':
-      return badge('INFO', '#3B82F6');
-  }
-}
-
-function commandHeader(title: string, meta?: [string, string][]): string {
-  const lines: string[] = [];
-  lines.push('');
-  lines.push('  \u2726 ' + title);
-  lines.push(divider());
-
-  if (meta && meta.length > 0) {
-    for (const [key, value] of meta) {
-      lines.push(statusLine('i' as StatusIcon, key + ': ' + value));
-    }
-    lines.push(divider());
-  }
-
-  return lines.join('\n');
-}
-
-function errorDisplay(message: string, howToFix?: string[]): string {
-  const lines: string[] = [];
-  lines.push('');
-  lines.push(statusLine('\u2717' as StatusIcon, message));
-  lines.push('');
-
-  if (howToFix && howToFix.length > 0) {
-    const fixContent = howToFix
-      .map((step, i) => `${i + 1}. ${step}`)
-      .join('\n');
-    lines.push(box(fixContent, { title: 'How to fix', color: '#F59E0B', padding: 1 }));
-  }
-
-  return lines.join('\n');
-}
-
-// ─── Tests ───────────────────────────────────────────────────────────────────
-
-// ─── box() Extended Tests ────────────────────────────────────────────────────
+// The real module, not a copy: a copy kept passing when the code changed.
+import {
+  stripAnsi,
+  box,
+  divider,
+  keyValue,
+  statusLine,
+  progressBar,
+  table,
+  badge,
+  providerBadge,
+  timeAgo,
+  truncate,
+  severityBadge,
+  commandHeader,
+  errorDisplay,
+} from '../ui.js';
 
 describe('box (extended)', () => {
   it('renders with a title and color option', () => {
