@@ -1,7 +1,6 @@
 import { useState, useRef, useEffect, useMemo, useCallback, type ReactNode } from 'react'
 import { useChatStore } from '@/store/chat'
 import { useChatHistoryStore, type Conversation } from '@/store/chatHistory'
-import { v4 as uuid } from 'uuid'
 import {
   Sparkles, Bot, User,
   ArrowUp, Paperclip, AtSign,
@@ -11,7 +10,7 @@ import {
   Square, Search, TestTube, Pin, PinOff, GitFork, FilePlus, Timer,
   Gauge, Brain, Rocket, Cpu, Star,
 } from 'lucide-react'
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
+import { ChatSyntaxHighlighter as SyntaxHighlighter, CHAT_LANGUAGE_ALIASES } from '@/utils/chatSyntaxHighlighter'
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import type { ChatMessage } from '@shared/types'
 import { useEditorStore } from '@/store/editor'
@@ -290,6 +289,7 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   cs: 'csharp',
   'c++': 'cpp',
   'c#': 'csharp',
+  ...CHAT_LANGUAGE_ALIASES,
 }
 
 const CODE_FILE_EXTENSIONS: Record<string, string> = {
@@ -2381,7 +2381,7 @@ export default function ChatPanel() {
     const idx = msgs.findIndex((m) => m.id === msgId)
     if (idx === -1) return
     // Create a new conversation with messages up to and including this one
-    const forkedMessages = msgs.slice(0, idx + 1).map((m) => ({ ...m, id: uuid() }))
+    const forkedMessages = msgs.slice(0, idx + 1).map((m) => ({ ...m, id: crypto.randomUUID() }))
     createConversation()
     loadMessages(forkedMessages)
     addToast({ type: 'success', message: 'Conversation forked from this point' })

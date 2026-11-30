@@ -3,7 +3,6 @@ import { useAgentStore } from '@/store/agents'
 import { useChatStore } from '@/store/chat'
 import { useEditorStore } from '@/store/editor'
 import { useOutputStore } from '@/store/output'
-import { v4 as uuid } from 'uuid'
 import type { Agent } from '@shared/types'
 
 interface ChatEventPayload {
@@ -67,7 +66,7 @@ export function useOmo() {
         }
         case 'agent-log': {
           addLog({
-            id: uuid(),
+            id: crypto.randomUUID(),
             agentId: event.payload.agentId,
             timestamp: Date.now(),
             message: event.payload.message,
@@ -107,7 +106,7 @@ export function useOmo() {
         }
         case 'error': {
           addLog({
-            id: uuid(),
+            id: crypto.randomUUID(),
             agentId: 'system',
             timestamp: Date.now(),
             message: event.payload.message,

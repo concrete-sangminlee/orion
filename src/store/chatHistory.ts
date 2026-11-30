@@ -1,5 +1,4 @@
 import { create } from 'zustand'
-import { v4 as uuid } from 'uuid'
 import type { ChatMessage } from '@shared/types'
 
 /* ── Types ─────────────────────────────────────────────── */
@@ -210,7 +209,7 @@ export const useChatHistoryStore = create<ChatHistoryStore>((set, get) => ({
   /* ── Core CRUD ────────────────────────────────────── */
 
   createConversation: (model?: string) => {
-    const id = uuid()
+    const id = crypto.randomUUID()
     const now = Date.now()
     const conversation: Conversation = {
       id,
@@ -384,7 +383,7 @@ export const useChatHistoryStore = create<ChatHistoryStore>((set, get) => ({
     if (afterMessageIndex < 0 || afterMessageIndex >= source.messages.length) return null
 
     const forkedMessages = source.messages.slice(0, afterMessageIndex + 1)
-    const id = uuid()
+    const id = crypto.randomUUID()
     const now = Date.now()
 
     const forked: Conversation = {

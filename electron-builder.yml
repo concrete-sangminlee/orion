@@ -13,6 +13,8 @@ directories:
 files:
   - dist-electron
   - dist
+  # Source maps are for debugging builds, not for users (about 45 MB).
+  - "!**/*.map"
 
 npmRebuild: true
 asar: true

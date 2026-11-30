@@ -52,9 +52,18 @@ describe('CLI build output', () => {
     expect(stat.size).toBeGreaterThan(10 * 1024);
   });
 
-  it('built file is not excessively large (< 5MB)', () => {
+  // The CLI bundles its dependencies (it runs without node_modules, and
+  // starts about twice as fast as resolving them at runtime): ~5 MB today.
+  it('built file is not excessively large (< 8MB)', () => {
     const stat = fs.statSync(BUILT_INDEX);
-    expect(stat.size).toBeLessThan(5 * 1024 * 1024);
+    expect(stat.size).toBeLessThan(8 * 1024 * 1024);
+  });
+
+  it('bundles its dependencies instead of importing them from node_modules', () => {
+    const content = fs.readFileSync(BUILT_INDEX, 'utf-8');
+    for (const dep of ['chalk', 'commander', 'ora', 'inquirer', 'openai', '@anthropic-ai/sdk']) {
+      expect(content, dep).not.toMatch(new RegExp(`from ["']${dep}["']`));
+    }
   });
 
   it('built file contains the version string', () => {
