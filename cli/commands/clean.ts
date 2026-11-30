@@ -71,7 +71,7 @@ function removeDir(dirPath: string): void {
   }
 }
 
-function getDataCategories(): DataCategory[] {
+export function getDataCategories(): DataCategory[] {
   const orionHome = path.join(os.homedir(), '.orion');
   const orionProject = path.join(process.cwd(), '.orion');
 
@@ -83,8 +83,16 @@ function getDataCategories(): DataCategory[] {
       ...getDirStats(path.join(orionProject, 'backups')),
     },
     {
+      // Where `orion chat` saves its transcripts (utils.ts HISTORY_DIR).
       name: 'history',
       label: 'Chat History',
+      path: path.join(orionHome, 'history'),
+      ...getDirStats(path.join(orionHome, 'history')),
+    },
+    {
+      // Named sessions from `orion session`; removed with --all only.
+      name: 'sessions',
+      label: 'Sessions',
       path: path.join(orionHome, 'sessions'),
       ...getDirStats(path.join(orionHome, 'sessions')),
     },

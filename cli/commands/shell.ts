@@ -87,11 +87,11 @@ function executeShellCommand(command: string): Promise<{ stdout: string; stderr:
     let stdout = '';
     let stderr = '';
 
-    const isWindows = process.platform === 'win32';
-    const shell = isWindows ? 'cmd' : '/bin/sh';
-    const shellFlag = isWindows ? '/c' : '-c';
-
-    const child = spawn(shell, [shellFlag, command], {
+    // `shell: true` runs /bin/sh -c on POSIX and quotes the command the way
+    // cmd.exe expects on Windows (cmd /d /s /c "…"); passing it to cmd as an
+    // argument escaped its double quotes with backslashes, which cmd keeps.
+    const child = spawn(command, {
+      shell: true,
       cwd: process.cwd(),
       env: { ...process.env },
       stdio: ['inherit', 'pipe', 'pipe'],
@@ -137,7 +137,7 @@ export async function shellCommand(): Promise<void> {
 
   const context = getCurrentDirectoryContext();
   const projectContext = loadProjectContext();
-  const platformNote = `\nPlatform: ${platform} (${process.platform})\nShell: ${process.platform === 'win32' ? 'cmd.exe' : process.env.SHELL || '/bin/sh'}\n`;
+  const platformNote = `\nPlatform: ${platform} (${process.platform})\nShell: ${process.platform === 'win32' ? 'cmd.exe' : '/bin/sh (POSIX sh syntax)'}\n`;
 
   const fullContext = platformNote + context + (projectContext ? '\nProject context:\n' + projectContext : '');
 
@@ -226,16 +226,13 @@ ${colors.label('Examples:')}
     }
   }
 
+  // Asked on the session's own interface: while a question is pending,
+  // readline hands the answer to it instead of emitting 'line'. A second
+  // interface on stdin also received the answer, echoed it, and sent it
+  // to the AI as a new request.
   async function askConfirmation(question: string): Promise<boolean> {
     return new Promise((resolve) => {
-      const confirmRl = readline.createInterface({
-        input: process.stdin,
-        output: process.stdout,
-        terminal: true,
-      });
-
-      confirmRl.question(question, (answer) => {
-        confirmRl.close();
+      rl.question(question, (answer) => {
         const trimmed = answer.trim().toLowerCase();
         resolve(trimmed === '' || trimmed === 'y' || trimmed === 'yes');
       });

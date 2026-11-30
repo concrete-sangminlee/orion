@@ -9,7 +9,8 @@ import tseslint from 'typescript-eslint'
  */
 export default tseslint.config(
   {
-    ignores: ['dist/**', 'dist-cli/**', 'dist-electron/**', 'release/**', 'node_modules/**', 'coverage/**'],
+    // .claude/worktrees holds agent checkouts with their own copies of the code.
+    ignores: ['dist/**', 'dist-cli/**', 'dist-electron/**', 'release/**', 'node_modules/**', 'coverage/**', '.claude/**'],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,

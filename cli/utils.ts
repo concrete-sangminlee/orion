@@ -26,9 +26,10 @@ export interface OrionConfig {
   temperature?: number;
 }
 
+// No default provider or model: an unset provider is auto-detected, and a
+// model applies only to the provider it was chosen for. A default written
+// back into config.json would look like the user's choice.
 const DEFAULT_CONFIG: OrionConfig = {
-  provider: 'ollama',
-  model: 'llama3.2',
   ollamaHost: 'http://localhost:11434',
   theme: 'dark',
   maxTokens: 4096,
@@ -37,7 +38,7 @@ const DEFAULT_CONFIG: OrionConfig = {
 
 export function ensureConfigDir(): void {
   if (!fs.existsSync(CONFIG_DIR)) {
-    fs.mkdirSync(CONFIG_DIR, { recursive: true });
+    fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
   }
 }
 
@@ -54,9 +55,21 @@ export function readConfig(): OrionConfig {
   return { ...DEFAULT_CONFIG };
 }
 
+/**
+ * Write a file only its owner can read (it may hold API keys), atomically.
+ * `mode` applies only when a file is created, so an existing file that other
+ * users could read is tightened too.
+ */
+export function writePrivateFile(filePath: string, content: string): void {
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, content, { encoding: 'utf-8', mode: 0o600 });
+  fs.chmodSync(tmp, 0o600);
+  fs.renameSync(tmp, filePath);
+}
+
 export function writeConfig(config: OrionConfig): void {
   ensureConfigDir();
-  fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2), 'utf-8');
+  writePrivateFile(CONFIG_FILE, JSON.stringify(config, null, 2));
 }
 
 export function getConfigPath(): string {
@@ -76,6 +89,10 @@ export function startSpinner(text: string): Ora {
     spinner: 'dots',
     color: 'magenta',
     prefixText: '  ',
+    // ora divides by the terminal width (`columns ?? 80`). A pseudo-terminal
+    // that reports 0 columns made it clear Infinity lines: the process spun
+    // writing escape codes and grew by gigabytes. Animate only with a width.
+    isEnabled: Boolean(process.stderr.isTTY && process.stderr.columns),
   }).start();
   return activeSpinner;
 }

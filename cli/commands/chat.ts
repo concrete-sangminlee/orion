@@ -16,6 +16,7 @@ import {
   getAvailableProviders,
   getProviderDisplay,
   resolveModelShortcut,
+  findModelShortcut,
   listAvailableModels,
   listOllamaModels,
   DEFAULT_MODELS,
@@ -88,14 +89,18 @@ function estimateTokens(messages: AIMessage[]): number {
  * tokens), compact older messages by summarizing them via AI.
  * The most recent messages are kept as-is for context continuity.
  */
-async function compactHistory(history: AIMessage[]): Promise<AIMessage[]> {
+export async function compactHistory(history: AIMessage[]): Promise<AIMessage[]> {
   if (history.length < COMPACTION_THRESHOLD && estimateTokens(history) < 8000) {
     return history;
   }
 
-  // Keep last N messages as-is
-  const recent = history.slice(-RECENT_MESSAGES_TO_KEEP);
-  const older = history.slice(0, -RECENT_MESSAGES_TO_KEEP);
+  // Keep the last N messages as they are, starting at a user turn: a
+  // conversation that resumes with an assistant turn is rejected by some
+  // providers and loses the question that reply answered.
+  let split = Math.max(0, history.length - RECENT_MESSAGES_TO_KEEP);
+  while (split > 0 && history[split].role !== 'user') split--;
+  const recent = history.slice(split);
+  const older = history.slice(0, split);
 
   if (older.length === 0) return history;
 
@@ -230,7 +235,10 @@ export async function chatCommand(): Promise<void> {
 
   // Session tracking
   const sessionId = generateSessionId();
-  let sessionSaved = false;
+  // What the session file holds, so messages sent after a /save are still
+  // saved on exit.
+  let savedSnapshot: string | null = null;
+  const hasUnsavedMessages = () => history.length > 0 && JSON.stringify(history) !== savedSnapshot;
 
   const rl = readline.createInterface({
     input: process.stdin,
@@ -289,7 +297,7 @@ export async function chatCommand(): Promise<void> {
     };
 
     const filepath = saveChatSession(session);
-    sessionSaved = true;
+    savedSnapshot = JSON.stringify(history);
     return filepath;
   }
 
@@ -435,7 +443,7 @@ ${colors.label('Model Shortcuts:')}
       case '/quit':
       case '/q': {
         // Auto-save on exit
-        if (history.length > 0 && !sessionSaved) {
+        if (hasUnsavedMessages()) {
           saveCurrentSession();
           printSuccess(`Session auto-saved: ${sessionId}`);
         }
@@ -489,9 +497,16 @@ ${colors.label('Model Shortcuts:')}
         if (shortcut) {
           switchToProvider(shortcut.provider, shortcut.model);
         } else {
-          activeModel = modelArg;
-          const display = getProviderDisplay(activeProvider);
-          console.log(`  ${chalk.yellow('\u27F3')} Model set to ${display.badge} ${chalk.dim(activeModel)}`);
+          // Not a shortcut or a recognizable model ID: accept it only as an
+          // Ollama model that is actually installed.
+          const installed = await listOllamaModels(readConfig().ollamaHost);
+          const name = modelArg.trim();
+          const match = installed.find(m => m === name || m === `${name}:latest`);
+          if (match) {
+            switchToProvider('ollama', match);
+          } else {
+            printWarning(`Unknown model: ${name}. Use a shortcut from /models, a full model ID (e.g. claude-sonnet-5-5, gpt-4o), or an installed Ollama model.`);
+          }
         }
         prompt();
         return true;
@@ -996,7 +1011,9 @@ ${colors.label('Model Shortcuts:')}
             return true;
           }
 
-          const shortcut = resolveModelShortcut(command.slice(1));
+          // `/claude-sonnet`, `/gpt-4o`, `/llama3`: exact shortcuts only, so
+          // a mistyped command is reported instead of becoming a model.
+          const shortcut = findModelShortcut(command.slice(1));
           if (shortcut) {
             switchToProvider(shortcut.provider, shortcut.model);
             prompt();
@@ -1126,7 +1143,7 @@ ${colors.label('Model Shortcuts:')}
 
   rl.on('close', () => {
     // Auto-save on close (Ctrl+C, etc.)
-    if (history.length > 0 && !sessionSaved) {
+    if (hasUnsavedMessages()) {
       try {
         saveCurrentSession();
         console.log(`\n  ${colors.success('Session auto-saved:')} ${sessionId}`);

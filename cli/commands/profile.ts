@@ -24,6 +24,7 @@ import {
   printWarning,
   readConfig,
   writeConfig,
+  writePrivateFile,
   ensureConfigDir,
   maskApiKey,
   type OrionConfig,
@@ -59,7 +60,7 @@ interface ProfileData {
 function ensureProfilesDir(): void {
   ensureConfigDir();
   if (!fs.existsSync(PROFILES_DIR)) {
-    fs.mkdirSync(PROFILES_DIR, { recursive: true });
+    fs.mkdirSync(PROFILES_DIR, { recursive: true, mode: 0o700 });
   }
 }
 
@@ -89,7 +90,8 @@ function saveProfile(profile: ProfileData): void {
   ensureProfilesDir();
   profile.updatedAt = new Date().toISOString();
   const filePath = getProfilePath(profile.name);
-  fs.writeFileSync(filePath, JSON.stringify(profile, null, 2), 'utf-8');
+  // Profiles may hold API keys.
+  writePrivateFile(filePath, JSON.stringify(profile, null, 2));
 }
 
 function deleteProfileFile(name: string): boolean {
@@ -167,7 +169,7 @@ async function listAction(): Promise<void> {
     console.log(divider('Active Configuration (no profile)'));
     console.log();
     console.log(keyValue([
-      ['Provider', currentConfig.provider || 'ollama'],
+      ['Provider', currentConfig.provider || 'auto'],
       ['Model', currentConfig.model || 'default'],
       ['Max Tokens', String(currentConfig.maxTokens ?? 4096)],
       ['Temperature', String(currentConfig.temperature ?? 0.7)],
@@ -183,7 +185,7 @@ async function listAction(): Promise<void> {
     const isActive = sanitizeName(p.name) === sanitizeName(activeProfile);
     rows.push([
       isActive ? palette.violet.bold(p.name) : p.name,
-      p.config.provider || 'ollama',
+      p.config.provider || 'auto',
       p.config.model || 'default',
       formatApiKeyStatus(p.config),
       timeAgo(new Date(p.updatedAt)),
@@ -370,7 +372,7 @@ async function useAction(name: string): Promise<void> {
   console.log(statusLine('\u2713', palette.green(`Switched to profile "${sanitized}"`)));
   console.log();
   console.log(keyValue([
-    ['Provider', mergedConfig.provider || 'ollama'],
+    ['Provider', mergedConfig.provider || 'auto'],
     ['Model', mergedConfig.model || 'default'],
     ['Max Tokens', String(mergedConfig.maxTokens ?? 4096)],
     ['Temperature', String(mergedConfig.temperature ?? 0.7)],
@@ -438,7 +440,8 @@ async function exportAction(name: string): Promise<void> {
     ['Profile', sanitized],
   ]));
 
-  // Create an export-safe copy with masked API keys
+  // API keys stay out of exports: the file is written to the current
+  // directory, where it is easily committed or shared.
   const exportData = {
     name: profile.name,
     createdAt: profile.createdAt,
@@ -449,9 +452,6 @@ async function exportAction(name: string): Promise<void> {
       maxTokens: profile.config.maxTokens,
       temperature: profile.config.temperature,
       ollamaHost: profile.config.ollamaHost,
-      // API keys are included in the export (user's choice to share)
-      anthropicApiKey: profile.config.anthropicApiKey,
-      openaiApiKey: profile.config.openaiApiKey,
     },
   };
 
@@ -465,7 +465,7 @@ async function exportAction(name: string): Promise<void> {
   console.log();
 
   if (profile.config.anthropicApiKey || profile.config.openaiApiKey) {
-    printWarning('This export contains API keys. Be careful when sharing.');
+    printInfo('API keys are not exported; add them again after importing (`orion config`).');
   }
   console.log();
 }
@@ -529,8 +529,8 @@ async function importAction(filePath: string): Promise<void> {
     createdAt: importData.createdAt || now,
     updatedAt: now,
     config: {
-      provider: importData.config.provider || 'ollama',
-      model: importData.config.model || 'llama3.2',
+      provider: importData.config.provider,
+      model: importData.config.model,
       maxTokens: importData.config.maxTokens ?? 4096,
       temperature: importData.config.temperature ?? 0.7,
       anthropicApiKey: importData.config.anthropicApiKey,

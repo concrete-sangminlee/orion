@@ -33,11 +33,16 @@ import {
   DEFAULT_MODELS,
   FAST_MODELS,
   anthropicAcceptsSampling,
+  askAI,
+  findModelShortcut,
   getAvailableProviders,
   listAvailableModels,
+  openAIOutputParams,
   resolveModelShortcut,
   resolveProviderConfig,
+  setSystemPromptOverride,
   streamChat,
+  toAnthropicMessages,
 } from '../ai-client.js';
 
 function textStream(text: string) {
@@ -165,5 +170,106 @@ describe('streamChat → Anthropic request', () => {
 
     const [request] = mocks.anthropicStream.mock.calls[0];
     expect(request).toMatchObject({ model: 'claude-sonnet-4-6', temperature: 0 });
+  });
+});
+
+describe('model names typed in chat (/model, /<shortcut>)', () => {
+  it.each(['hlep', 'exti', 'undo', 'llama-typo'])('does not turn "%s" into an Ollama model', (name) => {
+    expect(resolveModelShortcut(name)).toBeNull();
+    expect(findModelShortcut(name)).toBeNull();
+  });
+
+  it.each([
+    ['claude-sonnet-5-5', 'anthropic'],
+    ['claude-opus-4-7', 'anthropic'],
+    ['gpt-4-turbo', 'openai'],
+    ['o1', 'openai'],
+    ['o4-mini', 'openai'],
+    ['qwen2.5-coder:7b', 'ollama'],
+  ])('recognizes the full model ID %s as %s', (model, provider) => {
+    expect(resolveModelShortcut(model)).toEqual({ provider, model });
+  });
+
+  it('accepts only exact shortcuts as bare slash commands', () => {
+    expect(findModelShortcut('gpt-4o')).toEqual({ provider: 'openai', model: 'gpt-4o' });
+    expect(findModelShortcut('claude-sonnet-5-5')).toBeNull();
+  });
+});
+
+describe('resolveProviderConfig with a chosen provider', () => {
+  it('never pairs a provider with another provider\'s model', async () => {
+    process.env.ANTHROPIC_API_KEY = 'sk-ant';
+    mocks.config = { provider: 'ollama', model: 'llama3.2' };
+    const config = await resolveProviderConfig('anthropic');
+    expect(config).toMatchObject({ provider: 'anthropic', model: 'claude-opus-5-5' });
+  });
+
+  it('reports a chosen provider that is unavailable instead of using another one', async () => {
+    process.env.ANTHROPIC_API_KEY = 'sk-ant';
+    mocks.config = { provider: 'ollama' };
+    await expect(resolveProviderConfig()).rejects.toThrow(/Ollama is selected, but it is not running/);
+    await expect(resolveProviderConfig('ollama', 'llama3.2')).rejects.toThrow(/Ollama is selected/);
+
+    mocks.config = { provider: 'openai' };
+    await expect(resolveProviderConfig()).rejects.toThrow(/OpenAI is selected, but no API key/);
+  });
+
+  it('takes the provider from a full model ID when none is configured', async () => {
+    process.env.ANTHROPIC_API_KEY = 'sk-ant';
+    process.env.OPENAI_API_KEY = 'sk-oai';
+    expect(await resolveProviderConfig(undefined, 'gpt-4o')).toMatchObject({ provider: 'openai', model: 'gpt-4o' });
+  });
+});
+
+describe('toAnthropicMessages', () => {
+  it('keeps every system message, so a compaction summary is not dropped', () => {
+    const shaped = toAnthropicMessages([
+      { role: 'system', content: 'MAIN' },
+      { role: 'system', content: 'Previous conversation summary: SUMMARY' },
+      { role: 'assistant', content: 'earlier answer' },
+      { role: 'user', content: 'next question' },
+    ]);
+    expect(shaped.system).toBe('MAIN\n\nPrevious conversation summary: SUMMARY');
+    expect(shaped.messages[0].role).toBe('user');
+    expect(shaped.messages.slice(1)).toEqual([
+      { role: 'assistant', content: 'earlier answer' },
+      { role: 'user', content: 'next question' },
+    ]);
+  });
+});
+
+describe('OpenAI reasoning models', () => {
+  it.each(['o1', 'o3', 'o3-mini', 'o4-mini', 'gpt-5', 'gpt-5-mini'])('sends max_completion_tokens and no temperature to %s', (model) => {
+    expect(openAIOutputParams(model, 4096, 0.7)).toEqual({ max_completion_tokens: 4096 });
+  });
+
+  it('keeps max_tokens and temperature for chat models', () => {
+    expect(openAIOutputParams('gpt-4o', 1024, 0)).toEqual({ max_tokens: 1024, temperature: 0 });
+  });
+
+  it('shapes the request streamChat sends for o3', async () => {
+    process.env.OPENAI_API_KEY = 'sk-oai';
+    mocks.config = { provider: 'openai' };
+    mocks.openaiCreate.mockResolvedValue({
+      async *[Symbol.asyncIterator]() {
+        yield { choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] };
+      },
+    });
+    await streamChat([{ role: 'user', content: 'hi' }], {}, 'openai', 'o3');
+    const [request] = mocks.openaiCreate.mock.calls[0];
+    expect(request).toMatchObject({ model: 'o3', max_completion_tokens: 4096 });
+    expect(request).not.toHaveProperty('max_tokens');
+    expect(request).not.toHaveProperty('temperature');
+  });
+});
+
+describe('--system-prompt', () => {
+  afterEach(() => setSystemPromptOverride(undefined));
+
+  it('replaces the system prompt of every askAI call', async () => {
+    process.env.ANTHROPIC_API_KEY = 'sk-ant';
+    setSystemPromptOverride('MARKER PROMPT');
+    await askAI('command prompt', 'question');
+    expect(mocks.anthropicStream.mock.calls[0][0].system).toBe('MARKER PROMPT');
   });
 });

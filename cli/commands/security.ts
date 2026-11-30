@@ -474,6 +474,7 @@ async function scanTarget(target: string, options: SecurityOptions): Promise<voi
     console.log(`  ${colors.error('Target not found:')} ${resolvedTarget}`);
     console.log(`  ${palette.dim('Provide a valid file or directory path.')}`);
     console.log();
+    process.exitCode = 1;
     return;
   }
 

@@ -500,6 +500,7 @@ export async function typecheckCommand(target: string, options: TypecheckOptions
     console.log(`  ${colors.error('Target not found:')} ${resolvedTarget}`);
     console.log(`  ${palette.dim('Provide a valid file or directory path.')}`);
     console.log();
+    process.exitCode = 1;
     return;
   }
 

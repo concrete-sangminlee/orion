@@ -154,9 +154,11 @@ describe('chat slash command parsing', () => {
       expect(chatSource).toContain('/help for available commands');
     });
 
-    it('checks for model shortcut before declaring unknown', () => {
+    it('accepts only exact model shortcuts before declaring a command unknown', () => {
       const defaultSection = chatSource.slice(chatSource.indexOf("default:"));
-      expect(defaultSection).toContain('resolveModelShortcut');
+      // A typo such as /hlep must not become an Ollama model.
+      expect(defaultSection).toContain('findModelShortcut');
+      expect(defaultSection).not.toContain('resolveModelShortcut');
     });
 
     it('checks custom commands from .orion/commands/', () => {
@@ -178,8 +180,10 @@ describe('chat slash command parsing', () => {
       expect(chatSource).toContain('switchToProvider(shortcut.provider, shortcut.model)');
     });
 
-    it('falls back to treating argument as model name for unknown shortcuts', () => {
-      expect(chatSource).toContain('activeModel = modelArg');
+    it('accepts an unknown name only as an installed Ollama model', () => {
+      expect(chatSource).not.toContain('activeModel = modelArg');
+      expect(chatSource).toContain('listOllamaModels(');
+      expect(chatSource).toContain('Unknown model:');
     });
   });
 
@@ -523,8 +527,10 @@ describe('chat compactHistory function', () => {
   });
 
   it('keeps recent messages and summarizes older ones', () => {
-    expect(chatSource).toContain('history.slice(-RECENT_MESSAGES_TO_KEEP)');
-    expect(chatSource).toContain('history.slice(0, -RECENT_MESSAGES_TO_KEEP)');
+    // Behavior (recent messages start at a user turn) is tested against the
+    // real function in cli-audit-fixes.test.ts.
+    expect(chatSource).toContain('const recent = history.slice(split)');
+    expect(chatSource).toContain('const older = history.slice(0, split)');
   });
 
   it('falls back to recent-only on summarization failure', () => {
