@@ -9,9 +9,10 @@
     "skipLibCheck": true,
     "outDir": "dist-electron",
     "rootDir": ".",
-    "baseUrl": ".",
+    // TypeScript 6 no longer includes every @types package by default.
+    "types": ["node"],
     "paths": {
-      "@shared/*": ["shared/*"]
+      "@shared/*": ["./shared/*"]
     }
   },
   "include": ["electron", "shared", "vite.config.ts"]

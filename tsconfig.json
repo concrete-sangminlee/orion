@@ -12,14 +12,16 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "noEmit": true,
-    "baseUrl": ".",
+    // TypeScript 6 no longer includes every @types package by default: Node
+    // for the tests and build-time code, Vite for import.meta and ?worker.
+    "types": ["node", "vite/client"],
     "paths": {
-      "@shared/*": ["shared/*"],
-      "@/*": ["src/*"],
+      "@shared/*": ["./shared/*"],
+      "@/*": ["./src/*"],
       // @monaco-editor/react and /loader (4.7 / 1.7, the latest) still import
       // Monaco's types from this path, which monaco-editor 0.58's exports map
       // no longer resolves; without this their Monaco types are `any`.
-      "monaco-editor/esm/vs/editor/editor.api": ["node_modules/monaco-editor/esm/vs/editor/editor.api.d.ts"]
+      "monaco-editor/esm/vs/editor/editor.api": ["./node_modules/monaco-editor/esm/vs/editor/editor.api.d.ts"]
     }
   },
   "include": ["src", "shared"],
