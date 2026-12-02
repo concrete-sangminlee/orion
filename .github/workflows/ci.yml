@@ -31,8 +31,10 @@ jobs:
       # Shipped dependencies block at moderate; dev tooling (test runner,
       # packager) blocks at high. The packager's remaining moderate findings
       # (minimatch < 11.0.1 via electron-builder) have no upstream fix yet.
+      # Dev-only advisories without a usable fix are listed, with an expiry
+      # date, in scripts/audit-allowlist.json; anything else still fails.
       - run: npm audit --omit=dev --audit-level=moderate
-      - run: npm audit --audit-level=high
+      - run: node scripts/audit-gate.mjs high
       - run: npm run typecheck
       - run: npm test -- --run
       - run: npm run build
