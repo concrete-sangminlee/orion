@@ -74,7 +74,7 @@ async function showBackupList(filePath?: string): Promise<void> {
 
   const { choice } = await inquirer.prompt([
     {
-      type: 'list',
+      type: 'select',
       name: 'choice',
       message: 'Restore one of these backups?',
       choices: [

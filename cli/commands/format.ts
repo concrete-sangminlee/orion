@@ -594,7 +594,7 @@ export async function formatCommand(
       shouldWrite = true;
     } else {
       const answer = await inquirer.prompt([{
-        type: 'list',
+        type: 'select',
         name: 'action',
         message: 'Apply formatting?',
         choices: [

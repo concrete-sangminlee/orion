@@ -19,7 +19,7 @@
     "url": "https://github.com/concrete-sangminlee/orion/issues"
   },
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.22.2"
   },
   "keywords": [
     "ide",
@@ -67,15 +67,15 @@
     "pretest:cli": "npm run cli:build",
     "prepublishOnly": "npm run cli:build",
     "cli:clean": "node -e \"require('node:fs').rmSync('dist-cli',{recursive:true,force:true})\"",
-    "cli:build": "npm run cli:clean && npx esbuild cli/index.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist-cli/index.mjs --banner:js=\"import { createRequire as __orionCreateRequire } from 'node:module'; const require = __orionCreateRequire(import.meta.url);\"",
+    "cli:build": "npm run cli:clean && npx esbuild cli/index.ts --bundle --platform=node --target=node22 --format=esm --external:terminal-image --outfile=dist-cli/index.mjs --banner:js=\"import { createRequire as __orionCreateRequire } from 'node:module'; const require = __orionCreateRequire(import.meta.url);\"",
     "cli:dev": "npx tsx cli/index.ts",
     "test:cli": "vitest run cli/__tests__/",
     "test:e2e": "node e2e/electron-smoke.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.78.0",
-    "chokidar": "^4.0.0",
-    "electron-store": "^10.0.0"
+    "chokidar": "^6.0.0",
+    "electron-store": "^12.0.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -90,23 +90,23 @@
     "@xterm/addon-search": "^0.16.0",
     "@xterm/addon-web-links": "^0.12.0",
     "@xterm/xterm": "^6.0.0",
-    "chalk": "^5.6.2",
+    "chalk": "^6.0.1",
     "cli-highlight": "^2.1.11",
-    "commander": "^14.0.3",
+    "commander": "^15.1.0",
     "electron": "^45.5.0",
     "electron-builder": "^26.8.1",
     "esbuild": "^0.28.2",
     "eslint": "^10.15.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.14.0",
-    "inquirer": "^13.3.2",
-    "jsdom": "^29.1.1",
+    "inquirer": "^14.3.1",
+    "jsdom": "^31.0.1",
     "lucide-react": "^1.84.0",
     "marked": "^18.3.0",
     "marked-terminal": "^8.0.1",
     "monaco-editor": "^0.52.0",
-    "openai": "^6.27.0",
-    "ora": "^9.3.0",
+    "openai": "^7.68.0",
+    "ora": "^10.0.0",
     "playwright-core": "^1.64.1",
     "postcss": "^8.0.0",
     "react": "^19.0.0",

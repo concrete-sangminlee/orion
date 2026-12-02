@@ -616,7 +616,7 @@ export async function generateCommand(type: string, name: string, options?: { fo
 
     if (!shouldWrite && !pipelineOpts.yes) {
       const answer = await inquirer.prompt([{
-        type: 'list',
+        type: 'select',
         name: 'action',
         message: 'Write this file?',
         choices: [

@@ -105,7 +105,7 @@ orion status                  # Check setup
 
 | Requirement | How to install |
 |------------|----------------|
-| **Node.js 22.12+** | [nodejs.org](https://nodejs.org) |
+| **Node.js 22.22+** | [nodejs.org](https://nodejs.org) |
 | **C++ Build Tools** (desktop IDE terminal only) | `node-pty` is an optional dependency. macOS and Windows use its prebuilt binaries; on Linux it compiles: `sudo apt install build-essential python3` |
 | **Ollama** (optional) | [ollama.com](https://ollama.com) — `ollama pull llama3.2` |
 

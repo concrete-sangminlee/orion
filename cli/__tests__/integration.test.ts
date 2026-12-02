@@ -59,6 +59,14 @@ describe('CLI build output', () => {
     expect(stat.size).toBeLessThan(8 * 1024 * 1024);
   });
 
+  // marked-terminal loads terminal-image (and with it jimp, ~2.7 MB of image
+  // codecs) only to draw images, which Orion's markdown renderer leaves off.
+  it('leaves the unused terminal image renderer out of the bundle', () => {
+    const content = fs.readFileSync(BUILT_INDEX, 'utf-8');
+    expect(content).not.toContain('node_modules/jimp');
+    expect(content).not.toContain('gifwrap');
+  });
+
   it('bundles its dependencies instead of importing them from node_modules', () => {
     const content = fs.readFileSync(BUILT_INDEX, 'utf-8');
     for (const dep of ['chalk', 'commander', 'ora', 'inquirer', 'openai', '@anthropic-ai/sdk']) {
@@ -120,9 +128,10 @@ describe('package.json configuration', () => {
     expect(pkg.type).toBe('module');
   });
 
-  it('requires Node.js >= 22.12', () => {
+  // inquirer 14 (bundled into the CLI) needs Node 22.22.2 or later.
+  it('requires Node.js >= 22.22.2', () => {
     const pkg = readPackageJson();
-    expect(pkg.engines.node).toContain('22.12');
+    expect(pkg.engines.node).toBe('>=22.22.2');
   });
 });
 

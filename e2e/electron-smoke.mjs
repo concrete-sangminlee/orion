@@ -369,6 +369,17 @@ try {
   const copiedRead = await win.evaluate(() => window.api.clipboardReadText())
   check(copied.success && copiedRead.text === keepFile, 'Copy Path puts the file path on the clipboard')
 
+  // Settings (electron-store): written by the main process, read back, and
+  // on disk in the user data directory.
+  const savedSettings = await win.evaluate(() => window.api.setSettings({ fontSize: 17 }))
+  const readSettings = await win.evaluate(() => window.api.getSettings())
+  const settingsFile = path.join(userData, 'orion-settings.json')
+  const onDiskSettings = fs.existsSync(settingsFile) ? JSON.parse(fs.readFileSync(settingsFile, 'utf8')) : null
+  check(
+    savedSettings.fontSize === 17 && readSettings.fontSize === 17 && readSettings.theme === 'dark' && onDiskSettings?.fontSize === 17,
+    'settings are stored by the main process and kept on disk',
+  )
+
   check(cspViolations.length === 0, `no Content-Security-Policy violations${cspViolations.length ? `: ${cspViolations.slice(0, 3).join(' | ')}` : ''}`)
   check(remoteRequests.length === 0, `renderer loaded nothing from the network${remoteRequests.length ? `: ${[...new Set(remoteRequests)].slice(0, 3).join(', ')}` : ''}`)
   check(pageErrors.length === 0, `no uncaught renderer errors${pageErrors.length ? `: ${pageErrors.join(' | ')}` : ''}`)

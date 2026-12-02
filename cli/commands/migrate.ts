@@ -274,7 +274,7 @@ export async function migrateCommand(filePath: string, options: MigrateCommandOp
       action = 'apply';
     } else {
       const answer = await inquirer.prompt([{
-        type: 'list',
+        type: 'select',
         name: 'action',
         message: `Apply migration (${file.fileName} -> ${targetInfo.label})?`,
         choices: [

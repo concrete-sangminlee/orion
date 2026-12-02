@@ -51,7 +51,7 @@ export async function configCommand(): Promise<void> {
   while (true) {
     const { action } = await inquirer.prompt([
       {
-        type: 'list',
+        type: 'select',
         name: 'action',
         message: 'What would you like to configure?',
         choices: [
@@ -84,7 +84,7 @@ export async function configCommand(): Promise<void> {
       case 'provider': {
         const { provider } = await inquirer.prompt([
           {
-            type: 'list',
+            type: 'select',
             name: 'provider',
             message: 'Select AI provider:',
             choices: [
@@ -277,7 +277,7 @@ export async function initCommand(): Promise<void> {
 
   const { provider } = await inquirer.prompt([
     {
-      type: 'list',
+      type: 'select',
       name: 'provider',
       message: 'Select your preferred AI provider:',
       choices: [

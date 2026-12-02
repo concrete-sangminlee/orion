@@ -119,7 +119,7 @@ export async function commitCommand(): Promise<void> {
     } else {
       const answer = await inquirer.prompt([
         {
-          type: 'list',
+          type: 'select',
           name: 'action',
           message: 'What would you like to do?',
           choices: [
