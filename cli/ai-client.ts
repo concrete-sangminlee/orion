@@ -80,25 +80,6 @@ export const FAST_MODELS = {
   openai: 'gpt-4o-mini',
 } as const;
 
-/**
- * Whether an Anthropic model still accepts the sampling parameters
- * (`temperature`, `top_p`, `top_k`). Claude 4.7 and later (Opus 4.7+,
- * Sonnet 5+, Haiku 5+, and the Fable / Mythos lines) reject them or accept
- * only the default value, so they must be omitted for those models. Older
- * models (Claude 3.x, Opus/Sonnet 4.0-4.6, Haiku 4.5) still accept them.
- */
-export function anthropicAcceptsSampling(model: string): boolean {
-  const id = model.toLowerCase();
-  if (/claude-(fable|mythos)\b/.test(id)) return false;
-  // Family-first IDs: claude-<family>-<major>[-<minor>][-<yyyymmdd>]. The minor
-  // is one or two digits so a date suffix is never mistaken for it.
-  const m = /claude-(?:opus|sonnet|haiku)-(\d+)(?:-(\d{1,2}))?(?!\d)/.exec(id);
-  if (!m) return true;
-  const major = Number(m[1]);
-  const minor = m[2] !== undefined ? Number(m[2]) : 0;
-  return major < 4 || (major === 4 && minor < 7);
-}
-
 export const MODEL_SHORTCUTS: Record<string, { provider: AIProvider; model: string }> = {
   'claude': { provider: 'anthropic', model: DEFAULT_MODELS.anthropic },
   'claude-opus': { provider: 'anthropic', model: ANTHROPIC_MODELS.opus },
@@ -336,8 +317,9 @@ async function streamAnthropic(
   const stream = client.messages.stream({
     model: config.model,
     max_tokens: config.maxTokens,
-    // Claude 4.7+ rejects sampling parameters; only forward them to older models.
-    ...(anthropicAcceptsSampling(config.model) ? { temperature: config.temperature } : {}),
+    // No temperature for Claude: API version 2026-10-21 (sent by SDK 1.x)
+    // rejects sampling parameters on every model. The setting applies to
+    // OpenAI and Ollama.
     system,
     messages: chatMessages,
   });
