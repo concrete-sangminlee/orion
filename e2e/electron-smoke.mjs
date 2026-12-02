@@ -316,6 +316,16 @@ try {
 
   const workerUrls = win.workers().map((worker) => worker.url())
   check(workerUrls.length > 0 && workerUrls.every((url) => url.startsWith('file:')), `Monaco workers come from the bundle (${workerUrls.length})`)
+  // Editor language settings land on Monaco's TypeScript and JSON services
+  // (top-level `typescript` / `json` since Monaco 0.58).
+  const languageSettings = await win.evaluate(() => ({
+    ts: window.monaco.typescript?.typescriptDefaults.getCompilerOptions(),
+    json: window.monaco.json?.jsonDefaults.diagnosticsOptions,
+  }))
+  check(
+    languageSettings.ts?.allowJs === true && languageSettings.ts?.strict === true && languageSettings.json?.allowComments === true,
+    'the editor configures the TypeScript and JSON language services',
+  )
 
   // Navigation guard: a file: URL must neither load in the window nor be
   // handed to the OS; an https link must go to shell.openExternal only.

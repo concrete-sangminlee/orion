@@ -358,15 +358,19 @@ export default function EditorPanel() {
 
     // ── TypeScript/JavaScript autocomplete enhancements ──────────────────
 
-    // Configure TypeScript defaults for better IntelliSense
-    if (monaco) {
-      monaco.languages.typescript.typescriptDefaults.setCompilerOptions({
-        target: monaco.languages.typescript.ScriptTarget.ESNext,
-        module: monaco.languages.typescript.ModuleKind.ESNext,
-        moduleResolution: monaco.languages.typescript.ModuleResolutionKind.NodeJs,
+    // Configure TypeScript defaults for better IntelliSense. Monaco 0.58
+    // moved this API from languages.typescript (now a deprecated stub) to a
+    // top-level `typescript` export. The instance passed here is the full
+    // module (src/monaco/setup.ts); @monaco-editor/react types it as editor.api.
+    const tsLanguage = (monaco as unknown as { typescript?: typeof import('monaco-editor').typescript } | undefined)?.typescript
+    if (tsLanguage) {
+      tsLanguage.typescriptDefaults.setCompilerOptions({
+        target: tsLanguage.ScriptTarget.ESNext,
+        module: tsLanguage.ModuleKind.ESNext,
+        moduleResolution: tsLanguage.ModuleResolutionKind.NodeJs,
         allowJs: true,
         checkJs: false,
-        jsx: monaco.languages.typescript.JsxEmit.ReactJSX,
+        jsx: tsLanguage.JsxEmit.ReactJSX,
         esModuleInterop: true,
         allowSyntheticDefaultImports: true,
         strict: true,
@@ -376,13 +380,13 @@ export default function EditorPanel() {
         isolatedModules: true,
       })
 
-      monaco.languages.typescript.typescriptDefaults.setDiagnosticsOptions({
+      tsLanguage.typescriptDefaults.setDiagnosticsOptions({
         noSemanticValidation: false,
         noSyntaxValidation: false,
       })
 
       // Add React type declarations for JSX support
-      monaco.languages.typescript.typescriptDefaults.addExtraLib(
+      tsLanguage.typescriptDefaults.addExtraLib(
         `declare module 'react' {
           export function useState<T>(initial: T | (() => T)): [T, (v: T | ((prev: T) => T)) => void];
           export function useEffect(effect: () => void | (() => void), deps?: any[]): void;
@@ -405,9 +409,10 @@ export default function EditorPanel() {
       )
     }
 
-    // Better CSS autocomplete
-    if (monaco) {
-      monaco.languages.css.cssDefaults?.setOptions?.({
+    // Better CSS autocomplete (top-level `css` since Monaco 0.58, like `typescript` above)
+    const fullMonaco = monaco as unknown as Partial<Pick<typeof import('monaco-editor'), 'css' | 'json'>> | undefined
+    if (fullMonaco?.css) {
+      fullMonaco.css.cssDefaults.setOptions({
         validate: true,
         lint: {
           compatibleVendorPrefixes: 'warning',
@@ -419,8 +424,8 @@ export default function EditorPanel() {
     }
 
     // JSON schema validation for common files
-    if (monaco) {
-      monaco.languages.json.jsonDefaults.setDiagnosticsOptions({
+    if (fullMonaco?.json) {
+      fullMonaco.json.jsonDefaults.setDiagnosticsOptions({
         validate: true,
         allowComments: true,
         schemas: [
