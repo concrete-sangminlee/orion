@@ -220,7 +220,7 @@ export async function fixCommand(filePath?: string, options?: FixCommandOptions)
     } else {
       const answer = await inquirer.prompt([
         {
-          type: 'list',
+          type: 'select',
           name: 'action',
           message: 'Apply these fixes?',
           choices: [

@@ -19,7 +19,7 @@
     "url": "https://github.com/concrete-sangminlee/orion/issues"
   },
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.22.2"
   },
   "keywords": [
     "ide",
@@ -74,7 +74,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.78.0",
-    "chokidar": "^4.0.0",
+    "chokidar": "^6.0.0",
     "electron-store": "^10.0.0"
   },
   "devDependencies": {
@@ -99,8 +99,8 @@
     "eslint": "^10.15.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.14.0",
-    "inquirer": "^13.3.2",
-    "jsdom": "^29.1.1",
+    "inquirer": "^14.3.1",
+    "jsdom": "^31.0.1",
     "lucide-react": "^1.84.0",
     "marked": "^18.3.0",
     "marked-terminal": "^8.0.1",

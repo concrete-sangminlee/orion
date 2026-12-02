@@ -319,7 +319,7 @@ async function handleRename(
     action = 'apply';
   } else {
     const answer = await inquirer.prompt([{
-      type: 'list',
+      type: 'select',
       name: 'action',
       message: `Apply rename across ${fileChanges.size} file(s)?`,
       choices: [
@@ -423,7 +423,7 @@ async function handleExtract(filePath: string, functionName: string): Promise<vo
     action = 'apply';
   } else {
     const answer = await inquirer.prompt([{
-      type: 'list',
+      type: 'select',
       name: 'action',
       message: 'Apply extraction?',
       choices: [
@@ -550,7 +550,7 @@ async function handleSimplify(filePath: string): Promise<void> {
     action = 'apply';
   } else {
     const answer = await inquirer.prompt([{
-      type: 'list',
+      type: 'select',
       name: 'action',
       message: 'Apply simplified code?',
       choices: [

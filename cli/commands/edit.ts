@@ -124,7 +124,7 @@ export async function editCommand(filePath: string, options?: EditCommandOptions
     } else {
       const answer = await inquirer.prompt([
         {
-          type: 'list',
+          type: 'select',
           name: 'action',
           message: 'Apply these changes?',
           choices: [

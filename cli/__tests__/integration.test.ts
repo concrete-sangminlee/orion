@@ -120,9 +120,10 @@ describe('package.json configuration', () => {
     expect(pkg.type).toBe('module');
   });
 
-  it('requires Node.js >= 22.12', () => {
+  // inquirer 14 (bundled into the CLI) needs Node 22.22.2 or later.
+  it('requires Node.js >= 22.22.2', () => {
     const pkg = readPackageJson();
-    expect(pkg.engines.node).toContain('22.12');
+    expect(pkg.engines.node).toBe('>=22.22.2');
   });
 });
 

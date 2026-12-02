@@ -1152,7 +1152,7 @@ export async function scaffoldCommand(
     }));
 
     const { template: chosenTemplate } = await inquirer.prompt([{
-      type: 'list',
+      type: 'select',
       name: 'template',
       message: 'Select a project template:',
       choices: templateChoices,

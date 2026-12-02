@@ -221,7 +221,7 @@ async function createAction(name: string): Promise<void> {
   // Interactive prompts to configure the profile
   const { provider } = await inquirer.prompt([
     {
-      type: 'list',
+      type: 'select',
       name: 'provider',
       message: 'Select AI provider for this profile:',
       choices: [
