@@ -555,7 +555,7 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
 
         return { items: [] }
       },
-      freeInlineCompletions: () => {},
+      disposeInlineCompletions: () => {},
     }
 
     const disposable = monaco.languages.registerInlineCompletionsProvider(

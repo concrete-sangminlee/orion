@@ -15,7 +15,11 @@
     "baseUrl": ".",
     "paths": {
       "@shared/*": ["shared/*"],
-      "@/*": ["src/*"]
+      "@/*": ["src/*"],
+      // @monaco-editor/react and /loader (4.7 / 1.7, the latest) still import
+      // Monaco's types from this path, which monaco-editor 0.58's exports map
+      // no longer resolves; without this their Monaco types are `any`.
+      "monaco-editor/esm/vs/editor/editor.api": ["node_modules/monaco-editor/esm/vs/editor/editor.api.d.ts"]
     }
   },
   "include": ["src", "shared"],
