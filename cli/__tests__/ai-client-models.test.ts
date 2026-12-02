@@ -33,7 +33,6 @@ import {
   ANTHROPIC_MODELS,
   DEFAULT_MODELS,
   FAST_MODELS,
-  anthropicAcceptsSampling,
   askAI,
   findModelShortcut,
   getAvailableProviders,
@@ -103,23 +102,6 @@ describe('Claude model shortcuts', () => {
   });
 });
 
-describe('anthropicAcceptsSampling', () => {
-  it.each([
-    'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2', 'claude-fable-5-1', 'claude-fable-5',
-    'claude-opus-5', 'claude-sonnet-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-mythos-5-1',
-    'anthropic.claude-opus-5-5', 'claude-opus-6',
-  ])('omits temperature for %s', (model) => {
-    expect(anthropicAcceptsSampling(model)).toBe(false);
-  });
-
-  it.each([
-    'claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5', 'claude-haiku-4-5-20251001',
-    'claude-sonnet-4-20250514', 'claude-opus-4-1-20250805', 'claude-3-5-sonnet-20241022', 'claude-3-haiku-20240307',
-  ])('keeps temperature for %s', (model) => {
-    expect(anthropicAcceptsSampling(model)).toBe(true);
-  });
-});
-
 describe('resolveProviderConfig', () => {
   it('auto-detects Anthropic with the current default model', async () => {
     process.env.ANTHROPIC_API_KEY = 'sk-ant';
@@ -153,6 +135,15 @@ describe('streamChat → Anthropic request', () => {
     { role: 'user' as const, content: 'hi' },
   ];
 
+  it.each(['claude-opus-5-5', 'claude-sonnet-4-6', 'claude-haiku-4-5'])('never sends temperature to %s (API 2026-10-21 rejects it)', async (model) => {
+    process.env.ANTHROPIC_API_KEY = 'sk-ant';
+    mocks.config = { provider: 'anthropic', temperature: 0.2 };
+    await streamChat(messages, {}, 'anthropic', model);
+    const [request] = mocks.anthropicStream.mock.calls[0];
+    expect(request).toMatchObject({ model });
+    expect(request).not.toHaveProperty('temperature');
+  });
+
   it('does not send temperature to Claude Opus 5.5', async () => {
     process.env.ANTHROPIC_API_KEY = 'sk-ant';
     mocks.config = { provider: 'anthropic', temperature: 0.7 };
@@ -164,14 +155,6 @@ describe('streamChat → Anthropic request', () => {
     expect(request).not.toHaveProperty('temperature');
   });
 
-  it('forwards temperature 0 to a model that still accepts it', async () => {
-    process.env.ANTHROPIC_API_KEY = 'sk-ant';
-    mocks.config = { provider: 'anthropic', temperature: 0 };
-    await streamChat(messages, {}, 'anthropic', 'claude-sonnet-4-6');
-
-    const [request] = mocks.anthropicStream.mock.calls[0];
-    expect(request).toMatchObject({ model: 'claude-sonnet-4-6', temperature: 0 });
-  });
 });
 
 describe('model names typed in chat (/model, /<shortcut>)', () => {

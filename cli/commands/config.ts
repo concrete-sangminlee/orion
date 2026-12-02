@@ -228,7 +228,7 @@ export async function configCommand(): Promise<void> {
           {
             type: 'number',
             name: 'temp',
-            message: 'Enter temperature (0.0-2.0):',
+            message: 'Enter temperature for OpenAI and Ollama (0.0-2.0; Claude uses its default):',
             default: config.temperature ?? 0.7,
             validate: (val: number) => (val >= 0 && val <= 2) || 'Must be between 0.0 and 2.0.',
           },
