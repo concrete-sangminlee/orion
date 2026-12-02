@@ -10,7 +10,8 @@
     "rootDir": ".",
     "declaration": false,
     "sourceMap": false,
-    "resolveJsonModule": true
+    "resolveJsonModule": true,
+    "types": ["node"]
   },
   "include": ["./**/*.ts"]
 }
