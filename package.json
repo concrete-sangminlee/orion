@@ -73,7 +73,7 @@
     "test:e2e": "node e2e/electron-smoke.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.16.0",
+    "@anthropic-ai/sdk": "^1.17.0",
     "chokidar": "^6.0.0",
     "electron-store": "^12.0.0"
   },
@@ -93,7 +93,7 @@
     "chalk": "^6.0.1",
     "cli-highlight": "^2.1.11",
     "commander": "^15.1.0",
-    "electron": "^45.5.0",
+    "electron": "^45.6.1",
     "electron-builder": "^26.8.1",
     "esbuild": "^0.28.2",
     "eslint": "^10.15.0",
@@ -101,11 +101,11 @@
     "globals": "^17.14.0",
     "inquirer": "^14.3.1",
     "jsdom": "^31.0.1",
-    "lucide-react": "^1.84.0",
+    "lucide-react": "^1.87.0",
     "marked": "^18.3.0",
     "marked-terminal": "^8.0.1",
     "monaco-editor": "^0.58.0",
-    "openai": "^7.68.0",
+    "openai": "^7.69.0",
     "ora": "^10.0.0",
     "playwright-core": "^1.64.1",
     "postcss": "^8.0.0",
