@@ -39,19 +39,17 @@ export function applyChatEvent(type: 'chat-stream' | 'chat-response', raw: unkno
 }
 
 export function useOmo() {
-  const { setAgents, addLog } = useAgentStore()
-  const { setOllamaStatus } = useChatStore()
-  const { markAiModified } = useEditorStore()
-  const { appendOutput } = useOutputStore()
-
+  // Actions are read when used, not subscribed to: this runs in App, and a
+  // subscription to whole stores re-rendered the entire window on every
+  // keystroke, streamed token and output line.
   useEffect(() => {
     if (!window.api) return
 
     // Startup info log to Main channel
-    appendOutput('Orion', 'Orion IDE started', 'success')
-    appendOutput('Orion', `Platform: ${navigator.platform}`, 'info')
-    appendOutput('Orion', `User Agent: ${navigator.userAgent}`, 'info')
-    appendOutput('Orion', 'Starting the AI assistant...', 'info')
+    useOutputStore.getState().appendOutput('Orion', 'Orion IDE started', 'success')
+    useOutputStore.getState().appendOutput('Orion', `Platform: ${navigator.platform}`, 'info')
+    useOutputStore.getState().appendOutput('Orion', `User Agent: ${navigator.userAgent}`, 'info')
+    useOutputStore.getState().appendOutput('Orion', 'Starting the AI assistant...', 'info')
 
     window.api.omoStart()
 
@@ -61,11 +59,11 @@ export function useOmo() {
       switch (event.type) {
         case 'agent-status': {
           const agents = event.payload.agents as Agent[]
-          setAgents(agents)
+          useAgentStore.getState().setAgents(agents)
           break
         }
         case 'agent-log': {
-          addLog({
+          useAgentStore.getState().addLog({
             id: crypto.randomUUID(),
             agentId: event.payload.agentId,
             timestamp: Date.now(),
@@ -77,9 +75,9 @@ export function useOmo() {
         case 'chat-stream': {
           if (!applyChatEvent('chat-stream', event.payload)) break
           if (event.payload.status === 'start') {
-            appendOutput('AI', `[stream] ${event.payload.agentName || 'AI Assistant'} is responding...`, 'info')
+            useOutputStore.getState().appendOutput('AI', `[stream] ${event.payload.agentName || 'AI Assistant'} is responding...`, 'info')
           } else if (event.payload.status === 'end') {
-            appendOutput('AI', '[stream] Response complete', 'success')
+            useOutputStore.getState().appendOutput('AI', '[stream] Response complete', 'success')
           }
           break
         }
@@ -89,35 +87,35 @@ export function useOmo() {
           const model = event.payload.model || 'unknown model'
           const agent = event.payload.agentName || 'AI'
           const preview = (event.payload.content || '').slice(0, 120).replace(/\n/g, ' ')
-          appendOutput('AI', `[response] ${agent} (${model}): ${preview}${(event.payload.content || '').length > 120 ? '...' : ''}`, 'info')
+          useOutputStore.getState().appendOutput('AI', `[response] ${agent} (${model}): ${preview}${(event.payload.content || '').length > 120 ? '...' : ''}`, 'info')
           break
         }
         case 'file-edit': {
-          markAiModified(event.payload.filePath)
-          appendOutput('AI', `[file-edit] AI modified: ${event.payload.filePath}`, 'warn')
+          useEditorStore.getState().markAiModified(event.payload.filePath)
+          useOutputStore.getState().appendOutput('AI', `[file-edit] AI modified: ${event.payload.filePath}`, 'warn')
           break
         }
         case 'ollama-status': {
-          setOllamaStatus(event.payload.available, event.payload.models || [])
+          useChatStore.getState().setOllamaStatus(event.payload.available, event.payload.models || [])
           const status = event.payload.available ? 'available' : 'unavailable'
           const modelCount = (event.payload.models || []).length
-          appendOutput('Orion', `[ollama] Ollama ${status}${modelCount > 0 ? ` (${modelCount} model${modelCount > 1 ? 's' : ''})` : ''}`, event.payload.available ? 'success' : 'warn')
+          useOutputStore.getState().appendOutput('Orion', `[ollama] Ollama ${status}${modelCount > 0 ? ` (${modelCount} model${modelCount > 1 ? 's' : ''})` : ''}`, event.payload.available ? 'success' : 'warn')
           break
         }
         case 'error': {
-          addLog({
+          useAgentStore.getState().addLog({
             id: crypto.randomUUID(),
             agentId: 'system',
             timestamp: Date.now(),
             message: event.payload.message,
             type: 'error',
           })
-          appendOutput('Orion', `[error] ${event.payload.message}`, 'error')
+          useOutputStore.getState().appendOutput('Orion', `[error] ${event.payload.message}`, 'error')
           break
         }
       }
     })
 
     return cleanup
-  }, [setAgents, addLog, markAiModified, setOllamaStatus, appendOutput])
+  }, [])
 }

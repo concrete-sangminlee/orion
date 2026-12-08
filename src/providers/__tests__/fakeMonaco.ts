@@ -31,6 +31,7 @@ export interface FakeMarker {
 
 export function fakeModel(path: string, text: string, languageId = 'typescript') {
   let value = text
+  let version = 1
   const contentListeners: Listener<{ changes: Array<{ range: { startLineNumber: number } }> }>[] = []
   const lines = () => value.split('\n')
   const offsetAt = (p: { lineNumber: number; column: number }) =>
@@ -38,6 +39,7 @@ export function fakeModel(path: string, text: string, languageId = 'typescript')
   const model = {
     uri: { scheme: 'file', path, toString: () => `file://${path}` },
     getValue: () => value,
+    getVersionId: () => version,
     getLanguageId: () => languageId,
     getLineCount: () => lines().length,
     getLineContent: (n: number) => {
@@ -69,6 +71,7 @@ export function fakeModel(path: string, text: string, languageId = 'typescript')
     /** Replace the text, as a user edit on `line` would. */
     edit(newText: string, line: number) {
       value = newText
+      version++
       for (const l of contentListeners) l({ changes: [{ range: { startLineNumber: line } }] })
     },
   }

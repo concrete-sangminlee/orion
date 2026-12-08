@@ -118,7 +118,7 @@ function fDir(filePath: string): string {
 export default function ProblemsPanel() {
   const problems = useProblemsStore((s) => s.problems)
   const activeFilePath = useEditorStore((s) => s.activeFilePath)
-  const { openFile } = useEditorStore()
+  const openFile = useEditorStore((s) => s.openFile)
 
   const [showErrors, setShowErrors] = useState(true)
   const [showWarnings, setShowWarnings] = useState(true)

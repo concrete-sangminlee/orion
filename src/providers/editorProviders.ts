@@ -121,10 +121,43 @@ function trackRecentEdits(monaco: Monaco): void {
   monaco.editor.onDidCreateModel(watch)
 }
 
+/** Each model's identifier counts, kept until the model changes. */
+const wordCountCache = new WeakMap<MonacoEditor.ITextModel, { version: number; counts: Map<string, number> }>()
+
+function wordCounts(model: MonacoEditor.ITextModel, text: string): Map<string, number> {
+  const version = model.getVersionId()
+  const cached = wordCountCache.get(model)
+  if (cached?.version === version) return cached.counts
+  const counts = new Map<string, number>()
+  for (const [w] of text.matchAll(/\w+/g)) counts.set(w, (counts.get(w) ?? 0) + 1)
+  wordCountCache.set(model, { version, counts })
+  return counts
+}
+
+/**
+ * The open models' text, read once per CodeLens pass. Counting a word used to
+ * copy and scan every open model again for each definition in the file.
+ */
+function openTexts(monaco: Monaco): { model: MonacoEditor.ITextModel; text: string }[] {
+  return monaco.editor.getModels().map((model) => ({ model, text: model.getValue() }))
+}
+
 /** Occurrences of the word in every open model (a text count, not a semantic one). */
-function countAcrossModels(monaco: Monaco, pattern: RegExp): number {
+function countWord(texts: ReturnType<typeof openTexts>, word: string): number {
   let n = 0
-  for (const m of monaco.editor.getModels()) n += m.getValue().match(pattern)?.length ?? 0
+  if (/^\w+$/.test(word)) {
+    // A maximal run of word characters equal to `word` is exactly a \bword\b match.
+    for (const { model, text } of texts) n += wordCounts(model, text).get(word) ?? 0
+    return n
+  }
+  const pattern = new RegExp(`\\b${escapeRegExp(word)}\\b`, 'g')
+  for (const { text } of texts) n += text.match(pattern)?.length ?? 0
+  return n
+}
+
+function countMatches(texts: ReturnType<typeof openTexts>, pattern: RegExp): number {
+  let n = 0
+  for (const { text } of texts) n += text.match(pattern)?.length ?? 0
   return n
 }
 
@@ -181,11 +214,12 @@ function registerCodeLens(monaco: Monaco): void {
           }
         }
 
+        const texts = definitions.length > 0 ? openTexts(monaco) : []
         for (const def of definitions) {
           const range = new monaco.Range(def.line, 1, def.line, 1)
           const word = escapeRegExp(def.name)
 
-          const refCount = Math.max(0, countAcrossModels(monaco, new RegExp(`\\b${word}\\b`, 'g')) - 1)
+          const refCount = Math.max(0, countWord(texts, def.name) - 1)
           lenses.push({
             range,
             id: `codelens-ref-${def.name}-${def.line}`,
@@ -193,7 +227,7 @@ function registerCodeLens(monaco: Monaco): void {
           })
 
           if (def.kind === 'interface' || def.kind === 'type') {
-            const implCount = countAcrossModels(monaco, new RegExp(`\\b(?:implements|extends)\\s+(?:[\\w,\\s]*\\b)?${word}\\b`, 'g'))
+            const implCount = countMatches(texts, new RegExp(`\\b(?:implements|extends)\\s+(?:[\\w,\\s]*\\b)?${word}\\b`, 'g'))
             lenses.push({
               range,
               id: `codelens-impl-${def.name}-${def.line}`,

@@ -54,7 +54,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Notebook HTML cell outputs (`NotebookPanel`) are now rendered inside a `sandbox=""` iframe with `referrerPolicy="no-referrer"`. Shared `.ipynb` files containing embedded HTML output can no longer execute scripts against the IDE renderer's globals when opened.
 - `customCSS` passed to `MarkdownPreview` is now sanitized before injection into both the live preview and the exported HTML. `@import` directives, `</style>` breakout attempts, `expression(...)` (legacy IE), and any `url(...)` that isn't a `data:` URI are stripped — closes CSS-based exfiltration via attribute-selector tricks and external resource fetches.
 
+### Performance
+- **The window no longer re-renders on every keystroke and streamed token.** The AI bridge hook in `App` subscribed to the whole editor, chat, agent and output stores, so each change re-rendered the entire window (editor, chat, panels). It now reads the stores when an event arrives.
+- **A streaming reply is saved about once a second, not once per token.** Each chunk re-serialized every saved conversation to localStorage. The saved copy is written at most once a second while text streams, at once when the reply ends, and to the conversation it belongs to even after a switch.
+- **Saving a file no longer re-lists the whole workspace.** Every content change (including the app's own saves, about once a second with auto-save) made the explorer walk the folder tree again; only files and folders being added or removed do now.
+- **CodeLens reference counts read each open file once.** They copied and scanned every open model again for each definition in the file; each model's identifier counts are now computed once and kept until it changes.
+
 ### Fixed
+- Edits typed while a file changed on disk was being re-read are kept, and the tab is flagged, instead of being replaced by the disk version.
+- The chat's chosen model is kept across restarts (it fell back to Ollama silently).
+- The chat's streaming speed and time estimates update while a reply streams; the timer restarted on every chunk and never fired.
 - **Restore after a crash works on a normal launch.** The recovery toast's Restore read each file before any folder was open, which the main process refuses, so every file failed with "No workspace root is open" and the same toast came back at the next launch. Recovery copies now remember their folder, and Restore reopens it first when no folder is open (a folder the user opened since is left alone).
 - **AI completions are no longer inserted where the caret used to be.** A late answer passed the staleness check (it looked at the newest request's controller, not its own) and was kept for the old position; Tab then inserted it there and moved the caret. An answer is now dropped if the caret moved or the text changed since it was asked for, moving or typing cancels the request, and Tab accepts only a suggestion made for the caret's position (otherwise it indents).
 - **Search shows the results of the query in the box.** A slower earlier search that answered last replaced the newer results; answers to older searches are now dropped. Searches run by the typing pause no longer fill the search history, and a pending one no longer runs after the panel closes.

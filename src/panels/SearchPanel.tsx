@@ -198,7 +198,7 @@ export default function SearchPanel() {
   const searchSeqRef = useRef(0)
   const historyDropdownRef = useRef<HTMLDivElement>(null)
   const resultsContainerRef = useRef<HTMLDivElement>(null)
-  const { openFile } = useEditorStore()
+  const openFile = useEditorStore((s) => s.openFile)
   const rootPath = useFileStore((s) => s.rootPath)
   const addToast = useToastStore((s) => s.addToast)
 
