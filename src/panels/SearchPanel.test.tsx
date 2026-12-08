@@ -49,6 +49,10 @@ function tab(path: string, overrides: Partial<OpenFile> = {}): OpenFile {
   return { path, name: path.split('/').pop()!, content: disk[path] ?? '', language: 'typescript', isModified: false, aiModified: false, ...overrides }
 }
 
+// Each F4 reads a file and opens it; a loaded Windows CI runner has taken over
+// waitFor's default second for one step.
+const SLOW_RUNNER = { timeout: 5_000 }
+
 async function searchFor(query: string) {
   searchResult = listOnDisk(query)
   const input = screen.getByPlaceholderText('Search in files...')
@@ -292,13 +296,13 @@ describe('F4 navigation', () => {
     const opened = () => setActiveFile.mock.calls.map(([p]) => p)
 
     fireEvent.keyDown(window, { key: 'F4' })
-    await waitFor(() => expect(screen.queryByText('Match 1 of 2')).not.toBeNull())
+    await waitFor(() => expect(screen.queryByText('Match 1 of 2')).not.toBeNull(), SLOW_RUNNER)
     fireEvent.keyDown(window, { key: 'F4' })
-    await waitFor(() => expect(screen.queryByText('Match 2 of 2')).not.toBeNull())
+    await waitFor(() => expect(screen.queryByText('Match 2 of 2')).not.toBeNull(), SLOW_RUNNER)
     fireEvent.keyDown(window, { key: 'F4' })
-    await waitFor(() => expect(screen.queryByText('Match 1 of 2')).not.toBeNull())
+    await waitFor(() => expect(screen.queryByText('Match 1 of 2')).not.toBeNull(), SLOW_RUNNER)
     fireEvent.keyDown(window, { key: 'F4', shiftKey: true })
-    await waitFor(() => expect(screen.queryByText('Match 2 of 2')).not.toBeNull())
+    await waitFor(() => expect(screen.queryByText('Match 2 of 2')).not.toBeNull(), SLOW_RUNNER)
 
     expect(opened()).toEqual(['/w/a.ts', '/w/b.ts', '/w/a.ts', '/w/b.ts'])
   })
