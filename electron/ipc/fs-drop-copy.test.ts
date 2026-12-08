@@ -57,4 +57,24 @@ describe('copying items dropped from the OS into the workspace', () => {
     await expect(copy(path.join(outside, 'secret.txt'), workspace)).resolves.toMatchObject({ success: false })
     expect(fs.existsSync(path.join(workspace, 'secret.txt'))).toBe(false)
   })
+
+  it('refuses to copy a folder into itself or its own subfolder', async () => {
+    fs.mkdirSync(path.join(workspace, 'src', 'components'), { recursive: true })
+    fs.writeFileSync(path.join(workspace, 'src', 'index.ts'), 'x')
+    await expect(copy(path.join(workspace, 'src'), path.join(workspace, 'src', 'components'))).resolves.toMatchObject({ success: false, error: expect.stringContaining('into itself') })
+    await expect(copy(path.join(workspace, 'src'), path.join(workspace, 'src'))).resolves.toMatchObject({ success: false })
+    expect(fs.readdirSync(path.join(workspace, 'src', 'components'))).toEqual([])
+  })
+
+  it('copies links inside a folder as links, including links to folders', async () => {
+    const pkg = path.join(workspace, 'pkg')
+    fs.mkdirSync(path.join(pkg, 'real'), { recursive: true })
+    fs.writeFileSync(path.join(pkg, 'real', 'f.txt'), 'f')
+    fs.symlinkSync(process.platform === 'win32' ? path.join(pkg, 'real') : 'real', path.join(pkg, 'link'), process.platform === 'win32' ? 'junction' : 'dir')
+    const result = await copy(pkg, path.join(workspace, 'src'))
+    expect(result).toMatchObject({ success: true })
+    const copiedLink = path.join(result.newPath!, 'link')
+    expect(fs.lstatSync(copiedLink).isSymbolicLink()).toBe(true)
+    expect(fs.readFileSync(path.join(copiedLink, 'f.txt'), 'utf8')).toBe('f')
+  })
 })

@@ -224,6 +224,8 @@ export interface EditorStore {
    * unsaved edits. `language` applies to the renamed file itself.
    */
   renamePath: (oldPath: string, newPath: string, language?: string) => void
+  /** The latest rename, for views that keep a path of their own (the split pane). */
+  lastRename: { oldPath: string; newPath: string } | null
 
   // === 1. Tab groups / Split editor state ===
   editorGroups: EditorGroup[]
@@ -312,6 +314,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   previewPath: null,
   pinnedTabs: [],
   closeRequest: null,
+  lastRename: null,
 
   // === Tab groups state ===
   editorGroups: [createDefaultGroup()],
@@ -664,6 +667,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         recoveryNotifications: state.recoveryNotifications.map((n) => ({ ...n, path: retarget(n.path) })),
         unsavedSnapshots,
         fileStates,
+        lastRename: { oldPath, newPath },
       }
     }),
 

@@ -256,6 +256,9 @@ async function diffUntracked(cwd: unknown, pathspec: string): Promise<string> {
   return diffs.filter(Boolean).join('\n')
 }
 
+/** Git's well-known id of the empty tree. */
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+
 export function registerGitHandlers() {
   handle('git:status', async (_, cwd: string) => {
     const branch = await runGitOrEmpty(cwd, ['branch', '--show-current'])
@@ -528,15 +531,15 @@ export function registerGitHandlers() {
     return hunks
   })
 
-  // Return combined unified diff (staged + unstaged) for a specific file
+  // Changed lines of a file against the last commit, staged or not, in the
+  // line numbers of the file as it is now (the editor's gutter). Joining the
+  // staged diff (HEAD→index) with the unstaged one put staged hunks at their
+  // index line numbers, off by every unstaged line added above them.
   handle('git:diff-file', async (_, cwd: string, filePath: string) => {
-    // Get unstaged changes
-    const unstaged = await runGitOrEmpty(cwd, ['diff', '-U0', '--', filePath])
-    // Get staged (cached) changes
-    const staged = await runGitOrEmpty(cwd, ['diff', '--cached', '-U0', '--', filePath])
-
-    // Combine both diffs and parse hunks
-    const combined = [unstaged, staged].filter(Boolean).join('\n')
+    const hasHead = (await runGitOrEmpty(cwd, ['rev-parse', '--verify', '-q', 'HEAD'])).trim() !== ''
+    // Before the first commit, everything is new: compare with the empty tree.
+    const base = hasHead ? 'HEAD' : EMPTY_TREE
+    const combined = await runGitOrEmpty(cwd, ['diff', '-U0', base, '--', filePath])
     if (!combined) return []
 
     const hunks: { type: 'added' | 'modified' | 'deleted'; startLine: number; count: number }[] = []
@@ -613,7 +616,9 @@ export function registerGitHandlers() {
   })
 
   handle('git:unstage-all', async (_, cwd: string) => {
-    await runGitMutation(cwd, ['reset', '-q', 'HEAD'])
+    // No revision: `reset HEAD` fails in a repository with no commits yet,
+    // while a plain reset empties the index there too.
+    await runGitMutation(cwd, ['reset', '-q'])
     return true
   })
 

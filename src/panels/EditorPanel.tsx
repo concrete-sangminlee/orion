@@ -2,7 +2,7 @@ import { useEffect, useState, useRef, useCallback, useMemo } from 'react'
 import { disposeModelsExcept, modelPathFor } from '@/monaco/setup' // bundled Monaco + workers; must run before an Editor mounts
 import Editor, { DiffEditor as MonacoDiffEditorComponent, type Monaco } from '@monaco-editor/react'
 import type { editor as MonacoEditor } from 'monaco-editor'
-import { useEditorStore } from '@/store/editor'
+import { retargetPath, useEditorStore } from '@/store/editor'
 import { useToastStore } from '@/store/toast'
 import { useProblemsStore } from '@/store/problems'
 import { useThemeStore } from '@/store/theme'
@@ -154,6 +154,12 @@ export default function EditorPanel() {
   const [splitMode, setSplitMode] = useState<'single' | 'horizontal' | 'vertical'>('single')
   const [splitFilePath, setSplitFilePath] = useState<string | null>(null)
   const splitFile = splitFilePath ? openFiles.find((f) => f.path === splitFilePath) : null
+  // A rename from the explorer (or anywhere) moves the split pane's file with it;
+  // otherwise the pane lost its file and closed.
+  const lastRename = useEditorStore((s) => s.lastRename)
+  useEffect(() => {
+    if (lastRename) setSplitFilePath((current) => (current ? retargetPath(current, lastRename.oldPath, lastRename.newPath) : current))
+  }, [lastRename])
 
   // Release the Monaco models of files that are no longer open.
   const openFilePathsKey = openFiles.map((f) => f.path).join('\0')

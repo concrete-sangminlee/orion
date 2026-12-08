@@ -589,7 +589,7 @@ function SingleTerminal({ sessionId, shellPath, shellArgs, initialCommand, onTit
       }
 
       // Ctrl+Shift+C: Copy from terminal
-      if (event.ctrlKey && event.shiftKey && event.key === 'C' && event.type === 'keydown') {
+      if (event.ctrlKey && event.shiftKey && event.code === 'KeyC' && event.type === 'keydown') {
         const sel = term.getSelection()
         if (sel) {
           navigator.clipboard.writeText(sel)
@@ -598,10 +598,12 @@ function SingleTerminal({ sessionId, shellPath, shellArgs, initialCommand, onTit
       }
 
       // Ctrl+Shift+V: Paste to terminal
-      if (event.ctrlKey && event.shiftKey && event.key === 'V' && event.type === 'keydown') {
+      if (event.ctrlKey && event.shiftKey && event.code === 'KeyV' && event.type === 'keydown') {
+        // Stop the browser's own paste into xterm's textarea, which pasted the text a second time.
+        event.preventDefault()
         navigator.clipboard.readText().then((text) => {
-          term.paste(text)
-        })
+          if (text) term.paste(text)
+        }, () => { /* clipboard unavailable: nothing to paste */ })
         return false
       }
 
@@ -902,6 +904,16 @@ export default function TerminalPanel({ sessionId, shellPath, shellArgs, initial
   const clearTerminal = useCallback(() => {
     window.dispatchEvent(new CustomEvent('terminal:clear', { detail: { sessionId: activeTabId } }))
   }, [activeTabId])
+
+  // The bottom panel names this whole panel by its first session id; a clear
+  // for the panel goes to the tab it shows, not to whichever tab has that id.
+  useEffect(() => {
+    const handler = (e: Event) => {
+      if ((e as CustomEvent<{ sessionId?: string }>).detail?.sessionId === sessionId) clearTerminal()
+    }
+    window.addEventListener('terminal:clear-panel', handler)
+    return () => window.removeEventListener('terminal:clear-panel', handler)
+  }, [sessionId, clearTerminal])
 
   /* ── Kill active terminal (same as close) ───────────── */
   const killTerminal = useCallback(() => {

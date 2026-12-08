@@ -61,6 +61,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CodeLens reference counts read each open file once.** They copied and scanned every open model again for each definition in the file; each model's identifier counts are now computed once and kept until it changes.
 
 ### Fixed
+- **Reloading the window no longer leaves its shells running.** Shells were killed only when the window closed; Reload Window (or the error screen's reload) kept every terminal running unseen, holding ports, while the new page started its own. A page's shells now end when it reloads or navigates.
+- **Dropping a folder onto one of its own subfolders is refused** instead of copying each new copy again until the path or the disk ran out. Links inside a copied folder are copied as links (a link to a folder used to fail with EISDIR halfway through).
+- **The editor gutter marks staged changes on the right lines.** Staged hunks were placed at their line numbers in the index, off by every unstaged line added above them; the gutter now diffs the file against the last commit (or, before the first commit, marks it all as new).
+- **Unstage All works in a repository with no commits yet** (it ran `git reset HEAD`, which fails there).
+- Source Control logs its status line only when it changes, not every 5 seconds (which pushed real errors out of the Git output channel within 90 minutes), and polls 5 seconds after the previous poll finished, so slow `git status` calls no longer pile up.
+- Ctrl+Shift+V pastes once in the terminal (the browser pasted a second time), and a clipboard that cannot be read no longer causes an unhandled rejection.
+- App shortcuts (Ctrl+P, Ctrl+B, Ctrl+Shift+P, Ctrl+Shift+F, …) work with Caps Lock on.
+- Renaming a file shown in the split editor keeps it in the split pane instead of closing the pane.
+- Clear Terminal (palette and tab menu) clears the terminal tab being shown, not the panel's first tab.
 - Edits typed while a file changed on disk was being re-read are kept, and the tab is flagged, instead of being replaced by the disk version.
 - The chat's chosen model is kept across restarts (it fell back to Ollama silently).
 - The chat's streaming speed and time estimates update while a reply streams; the timer restarted on every chunk and never fired.

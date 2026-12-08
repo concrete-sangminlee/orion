@@ -232,6 +232,7 @@ export default function SourceControlPanel() {
   const pendingRequest = useScmStore((s) => s.pendingRequest)
   const scmRevision = useScmStore((s) => s.revision)
 
+  const lastStatusSummaryRef = useRef('')
   const refreshStatus = useCallback(async () => {
     if (!rootPath) return
     setIsRefreshing(true)
@@ -255,10 +256,12 @@ export default function SourceControlPanel() {
         setHead(status.head || '')
         if (status.ahead !== undefined) setAhead(status.ahead)
         if (status.behind !== undefined) setBehind(status.behind)
+        // Logged when it changes, not on every poll: a line every 5 seconds
+        // pushed real errors out of the Git channel's 1000 lines in under 90 minutes.
         const total = (status.staged?.length || 0) + (status.unstaged?.length || 0)
-        if (total > 0) {
-          appendOutput('Git', `[status] Branch: ${status.branch || 'unknown'} | ${total} changed file(s)`, 'info')
-        }
+        const summary = total > 0 ? `[status] Branch: ${status.branch || 'unknown'} | ${total} changed file(s)` : ''
+        if (summary && summary !== lastStatusSummaryRef.current) appendOutput('Git', summary, 'info')
+        lastStatusSummaryRef.current = summary
       }
     } catch (err: any) {
       appendOutput('Git', `[status] Error: ${err?.message || 'Failed to refresh'}`, 'error')
@@ -309,16 +312,20 @@ export default function SourceControlPanel() {
     }
   }, [rootPath])
 
+  // Poll 5 seconds after the previous poll finished, not every 5 seconds: in
+  // a repository where git status is slow, polls used to overlap and pile up.
   useEffect(() => {
-    refreshStatus()
-    refreshStashes()
-    refreshMergeStatus()
-    const interval = setInterval(() => {
-      refreshStatus()
-      refreshStashes()
-      refreshMergeStatus()
-    }, 5000)
-    return () => clearInterval(interval)
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let stopped = false
+    const poll = async () => {
+      await Promise.all([refreshStatus(), refreshStashes(), refreshMergeStatus()])
+      if (!stopped) timer = setTimeout(poll, 5000)
+    }
+    void poll()
+    return () => {
+      stopped = true
+      if (timer) clearTimeout(timer)
+    }
   }, [refreshStatus, refreshStashes, refreshMergeStatus])
 
   // Fetch log when History tab is activated

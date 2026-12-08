@@ -250,4 +250,35 @@ describe.runIf(hasGit())('git IPC handlers against a real repository', () => {
       }
     })
   })
+
+  it('marks changed lines in the numbering of the file on screen, staged or not', async () => {
+    fs.writeFileSync(path.join(work, 'g.txt'), 'l1\nl2\nl3\nl4\n')
+    git(['add', 'g.txt'])
+    git(['commit', '-q', '-m', 'g'])
+    fs.writeFileSync(path.join(work, 'g.txt'), 'l1\nl2\nL3\nl4\n')
+    git(['add', 'g.txt'])
+    // Two unstaged lines on top push the staged change on line 3 to line 5.
+    fs.writeFileSync(path.join(work, 'g.txt'), 'new1\nnew2\nl1\nl2\nL3\nl4\n')
+    const hunks = await call<{ type: string; startLine: number; count: number }[]>('git:diff-file', 'g.txt')
+    expect(hunks).toEqual([
+      { type: 'added', startLine: 1, count: 2 },
+      { type: 'modified', startLine: 5, count: 1 },
+    ])
+  })
+
+  it('unstages everything and marks new files in a repository with no commits yet', async () => {
+    const fresh = path.join(root, 'fresh')
+    git(['init', '-q', '-b', 'main', fresh], root)
+    fs.writeFileSync(path.join(fresh, 'n.txt'), 'a\nb\n')
+    git(['add', '-A'], fresh)
+    setProjectPath(fresh)
+    try {
+      const inFresh = <T>(channel: string, ...args: unknown[]) => handlers.get(channel)!({}, fresh, ...args) as Promise<T>
+      await expect(inFresh('git:diff-file', 'n.txt')).resolves.toEqual([{ type: 'added', startLine: 1, count: 2 }])
+      await expect(inFresh('git:unstage-all')).resolves.toBe(true)
+      expect(git(['status', '--porcelain'], fresh)).toBe('?? n.txt')
+    } finally {
+      setProjectPath(work)
+    }
+  })
 })
