@@ -309,6 +309,14 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
       }
       const stat = await fs.stat(safeSrcPath)
       if (stat.isDirectory()) {
+        // A folder copied into itself would find each new copy while reading
+        // the source and copy that too, until the path or the disk ran out.
+        const realSrc = await fs.realpath(safeSrcPath)
+        const realDestDir = await fs.realpath(safeDestDir)
+        const rel = path.relative(realSrc, realDestDir)
+        if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+          return { success: false, error: `Cannot copy "${fileName}" into itself` }
+        }
         await copyDir(safeSrcPath, destPath)
       } else {
         await fs.mkdir(safeDestDir, { recursive: true })
@@ -350,6 +358,14 @@ async function copyDir(src: string, dest: string) {
     const destChild = path.join(dest, entry.name)
     if (entry.isDirectory()) {
       await copyDir(srcChild, destChild)
+    } else if (entry.isSymbolicLink()) {
+      // Copied as a link, like `cp -R`: following it failed on links to
+      // folders (EISDIR) and could copy what lies outside the folder.
+      const target = await fs.readlink(srcChild)
+      const toFolder = await fs.stat(srcChild).then((st) => st.isDirectory(), () => false)
+      // Windows makes folder links as junctions, which need no privilege but an absolute target.
+      if (toFolder && process.platform === 'win32') await fs.symlink(path.resolve(src, target), destChild, 'junction')
+      else await fs.symlink(target, destChild, toFolder ? 'dir' : 'file')
     } else {
       await fs.copyFile(srcChild, destChild)
     }

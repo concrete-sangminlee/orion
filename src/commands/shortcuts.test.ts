@@ -181,6 +181,14 @@ describe('appShortcutCommand', () => {
     expect(appShortcutCommand(press({ key: 'w', metaKey: true }))).toBe('file.closeEditor')
   })
 
+  it('works with Caps Lock on, which flips the case of the letter', () => {
+    expect(appShortcutCommand(ctrl('P'))).toBe('go.file')
+    expect(appShortcutCommand(ctrl('B'))).toBe('view.toggleSidebar')
+    expect(appShortcutCommand(ctrl('p', { shiftKey: true }))).toBe('view.commandPalette')
+    expect(appShortcutCommand(ctrl('f', { shiftKey: true }))).toBe('view.search')
+    expect(appShortcutCommand(ctrl('S'))).toBeNull()
+  })
+
   it('leaves keys the editor owns alone', () => {
     expect(appShortcutCommand(ctrl('s'))).toBeNull()
     expect(appShortcutCommand(ctrl('f'))).toBeNull()

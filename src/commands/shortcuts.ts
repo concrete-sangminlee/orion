@@ -28,7 +28,10 @@ const CTRL: Record<string, string> = {
 /** The command for a single key press (not part of a Ctrl+K chord), or null. */
 export function appShortcutCommand(e: KeyPress): string | null {
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return null
-  return (e.shiftKey ? CTRL_SHIFT[e.key] : CTRL[e.key]) ?? null
+  // Letters by letter, whatever the case: with Caps Lock on, Ctrl+P arrives
+  // as "P" and Ctrl+Shift+P as "p", and every shortcut did nothing.
+  const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
+  return (e.shiftKey ? CTRL_SHIFT[key.toUpperCase()] : CTRL[key]) ?? null
 }
 
 const MODIFIER_KEYS = new Set(['Control', 'Meta', 'Shift', 'Alt'])

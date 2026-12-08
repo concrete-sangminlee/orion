@@ -356,7 +356,7 @@ export default function BottomPanel() {
 
   /* ── Clear terminal ──────────────────────────────────── */
   const clearTerminal = useCallback(() => {
-    window.dispatchEvent(new CustomEvent('terminal:clear', { detail: { sessionId: activeTerminal } }))
+    window.dispatchEvent(new CustomEvent('terminal:clear-panel', { detail: { sessionId: activeTerminal } }))
   }, [activeTerminal])
 
   /* ── Kill terminal (unmounting its TerminalPanel kills the ptys) ── */
@@ -1250,7 +1250,7 @@ export default function BottomPanel() {
               setContextMenu(null)
             }},
             { label: 'Clear Terminal', action: () => {
-              window.dispatchEvent(new CustomEvent('terminal:clear', { detail: { sessionId: contextMenu.termId } }))
+              window.dispatchEvent(new CustomEvent('terminal:clear-panel', { detail: { sessionId: contextMenu.termId } }))
               setContextMenu(null)
             }},
             { divider: true } as any,

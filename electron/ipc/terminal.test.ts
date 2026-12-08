@@ -23,11 +23,13 @@ const { registerTerminalHandlers } = await import('./terminal')
 registerTerminalHandlers()
 
 function fakeSender(id: number) {
-  const listeners = new Map<string, () => void>()
+  const listeners = new Map<string, (...args: any[]) => void>()
   return {
     id,
-    once: vi.fn((name: string, cb: () => void) => listeners.set(name, cb)),
-    fire: (name: string) => listeners.get(name)?.(),
+    once: vi.fn((name: string, cb: (...args: any[]) => void) => listeners.set(name, cb)),
+    on: vi.fn((name: string, cb: (...args: any[]) => void) => listeners.set(name, cb)),
+    off: vi.fn((name: string) => listeners.delete(name)),
+    fire: (name: string, ...args: unknown[]) => listeners.get(name)?.(...args),
   }
 }
 
@@ -73,6 +75,18 @@ describe('terminal IPC handlers', () => {
     expect(sender.once).toHaveBeenCalledTimes(1)
     sender.fire('destroyed')
     expect(manager.killTerminalsOwnedBy).toHaveBeenCalledWith(7)
+  })
+
+  it('kills the shells of a page that reloads, but not for in-page or subframe navigation', async () => {
+    const sender = fakeSender(8)
+    await call('term:create', { sender }, 'a')
+    sender.fire('did-start-navigation', { isMainFrame: true, isSameDocument: true })
+    sender.fire('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+    expect(manager.killTerminalsOwnedBy).not.toHaveBeenCalled()
+    sender.fire('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    expect(manager.killTerminalsOwnedBy).toHaveBeenCalledWith(8)
+    sender.fire('destroyed')
+    expect(sender.off).toHaveBeenCalledWith('did-start-navigation', expect.any(Function))
   })
 
   it('ignores resize requests that are not a positive integer grid', () => {

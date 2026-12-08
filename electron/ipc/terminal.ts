@@ -10,16 +10,27 @@ import {
 import { isTerminalId, parseTerminalSize, validateShellOptions, validateTerminalSize } from './terminal-options-guard'
 import { handle, listen, emit } from './typed-ipc'
 
-// Windows whose 'destroyed' hook is already installed (one listener each).
+// Windows whose hooks are already installed (one set each).
 const watchedSenders = new Set<number>()
 
-/** Kill a window's shells when it closes, instead of leaving them running headless. */
+/**
+ * Kill a window's shells when its page goes away: when the window closes, and
+ * when the page reloads or navigates (Reload Window, the error screen's
+ * reload). A reload does not destroy the window and the page gets no chance
+ * to clean up, so its shells used to keep running unseen, holding ports, while
+ * the new page started its own.
+ */
 function killTerminalsWhenDestroyed(sender: WebContents) {
   if (watchedSenders.has(sender.id)) return
   watchedSenders.add(sender.id)
   const ownerId = sender.id
+  const onNavigation = (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
+    if (details.isMainFrame && !details.isSameDocument) killTerminalsOwnedBy(ownerId)
+  }
+  sender.on('did-start-navigation', onNavigation)
   sender.once('destroyed', () => {
     watchedSenders.delete(ownerId)
+    sender.off('did-start-navigation', onNavigation)
     killTerminalsOwnedBy(ownerId)
   })
 }

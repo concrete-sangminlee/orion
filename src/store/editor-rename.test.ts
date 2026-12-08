@@ -63,4 +63,9 @@ describe('renamePath', () => {
     expect(state.openFiles.map((f) => f.language)).toEqual(['typescript', 'typescript', 'typescript'])
     expect(state.activeFilePath).toBe('/w/lib/a.ts')
   })
+
+  it('announces the rename for views that keep a path of their own, like the split pane', () => {
+    useEditorStore.getState().renamePath('/w/src', '/w/lib')
+    expect(useEditorStore.getState().lastRename).toEqual({ oldPath: '/w/src', newPath: '/w/lib' })
+  })
 })
