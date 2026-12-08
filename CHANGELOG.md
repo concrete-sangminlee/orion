@@ -61,6 +61,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CodeLens reference counts read each open file once.** They copied and scanned every open model again for each definition in the file; each model's identifier counts are now computed once and kept until it changes.
 
 ### Fixed
+- **`orion --json <command>` prints only JSON on stdout.** Most commands printed their header and tables before the JSON line (`orion --json todo | jq` failed); under `--json` that output now goes to stderr.
+- **CLI aliases can name other aliases, and a cycle stops.** `alias set loop loop` made `orion loop` print "Alias: loop => loop" forever, and a chain (`r2 → r → todo`) failed with "too many arguments", because each step looked the alias up in the original arguments.
+- The command palette no longer builds its file list (the whole tree, plus each open buffer's size and preview) on every keystroke while it is closed.
 - **Reloading the window no longer leaves its shells running.** Shells were killed only when the window closed; Reload Window (or the error screen's reload) kept every terminal running unseen, holding ports, while the new page started its own. A page's shells now end when it reloads or navigates.
 - **Dropping a folder onto one of its own subfolders is refused** instead of copying each new copy again until the path or the disk ran out. Links inside a copied folder are copied as links (a link to a folder used to fail with EISDIR halfway through).
 - **The editor gutter marks staged changes on the right lines.** Staged hunks were placed at their line numbers in the index, off by every unstaged line added above them; the gutter now diffs the file against the last commit (or, before the first commit, marks it all as new).

@@ -81,7 +81,7 @@ describe('pipeline', () => {
 
   describe('jsonOutput', () => {
     it('does not print when json mode is off', () => {
-      const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const spy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
       setPipelineOptions({ json: false });
 
       jsonOutput('test', { value: 42 });
@@ -91,13 +91,14 @@ describe('pipeline', () => {
     });
 
     it('prints valid JSON when json mode is on', () => {
-      const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const spy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
       setPipelineOptions({ json: true });
 
       jsonOutput('result', { answer: 'hello' });
 
       expect(spy).toHaveBeenCalledTimes(1);
 
+      // Straight to stdout: under --json, console.log output goes to stderr.
       const output = spy.mock.calls[0][0] as string;
       const parsed = JSON.parse(output);
 
@@ -109,11 +110,12 @@ describe('pipeline', () => {
     });
 
     it('includes an ISO timestamp in the output', () => {
-      const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const spy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
       setPipelineOptions({ json: true });
 
       jsonOutput('ts-check', {});
 
+      // Straight to stdout: under --json, console.log output goes to stderr.
       const output = spy.mock.calls[0][0] as string;
       const parsed = JSON.parse(output);
 
@@ -125,7 +127,7 @@ describe('pipeline', () => {
     });
 
     it('handles complex nested data', () => {
-      const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const spy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
       setPipelineOptions({ json: true });
 
       const data = {
@@ -136,6 +138,7 @@ describe('pipeline', () => {
 
       jsonOutput('complex', data);
 
+      // Straight to stdout: under --json, console.log output goes to stderr.
       const output = spy.mock.calls[0][0] as string;
       const parsed = JSON.parse(output);
       expect(parsed.data).toEqual(data);
@@ -144,11 +147,12 @@ describe('pipeline', () => {
     });
 
     it('handles null and undefined data gracefully', () => {
-      const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const spy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
       setPipelineOptions({ json: true });
 
       jsonOutput('null-check', null);
 
+      // Straight to stdout: under --json, console.log output goes to stderr.
       const output = spy.mock.calls[0][0] as string;
       const parsed = JSON.parse(output);
       expect(parsed.data).toBeNull();

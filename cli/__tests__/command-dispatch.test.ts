@@ -40,6 +40,38 @@ describe.runIf(fs.existsSync(CLI))('CLI command dispatch', () => {
     expect(code).toBe(0)
   })
 
+  it('follows an alias that names another alias', () => {
+    expect(orion('alias', 'set', 'ex3', 'examples').code).toBe(0)
+    expect(orion('alias', 'set', 'ex4', 'ex3').code).toBe(0)
+    const { code, output } = orion('ex4')
+    expect(output).toContain('Alias: ex4 => ex3')
+    expect(output).toContain('Alias: ex3 => examples')
+    expect(output).not.toContain('too many arguments')
+    expect(code).toBe(0)
+  })
+
+  it('stops an alias that refers back to itself instead of looping', () => {
+    expect(orion('alias', 'set', 'loop', 'loop').code).toBe(0)
+    const { code, output } = orion('loop')
+    expect(output).toContain('refers back to itself')
+    expect(code).toBe(1)
+  })
+
+  it('prints only JSON on stdout under --json, with the rest on stderr', () => {
+    fs.writeFileSync(path.join(home, 'todo-sample.ts'), '// TODO: check the json output\n')
+    const result = spawnSync(process.execPath, [CLI, '--json', 'todo'], {
+      cwd: home,
+      encoding: 'utf8',
+      timeout: 30_000,
+      env: { ...process.env, HOME: home, USERPROFILE: home, NO_COLOR: '1', CI: '1' },
+    })
+    const lines = result.stdout.split('\n').filter((l) => l.trim())
+    expect(lines.length).toBeGreaterThan(0)
+    const docs = lines.map((l) => JSON.parse(l))
+    expect(docs.some((d) => JSON.stringify(d).includes('check the json output'))).toBe(true)
+    expect(result.stderr).toContain('TODO')
+  })
+
   it('suggests the intended command for a typo and exits non-zero', () => {
     const { code, output } = orion('exampels')
     expect(output).not.toContain('too many arguments')

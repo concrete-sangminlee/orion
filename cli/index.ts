@@ -17,7 +17,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { printBanner, colors, printError, printInfo, trackUsage } from './utils.js';
 import { suggestCommands } from './suggest.js';
-import { getPipelineOptions, setActiveCommandName, setPipelineOptions } from './pipeline.js';
+import { getPipelineOptions, sendHumanOutputToStderr, setActiveCommandName, setPipelineOptions } from './pipeline.js';
 import { recordCommand } from './commands/history.js';
 import { errorDisplay, palette } from './ui.js';
 
@@ -98,6 +98,7 @@ program
       quiet: opts.quiet || false,
       dryRun: opts.dryRun || false,
     });
+    if (opts.json) sendHumanOutputToStderr();
     if (opts.systemPrompt) {
       // Loaded only when needed: the AI client pulls in both provider SDKs.
       const { setSystemPromptOverride } = await import('./ai-client.js');
@@ -1534,9 +1535,19 @@ function showQuickReference(): void {
 
 // ─── Alias Resolution for Unknown Commands ──────────────────────────────────
 
+// An alias may name another alias. The argv being parsed (not process.argv,
+// which never changes) and the aliases already expanded are kept, so a chain
+// resolves step by step and a cycle (`alias set loop loop`) stops.
+let aliasArgv: string[] = process.argv;
+const expandedAliases = new Set<string>();
+
 program.on('command:*', async (operands: string[]) => {
   const unknownCmd = operands[0];
   if (!unknownCmd) return;
+  if (expandedAliases.has(unknownCmd)) {
+    console.error(chalk.red(`  Alias "${unknownCmd}" refers back to itself: ${[...expandedAliases, unknownCmd].join(' => ')}`));
+    process.exit(1);
+  }
 
   try {
     const { resolveAlias } = await import('./commands/alias.js');
@@ -1547,8 +1558,11 @@ program.on('command:*', async (operands: string[]) => {
       // Replace the alias where it stands, so global flags before it
       // (`orion --quiet r a.txt`) are kept and not passed to the command.
       const expandedTokens = expansion.split(/\s+/).filter(Boolean);
-      const at = process.argv.indexOf(unknownCmd, 2);
-      const newArgv = [...process.argv.slice(0, at), ...expandedTokens, ...process.argv.slice(at + 1)];
+      const at = aliasArgv.indexOf(unknownCmd, 2);
+      if (at < 0) return;
+      const newArgv = [...aliasArgv.slice(0, at), ...expandedTokens, ...aliasArgv.slice(at + 1)];
+      aliasArgv = newArgv;
+      expandedAliases.add(unknownCmd);
 
       console.log(chalk.dim(`  Alias: ${unknownCmd} => ${expansion}`));
       console.log();

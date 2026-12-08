@@ -406,6 +406,10 @@ export default function CommandPalette({ open, mode = 'files', onClose }: Props)
 
   // File items with prioritization and badges
   const fileItems: PaletteItem[] = useMemo(() => {
+    // The palette stays mounted while closed, and open buffers change on every
+    // keystroke: building this list (the whole tree, each buffer's size and
+    // preview) then slowed typing for nothing.
+    if (!open) return []
     const allFiles = flattenFiles(fileTree)
     const openTabPaths = new Set(openFiles.map(f => f.path))
     const recentPaths = new Set(recentFiles.map(f => f.path))
@@ -457,11 +461,11 @@ export default function CommandPalette({ open, mode = 'files', onClose }: Props)
       .map(f => makeItem(f))
 
     return [...openTabItems, ...recentOnlyItems, ...workspaceOnlyItems]
-  }, [fileTree, openFileAction, openFiles, recentFiles, pinnedTabs])
+  }, [open, fileTree, openFileAction, openFiles, recentFiles, pinnedTabs])
 
   // Symbol search items (# mode) with kind icons
   const symbolItems: PaletteItem[] = useMemo(() => {
-    if (!isSymbolMode) return []
+    if (!open || !isSymbolMode) return []
 
     const symbols: SymbolResult[] = []
     for (const file of openFiles) {
@@ -499,11 +503,11 @@ export default function CommandPalette({ open, mode = 'files', onClose }: Props)
           onClose()
         },
       }))
-  }, [isSymbolMode, openFiles, onClose])
+  }, [open, isSymbolMode, openFiles, onClose])
 
   // Go to line items (: mode)
   const gotoLineItems: PaletteItem[] = useMemo(() => {
-    if (!isGotoLineMode) return []
+    if (!open || !isGotoLineMode) return []
 
     const lineNum = parseInt(searchQuery, 10)
     const activeFile = openFiles.find(f => f.path === activeFilePath)
@@ -554,7 +558,7 @@ export default function CommandPalette({ open, mode = 'files', onClose }: Props)
         onClose()
       },
     }]
-  }, [isGotoLineMode, searchQuery, openFiles, activeFilePath, onClose])
+  }, [open, isGotoLineMode, searchQuery, openFiles, activeFilePath, onClose])
 
   // Help mode items
   const helpItems: PaletteItem[] = useMemo(() => {

@@ -48,6 +48,8 @@ beforeEach(() => {
   mocks.prompt.mockReset();
   logs = [];
   vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { logs.push(args.join(' ')); });
+  // JSON documents go straight to stdout (see jsonOutput).
+  vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => { logs.push(String(chunk).trimEnd()); return true });
 });
 
 afterEach(() => {
