@@ -146,3 +146,26 @@ describe('PiiStreamRestorer', () => {
     expect(restorer.flush()).toBe('[i')
   })
 })
+
+describe('performance', () => {
+  // The masker runs in the main process on every cloud request, over whole
+  // files and chat histories: no input may make a pattern backtrack quadratically.
+  it.each([
+    ['letters', 'x'.repeat(200_000)],
+    ['digits', '1'.repeat(200_000)],
+    ['digit groups', '12-'.repeat(70_000)],
+    ['dotted words', 'a.'.repeat(100_000)],
+    ['near-emails', 'a@b'.repeat(70_000)],
+    ['spaced digits', '1234 '.repeat(40_000)],
+  ])('masks 200K characters of %s quickly', (_name, text) => {
+    const started = performance.now()
+    maskPii(text, new PiiVault(), { customTerms: ['홍길동'] })
+    expect(performance.now() - started).toBeLessThan(1_000)
+  })
+
+  it('still finds a long e-mail address and one at the end of a long run', () => {
+    const local = 'a'.repeat(80)
+    expect(kinds(`${local}@example.com`)).toEqual([`email:${local}@example.com`])
+    expect(kinds(`${'x'.repeat(10_000)} hong@example.com`)).toEqual(['email:hong@example.com'])
+  })
+})

@@ -156,7 +156,9 @@ interface Detector {
 }
 
 const DETECTORS: readonly Detector[] = [
-  { kind: 'email', pattern: /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g },
+  // Starts only at the beginning of a run of address characters: without the
+  // lookbehind a long run with no '@' is rescanned from every position (quadratic).
+  { kind: 'email', pattern: /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*\.[A-Za-z]{2,24}(?![A-Za-z0-9-])/g },
   // 13 digits as 6-7: a registration number when the date is real, else a
   // corporate number when its checksum holds.
   {
