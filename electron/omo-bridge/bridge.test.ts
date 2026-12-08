@@ -39,6 +39,7 @@ function ollamaServes(models: string[] | null) {
 }
 
 import { sendToOmo, setApiKeys, startOmo, stopOmo } from './bridge'
+import { DEFAULT_PRIVACY_SETTINGS, createPrivacyGate, setPrivacyGate } from '../privacy/gate'
 
 const MODEL = 'Claude Opus 5.5'
 let events: OmoEvent[] = []
@@ -246,5 +247,22 @@ describe('sendToOmo', () => {
     expect(httpGet).toHaveBeenCalledTimes(2) // startup + this request
     expect(payloads('chat-response')[0]).toMatchObject({ requestId: 'n', agentName: 'System', content: expect.stringContaining('Ollama') })
     expect(sdk.openaiCreate).not.toHaveBeenCalled()
+  })
+})
+
+describe('privacy policy', () => {
+  afterEach(() => setPrivacyGate(createPrivacyGate({ getSettings: () => DEFAULT_PRIVACY_SETTINGS })))
+
+  it('explains a blocked cloud request instead of retrying it or blaming Ollama', async () => {
+    setPrivacyGate(createPrivacyGate({ getSettings: () => ({ ...DEFAULT_PRIVACY_SETTINGS, cloudAi: 'block' }) }))
+    chat('900101-1234568', { requestId: 'r1' })
+    await vi.waitFor(() => expect(of('chat-response')).toHaveLength(1))
+
+    expect(sdk.anthropicStream).not.toHaveBeenCalled()
+    expect(sdk.anthropicCreate).not.toHaveBeenCalled()
+    const reply = payloads('chat-response')[0]
+    expect(reply.content).toContain('차단')
+    expect(reply.content).not.toContain('ollama serve')
+    expect(streamStatuses()).toEqual(['start', 'end'])
   })
 })

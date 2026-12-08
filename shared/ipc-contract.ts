@@ -37,6 +37,7 @@ import type {
   TaskScript,
   WorkspaceSettings,
 } from './types'
+import type { AiTransmissionRecord, PiiPreview, PrivacySettings } from './privacy'
 
 export type {
   AppInfo,
@@ -52,6 +53,7 @@ export type {
   TaskScript,
   WorkspaceSettings,
 }
+export type { AiTransmissionRecord, PiiPreview, PrivacySettings }
 
 // ---------------------------------------------------------------------------
 // Common result envelopes
@@ -580,6 +582,12 @@ export interface IpcInvokeContract {
   'omo:set-prompts': (prompts: OmoPrompts) => OperationResult
   'ai:complete': (request: InlineCompletionRequest) => InlineCompletionResult
   'ai:edit': (request: InlineEditRequest) => InlineEditResult
+
+  // Client-data protection (electron/ipc/privacy.ts)
+  'privacy:get-settings': () => PrivacySettings
+  'privacy:set-settings': (settings: PrivacySettings) => PrivacySettings
+  'privacy:recent-transmissions': (limit: number) => AiTransmissionRecord[]
+  'privacy:preview': (text: string) => PiiPreview
 
   // Tasks
   'task:run': (args: TaskRunArgs) => TaskRunResult

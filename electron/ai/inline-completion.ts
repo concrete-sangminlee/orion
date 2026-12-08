@@ -14,6 +14,7 @@
  * than one request running. Pure module: network and SDK access are injected.
  */
 import type { InlineCompletionRequest, InlineCompletionResult } from '../../shared/ipc-contract'
+import { PrivacyBlockedError, getPrivacyGate, type PrivacyGate } from '../privacy/gate'
 
 /** The cloud model for inline completion; chosen by the user in Settings. */
 export const ANTHROPIC_COMPLETION_MODEL = 'claude-haiku-5-5'
@@ -139,6 +140,8 @@ export interface InlineCompleterDeps {
   getAnthropicKey: () => string | undefined
   createAnthropic: (apiKey: string) => Promise<AnthropicLike> | AnthropicLike
   now?: () => number
+  /** Masks client identifiers before a cloud request; defaults to the process-wide gate. */
+  privacyGate?: () => PrivacyGate
 }
 
 export interface InlineCompleter {
@@ -182,11 +185,26 @@ export function createInlineCompleter(deps: InlineCompleterDeps): InlineComplete
     const model = pickOllamaModel(await installedOllamaModels(signal))
     if (!model) return { text: '', reason: 'Ollama is not running or has no models installed' }
     const options = { temperature: 0.2, num_predict: request.maxTokens }
+    // OLLAMA_HOST can name another machine; the gate passes loopback hosts through unchanged.
+    let outbound
+    try {
+      outbound = (deps.privacyGate ?? getPrivacyGate)().prepare({
+        feature: 'inline-completion',
+        provider: 'ollama',
+        model,
+        endpoint: host,
+        texts: [request.prefix, request.suffix, buildCompletionUserMessage(request)],
+      })
+    } catch (err) {
+      if (err instanceof PrivacyBlockedError) return { text: '', reason: err.message }
+      throw err
+    }
+    const [prefix, suffix, userMessage] = outbound.texts
 
     // Fill-in-the-middle: supported by code models (qwen2.5-coder, codellama:code, ...).
-    const fim = await postJson('/api/generate', { model, prompt: request.prefix, suffix: request.suffix, stream: false, options }, signal)
+    const fim = await postJson('/api/generate', { model, prompt: prefix, suffix, stream: false, options }, signal)
     if (fim.ok && typeof fim.body.response === 'string') {
-      return { text: cleanCompletion(fim.body.response, request), model }
+      return { text: cleanCompletion(outbound.restore(fim.body.response), request), model }
     }
 
     // Chat models reject `suffix`; ask the same question as a chat prompt.
@@ -198,19 +216,32 @@ export function createInlineCompleter(deps: InlineCompleterDeps): InlineComplete
         options,
         messages: [
           { role: 'system', content: COMPLETION_SYSTEM_PROMPT },
-          { role: 'user', content: buildCompletionUserMessage(request) },
+          { role: 'user', content: userMessage },
         ],
       },
       signal,
     )
     const content = (chat.body.message as { content?: unknown } | undefined)?.content
-    if (chat.ok && typeof content === 'string') return { text: cleanCompletion(content, request), model }
+    if (chat.ok && typeof content === 'string') return { text: cleanCompletion(outbound.restore(content), request), model }
     return { text: '', model, reason: `Ollama request failed (${chat.status})` }
   }
 
   async function completeWithAnthropic(request: InlineCompletionRequest, signal: AbortSignal): Promise<InlineCompletionResult> {
     const apiKey = deps.getAnthropicKey()
     if (!apiKey) return { text: '', reason: 'No Anthropic API key is configured' }
+    let outbound
+    try {
+      outbound = (deps.privacyGate ?? getPrivacyGate)().prepare({
+        feature: 'inline-completion',
+        provider: 'anthropic',
+        model: ANTHROPIC_COMPLETION_MODEL,
+        texts: [COMPLETION_SYSTEM_PROMPT, buildCompletionUserMessage(request)],
+      })
+    } catch (err) {
+      if (err instanceof PrivacyBlockedError) return { text: '', reason: err.message }
+      throw err
+    }
+    const [system, user] = outbound.texts
     const client = await deps.createAnthropic(apiKey)
     const response = await client.messages.create(
       {
@@ -218,13 +249,13 @@ export function createInlineCompleter(deps: InlineCompleterDeps): InlineComplete
         max_tokens: request.maxTokens ?? DEFAULT_MAX_TOKENS,
         // Latency matters more than depth here; Haiku 5.5 thinks by default.
         thinking: { type: 'disabled' },
-        system: COMPLETION_SYSTEM_PROMPT,
-        messages: [{ role: 'user', content: buildCompletionUserMessage(request) }],
+        system,
+        messages: [{ role: 'user', content: user }],
       },
       { signal, timeout: REQUEST_TIMEOUT_MS, maxRetries: 0 },
     )
     if (response.stop_reason === 'refusal') return { text: '', model: ANTHROPIC_COMPLETION_MODEL, reason: 'The model declined this request' }
-    const text = response.content.map((block) => (block.type === 'text' && block.text ? block.text : '')).join('')
+    const text = outbound.restore(response.content.map((block) => (block.type === 'text' && block.text ? block.text : '')).join(''))
     return { text: cleanCompletion(text, request), model: ANTHROPIC_COMPLETION_MODEL }
   }
 

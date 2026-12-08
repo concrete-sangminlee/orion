@@ -58,6 +58,7 @@ import {
   resolveModel,
   setCustomPrompts,
 } from './ai-client'
+import { DEFAULT_PRIVACY_SETTINGS, PrivacyBlockedError, createPrivacyGate, setPrivacyGate } from '../privacy/gate'
 
 const ALL_KEYS = { anthropic: 'sk-ant', openai: 'sk-oai', kimi: 'sk-kimi', gemini: 'gm-key', nvidia: 'nv-key' }
 
@@ -433,5 +434,69 @@ describe('completeAI', () => {
 
   it('returns null when no model can answer', async () => {
     await expect(completeAI('Claude Opus 5.5', 'q', {}, null)).resolves.toBeNull()
+  })
+})
+
+describe('client data protection', () => {
+  const RRN = '900101-1234568'
+  const records: unknown[] = []
+  let policy: 'mask' | 'block' | 'allow' = 'mask'
+  beforeEach(() => {
+    records.length = 0
+    policy = 'mask'
+    setPrivacyGate(createPrivacyGate({ getSettings: () => ({ ...DEFAULT_PRIVACY_SETTINGS, cloudAi: policy, customTerms: ['홍길동'] }), record: (r) => records.push(r) }))
+  })
+  afterEach(() => {
+    setPrivacyGate(createPrivacyGate({ getSettings: () => DEFAULT_PRIVACY_SETTINGS }))
+    setCustomPrompts({})
+  })
+
+  it('masks the message, the history and the system prompts before Claude sees them, and restores the reply', async () => {
+    setCustomPrompts({ systemPrompt: `담당 고객 홍길동` })
+    sdk.anthropicCreate.mockResolvedValue(anthropicReply('[지정어-1]님의 번호 [주민등록번호-1]를 확인했습니다.'))
+    const result = await completeAI('Claude Opus 5.5', `${RRN} 검토`, ALL_KEYS, null, {
+      feature: 'inline-edit',
+      history: [{ role: 'user', content: `홍길동 010-1234-5678` }, { role: 'assistant', content: '네' }],
+      systemPrompt: `메모: ${RRN}`,
+    })
+    const sent = JSON.stringify(sdk.anthropicCreate.mock.calls[0][0])
+    expect(sent).not.toContain('900101')
+    expect(sent).not.toContain('홍길동')
+    expect(sent).not.toContain('010-1234')
+    expect(sent).toContain('[주민등록번호-1] 검토')
+    expect(result).toEqual({ content: `홍길동님의 번호 ${RRN}를 확인했습니다.`, truncated: false })
+    expect(records).toMatchObject([{ feature: 'inline-edit', provider: 'anthropic', model: 'claude-opus-5-5', outcome: 'sent', masked: { rrn: 2, custom: 2, phone: 1 } }])
+  })
+
+  it('restores placeholders split across streamed chunks', async () => {
+    sdk.anthropicStream.mockReturnValue(fakeAnthropicStream(['번호 [주민', '등록번호-1', '] 확인']))
+    const chunks: string[] = []
+    const result = await callAIStreaming('Claude Opus 5.5', RRN, ALL_KEYS, null, c => chunks.push(c))
+    expect(chunks.join('')).toBe(`번호 ${RRN} 확인`)
+    expect(result?.content).toBe(`번호 ${RRN} 확인`)
+    expect(JSON.stringify(sdk.anthropicStream.mock.calls[0][0])).not.toContain('900101')
+  })
+
+  it('masks OpenAI-compatible providers too', async () => {
+    sdk.openaiCreate.mockResolvedValue(openaiReply('ok'))
+    await callAI('Kimi K3.1 Pro', RRN, ALL_KEYS, null)
+    expect(JSON.stringify(sdk.openaiCreate.mock.calls[0][0])).not.toContain('900101')
+  })
+
+  it('sends nothing to a cloud provider under block', async () => {
+    policy = 'block'
+    await expect(callAI('Claude Opus 5.5', RRN, ALL_KEYS, null)).rejects.toThrow(PrivacyBlockedError)
+    expect(sdk.anthropicCreate).not.toHaveBeenCalled()
+    expect(records).toMatchObject([{ outcome: 'blocked' }])
+  })
+
+  it('sends to local Ollama unmasked, even under block', async () => {
+    policy = 'block'
+    ollamaServes(['llama3.2'])
+    await checkOllama()
+    sdk.openaiCreate.mockResolvedValue(openaiReply('ok'))
+    await callAI('Ollama', RRN, {}, null)
+    expect(JSON.stringify(sdk.openaiCreate.mock.calls[0][0])).toContain(RRN)
+    expect(records).toEqual([])
   })
 })

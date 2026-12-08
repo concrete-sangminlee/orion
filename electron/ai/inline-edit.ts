@@ -7,6 +7,7 @@
  */
 import type { InlineEditRequest, InlineEditResult } from '../../shared/ipc-contract'
 import { completeAI, type AICompletion } from '../omo-bridge/ai-client'
+import { PrivacyBlockedError } from '../privacy/gate'
 import { handle } from '../ipc/typed-ipc'
 import { getApiKeyStore } from '../secrets'
 
@@ -140,6 +141,7 @@ export function createInlineEditor(deps: InlineEditorDeps): InlineEditor {
       } catch (err) {
         if (timedOut) return { error: `The AI did not answer within ${Math.round(timeoutMs / 1000)} seconds` }
         if (controller.signal.aborted) return { error: 'Cancelled by a newer inline edit' }
+        if (err instanceof PrivacyBlockedError) return { error: err.message }
         return { error: `AI request failed: ${err instanceof Error ? err.message : String(err)}` }
       } finally {
         clearTimeout(timer)
@@ -154,7 +156,7 @@ export function registerInlineEditHandlers(): void {
   const editor = createInlineEditor({
     // No `history`: an edit neither sees the chat nor becomes part of it.
     callModel: (model, message, options) =>
-      completeAI(model, message, getApiKeyStore().keys() as Record<string, string>, null, options),
+      completeAI(model, message, getApiKeyStore().keys() as Record<string, string>, null, { ...options, feature: 'inline-edit' }),
   })
   handle('ai:edit', (event, request: unknown) => editor.edit(request, event.sender.id))
 }

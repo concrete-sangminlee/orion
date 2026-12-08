@@ -1,5 +1,7 @@
 import type Anthropic from '@anthropic-ai/sdk'
 import type { OmoEvent } from './protocol'
+import type { AiFeature } from '../../shared/privacy'
+import { getPrivacyGate } from '../privacy/gate'
 
 type EventHandler = ((event: OmoEvent) => void) | null
 
@@ -109,6 +111,8 @@ export interface CallOptions {
   history?: readonly ChatMessage[]
   /** Extra system instructions for this call only, appended to the base system prompt. */
   systemPrompt?: string
+  /** Which feature sends the request, for the transmission log. Defaults to `chat`. */
+  feature?: AiFeature
 }
 
 function toAnthropicRequest(config: AIConfig, messages: ChatMessage[]): Anthropic.MessageCreateParamsNonStreaming {
@@ -373,10 +377,28 @@ async function runCall(
   const prepared = prepareCall(selectedModel, message, apiKeys, handler, onChunk !== undefined, options)
   if (!prepared) return null
 
-  const { config, messages } = prepared
-  const reply = config.provider === 'anthropic'
-    ? await callAnthropic(config, messages, handler, onChunk, signal)
-    : await callOpenAICompat(config, messages, handler, onChunk, signal)
+  const { config } = prepared
+  // Client identifiers are masked (or the request refused) here, for every
+  // part of the request: system prompt, history and message.
+  const outbound = getPrivacyGate().prepare({
+    feature: options.feature ?? 'chat',
+    provider: config.provider,
+    model: config.model,
+    endpoint: config.baseURL,
+    texts: prepared.messages.map((m) => m.content),
+  })
+  const messages = prepared.messages.map((m, i) => ({ ...m, content: outbound.texts[i] }))
+  const restorer = onChunk && outbound.streamRestorer()
+  const forward = restorer && ((chunk: string) => {
+    const text = restorer.push(chunk)
+    if (text) onChunk(text)
+  })
+  const raw = config.provider === 'anthropic'
+    ? await callAnthropic(config, messages, handler, forward, signal)
+    : await callOpenAICompat(config, messages, handler, forward, signal)
+  const tail = restorer?.flush()
+  if (tail) onChunk?.(tail)
+  const reply = { ...raw, text: outbound.restore(raw.text) }
 
   // A cancel that lands as the reply completes still discards it.
   signal?.throwIfAborted()

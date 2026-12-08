@@ -7,6 +7,7 @@ import {
   pickOllamaModel,
   type AnthropicLike,
 } from './inline-completion'
+import { DEFAULT_PRIVACY_SETTINGS, createPrivacyGate } from '../privacy/gate'
 
 const request = (overrides: Record<string, unknown> = {}) => ({
   provider: 'ollama',
@@ -194,5 +195,39 @@ describe('createInlineCompleter — Anthropic', () => {
     const client: AnthropicLike = { messages: { create: vi.fn(async () => { throw new Error('401 invalid x-api-key') }) } }
     const completer = createInlineCompleter({ fetch: vi.fn(), getAnthropicKey: () => 'sk-ant-EXAMPLE', createAnthropic: () => client })
     await expect(completer.complete(request({ provider: 'anthropic' }))).resolves.toEqual({ text: '', reason: '401 invalid x-api-key' })
+  })
+})
+
+describe('createInlineCompleter — client data protection', () => {
+  const RRN = '900101-1234568'
+  const gate = (cloudAi: 'mask' | 'block') => () => createPrivacyGate({ getSettings: () => ({ ...DEFAULT_PRIVACY_SETTINGS, cloudAi }) })
+
+  it('masks identifiers before Claude sees them and restores them in the suggestion', async () => {
+    const create = vi.fn(async () => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: "'[주민등록번호-1]'" }] }))
+    const completer = createInlineCompleter({ fetch: vi.fn(), getAnthropicKey: () => 'sk-ant-EXAMPLE', createAnthropic: () => ({ messages: { create } }), privacyGate: gate('mask') })
+    const result = await completer.complete(request({ provider: 'anthropic', prefix: `const id = '${RRN}'\nconst copy = `, suffix: '' }))
+    expect(JSON.stringify((create.mock.calls[0] as unknown[])[0])).not.toContain('900101')
+    expect(result.text).toBe(`'${RRN}'`)
+  })
+
+  it('does not call Claude under block', async () => {
+    const create = vi.fn()
+    const completer = createInlineCompleter({ fetch: vi.fn(), getAnthropicKey: () => 'sk-ant-EXAMPLE', createAnthropic: () => ({ messages: { create } }), privacyGate: gate('block') })
+    const result = await completer.complete(request({ provider: 'anthropic' }))
+    expect(create).not.toHaveBeenCalled()
+    expect(result.reason).toContain('차단')
+  })
+
+  it('masks for an Ollama host on another machine, but not for a local one', async () => {
+    for (const [ollamaHost, masked] of [['http://10.0.0.5:11434', true], ['http://localhost:11434', false]] as const) {
+      const { fetch, calls } = fakeFetch({
+        '/api/tags': () => ({ json: { models: [{ name: 'qwen2.5-coder:7b' }] } }),
+        '/api/generate': () => ({ json: { response: 'x' } }),
+      })
+      const completer = createInlineCompleter({ fetch, ollamaHost, ...noAnthropic, privacyGate: gate('mask') })
+      await completer.complete(request({ prefix: `const id = '${RRN}'\n` }))
+      const sent = JSON.stringify(calls.find((c) => c.path === '/api/generate')?.body)
+      expect(sent.includes('900101')).toBe(!masked)
+    }
   })
 })

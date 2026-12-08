@@ -69,7 +69,30 @@ const fakeOllama = http.createServer((request, response) => {
 })
 await new Promise((resolve) => fakeOllama.listen(0, '127.0.0.1', resolve))
 
-const env = { ...process.env, OLLAMA_HOST: `127.0.0.1:${fakeOllama.address().port}` }
+// A stand-in for the Anthropic API (the SDK honours ANTHROPIC_BASE_URL), so
+// the privacy gate can be checked on a real request leaving the app: it
+// records each body and answers with a reply that quotes a placeholder.
+const cloudRequests = []
+const fakeAnthropic = http.createServer((request, response) => {
+  let body = ''
+  request.on('data', (chunk) => (body += chunk))
+  request.on('end', () => {
+    cloudRequests.push({ url: request.url, body })
+    response.setHeader('Content-Type', 'application/json')
+    response.end(JSON.stringify({
+      id: 'msg_e2e', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn', stop_sequence: null,
+      content: [{ type: 'text', text: 'const id = "[주민등록번호-1]" // checked' }],
+      usage: { input_tokens: 1, output_tokens: 1 },
+    }))
+  })
+})
+await new Promise((resolve) => fakeAnthropic.listen(0, '127.0.0.1', resolve))
+
+const env = {
+  ...process.env,
+  OLLAMA_HOST: `127.0.0.1:${fakeOllama.address().port}`,
+  ANTHROPIC_BASE_URL: `http://127.0.0.1:${fakeAnthropic.address().port}`,
+}
 delete env.VITE_DEV_SERVER_URL
 delete env.NODE_OPTIONS
 delete env.ELECTRON_RUN_AS_NODE
@@ -367,6 +390,25 @@ try {
   } else {
     check(!fs.existsSync(keyFile), 'without OS encryption no key file is written')
   }
+  // Client data protection: masked by default, restored in the reply, logged without content.
+  const rrn = '900101-1234568'
+  const privacyDefaults = await win.evaluate(() => window.api.privacyGetSettings())
+  check(privacyDefaults.cloudAi === 'mask', `cloud AI requests are masked by default (${privacyDefaults.cloudAi})`)
+  const edit = await win.evaluate((code) => window.api.aiEdit({ instruction: 'check', code, model: 'Claude Opus 5.5' }), `const id = "${rrn}"`)
+  check(cloudRequests.length === 1 && !cloudRequests[0].body.includes('900101') && cloudRequests[0].body.includes('[주민등록번호-1]'), 'an inline edit reaches the provider with the resident number masked')
+  check(edit.text === `const id = "${rrn}" // checked`, `the reply comes back with the original value restored (${JSON.stringify(edit)})`)
+  const logFile = path.join(userData, 'ai-transmissions.jsonl')
+  const logText = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : ''
+  check(logText.includes('"rrn":1') && !logText.includes('900101'), 'the transmission log records what was masked, not the content')
+  const preview = await win.evaluate((text) => window.api.privacyPreview(text), `${rrn} hong@example.com`)
+  check(preview.text === '[주민등록번호-1] [이메일-1]', `privacy preview masks locally (${preview.text})`)
+  await win.evaluate(() => window.api.privacySetSettings({ cloudAi: 'block', kinds: [], customTerms: [] }))
+  const blocked = await win.evaluate(() => window.api.aiEdit({ instruction: 'check', code: 'x', model: 'Claude Opus 5.5' }))
+  check(cloudRequests.length === 1 && /차단/.test(blocked.error ?? ''), `under block nothing is sent (${JSON.stringify(blocked)})`)
+  const onDiskPrivacy = JSON.parse(fs.readFileSync(path.join(userData, 'privacy.json'), 'utf8'))
+  check(onDiskPrivacy.cloudAi === 'block', 'the privacy policy is kept on disk by the main process')
+  await win.evaluate(() => window.api.privacySetSettings({ cloudAi: 'mask', kinds: ['rrn', 'foreignerRn', 'corporateRn', 'businessRn', 'card', 'account', 'passport', 'phone', 'email'], customTerms: [] }))
+
   const removed = await win.evaluate(() => window.api.omoSetApiKeys({ anthropic: null }))
   check(removed.success && removed.configured?.anthropic === false, 'a key can be removed')
 
@@ -429,6 +471,7 @@ try {
     .catch(() => {})
   await app.close().catch(() => {})
   fakeOllama.close()
+  fakeAnthropic.close()
   fs.rmSync(userDataDir, { recursive: true, force: true })
   fs.rmSync(workspaceDir, { recursive: true, force: true })
 }
