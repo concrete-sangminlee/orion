@@ -14,8 +14,9 @@ import {
   Globe, Palette, Terminal as TermIcon, Coffee, Gem,
   Database, Lock, Package, Copy, FolderIcon,
   Columns, ExternalLink, Upload, X, Layers,
-  Search, GitBranch,
+  Search, GitBranch, FileSearch, ScanText,
 } from 'lucide-react'
+import { isExtractable } from '@/documents/extract'
 import type { FileNode } from '@shared/types'
 
 /* ── File nesting rules ────────────────────────────────── */
@@ -1518,8 +1519,14 @@ export default function FileExplorer() {
 
   const buildMenuItems = useCallback((): ContextMenuItem[] => {
     if (!ctxMenu) return []
+    // 세무 › 문서 검토: handled by listenForDocumentCommands (src/documents/commands.ts).
+    const documentItems = (path: string): ContextMenuItem[] => [
+      { label: '문서 텍스트 추출', icon: ScanText, action: () => { closeContextMenu(); window.dispatchEvent(new CustomEvent('orion:extract-document', { detail: { path } })) } },
+      { label: 'AI 문서 검토', icon: FileSearch, action: () => { closeContextMenu(); window.dispatchEvent(new CustomEvent('orion:review-document', { detail: { path } })) } },
+    ]
 
     if (ctxMenu.target === 'file') {
+      const docItems = ctxMenu.node && isExtractable(ctxMenu.node.path) ? documentItems(ctxMenu.node.path) : []
       return [
         { label: 'Open', icon: File, action: handleOpenFileFromMenu },
         { label: 'Open to the Side', icon: Columns, action: handleOpenToSide, separator: true },
@@ -1528,7 +1535,8 @@ export default function FileExplorer() {
         { label: 'Duplicate', icon: Copy, action: handleDuplicate, separator: true },
         { label: 'Copy Path', icon: Clipboard, action: handleCopyPath },
         { label: 'Copy Relative Path', icon: Clipboard, action: handleCopyRelativePath, separator: true },
-        { label: 'Reveal in File Manager', icon: ExternalLink, action: handleRevealInFileManager },
+        { label: 'Reveal in File Manager', icon: ExternalLink, action: handleRevealInFileManager, separator: docItems.length > 0 },
+        ...docItems,
       ]
     }
 

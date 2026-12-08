@@ -20,6 +20,7 @@ import { useSettingsStore } from '@/store/settings'
 import { getCurrentContext, buildSystemPrompt, getContextSummary, type CodeContext } from '@/utils/codeContext'
 import { getLanguageId } from '@/utils/fileTypes'
 import { ipcErrorMessage, writeFileChecked } from '@/utils/ipcResult'
+import { REVIEW_PROMPT } from '@/documents/commands'
 
 /* ── Model definitions ─────────────────────────────────── */
 
@@ -2262,6 +2263,16 @@ export default function ChatPanel() {
           prompt: `Please explain the following code in detail:\n\`\`\`${language}\n${selectedText}\n\`\`\``,
         })
         if (!sent) addToast({ type: 'info', message: 'Wait for the current reply to finish, or stop it' })
+      }
+
+      if (action === 'review-document') {
+        // 세무 › AI 문서 검토: the extracted text, with its citation labels.
+        const fileName = filePath?.replace(/\\/g, '/').split('/').pop() || 'document'
+        const sent = sendTurn({
+          text: `문서 검토: ${fileName}`,
+          prompt: `${REVIEW_PROMPT}\n\n${selectedText}`,
+        })
+        if (!sent) addToast({ type: 'info', message: '진행 중인 답변이 끝난 뒤 다시 시도하세요' })
       }
     }
     window.addEventListener('orion:ai-context-action', handler)

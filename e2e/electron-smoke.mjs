@@ -47,6 +47,31 @@ for (const built of packagedApp ? [packagedApp] : ['dist-electron/main.js', 'dis
   }
 }
 
+/** A one-page PDF whose text is CP949 codes in a non-embedded CID font (KSCms-UHC-H), as older Korean software wrote them. */
+function koreanCidPdf(hexText) {
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type0 /BaseFont /HYSMyeongJo-Medium /Encoding /KSCms-UHC-H /DescendantFonts [6 0 R] >>',
+    null,
+    '<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HYSMyeongJo-Medium /CIDSystemInfo << /Registry (Adobe) /Ordering (Korea1) /Supplement 1 >> /FontDescriptor 7 0 R /DW 1000 >>',
+    '<< /Type /FontDescriptor /FontName /HYSMyeongJo-Medium /Flags 6 /FontBBox [0 -148 1001 880] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 60 >>',
+  ]
+  const stream = `BT /F1 24 Tf 72 720 Td <${hexText}> Tj ET`
+  objects[4] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`
+  let body = '%PDF-1.4\n'
+  const offsets = objects.map((object, i) => {
+    const offset = body.length
+    body += `${i + 1} 0 obj\n${object}\nendobj\n`
+    return offset
+  })
+  const xref = body.length
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`
+  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  return Buffer.from(body, 'latin1')
+}
+
 const pageErrors = []
 const mainLog = []
 // A stand-in for a local Ollama server, so inline completion can be checked
@@ -444,6 +469,39 @@ try {
   await win.keyboard.press('Escape')
   await taxDialog.waitFor({ state: 'detached', timeout: 5_000 })
   check(true, 'Escape closes the tax calculator')
+
+  // 문서 텍스트 추출: a real PDF (printed by Chromium) read by pdf.js in its
+  // worker, under the app's CSP, opened as a Markdown tab with page labels.
+  const pdfFile = path.join(workspaceDir, 'notice.pdf')
+  const pdfBase64 = await app.evaluate(async ({ BrowserWindow }) => {
+    const printer = new BrowserWindow({ show: false })
+    const html = '<p>Tax notice 2026 amount 1,500,000</p><p style="page-break-before:always">Second page 90 days</p><p>납세고지서</p>'
+    await printer.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
+    const pdf = await printer.webContents.printToPDF({})
+    printer.destroy()
+    return pdf.toString('base64')
+  })
+  fs.writeFileSync(pdfFile, Buffer.from(pdfBase64, 'base64'))
+  await win.evaluate((file) => window.dispatchEvent(new CustomEvent('orion:extract-document', { detail: { path: file } })), pdfFile)
+  const extracted = await win
+    .waitForFunction(() => window.monaco?.editor.getModels().map((model) => model.getValue()).find((text) => text.includes('— 추출 텍스트')), null, { timeout: 20_000 })
+    .then((handle) => handle.jsonValue(), (error) => `not opened: ${error.message}`)
+  check(
+    /## p\.1[\s\S]*Tax notice 2026 amount 1,500,000[\s\S]*## p\.2[\s\S]*Second page 90 days/.test(extracted),
+    `a workspace PDF is extracted in the app, with page labels (${String(extracted).slice(0, 160).replace(/\n/g, ' ')})`,
+  )
+  console.log(`    (Korean text in the printed PDF ${extracted.includes('납세고지서') ? 'came through' : 'did not come through; this machine may lack a Korean font'})`)
+
+  // Older Korean PDFs name a non-embedded font with a predefined CMap
+  // (KSCms-UHC-H, i.e. CP949 codes) instead of carrying a ToUnicode map;
+  // their text is only readable with the CMaps bundled in the app.
+  const cidPdfFile = path.join(workspaceDir, 'legacy-cid.pdf')
+  fs.writeFileSync(cidPdfFile, koreanCidPdf('b3b3bcbcb0edc1f6bcad')) // 납세고지서 in CP949
+  await win.evaluate((file) => window.dispatchEvent(new CustomEvent('orion:extract-document', { detail: { path: file } })), cidPdfFile)
+  const cidExtracted = await win
+    .waitForFunction(() => window.monaco?.editor.getModels().map((model) => model.getValue()).find((text) => text.includes('legacy-cid.pdf — 추출 텍스트')), null, { timeout: 20_000 })
+    .then((handle) => handle.jsonValue(), (error) => `not opened: ${error.message}`)
+  check(/## p\.1\n\n납세고지서/.test(cidExtracted), `a PDF in a predefined Korean CMap (KSCms-UHC-H) is read with the bundled CMaps (${String(cidExtracted).slice(0, 120).replace(/\n/g, ' ')})`)
 
   check(cspViolations.length === 0, `no Content-Security-Policy violations${cspViolations.length ? `: ${cspViolations.slice(0, 3).join(' | ')}` : ''}`)
   check(remoteRequests.length === 0, `renderer loaded nothing from the network${remoteRequests.length ? `: ${[...new Set(remoteRequests)].slice(0, 3).join(', ')}` : ''}`)

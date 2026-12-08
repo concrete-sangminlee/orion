@@ -160,6 +160,8 @@ export const APP_COMMANDS: readonly Command[] = [
 
   // ── Tax practice ──────────────────────────────────────────────────
   { id: 'tax.calculator', category: '세무', title: '세무 계산기 (세액·가산세·기한)', icon: Calculator, run: () => emit('orion:tax-calculator') },
+  { id: 'tax.extractDocument', category: '세무', title: '문서 텍스트 추출 (PDF·HWPX·DOCX·XLSX)', icon: FileText, run: () => emit('orion:extract-document') },
+  { id: 'tax.reviewDocument', category: '세무', title: 'AI 문서 검토 (근거 위치 인용)', icon: FileSearch, run: () => emit('orion:review-document') },
 
   // ── Preferences ───────────────────────────────────────────────────
   { id: 'preferences.settings', category: 'Preferences', title: 'Open Settings', keybinding: 'Ctrl+,', icon: Settings, run: () => emit('orion:open-settings') },
