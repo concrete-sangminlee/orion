@@ -28,7 +28,7 @@ jobs:
       # packager) blocks at high. The packager's remaining moderate findings
       # (minimatch < 11.0.1 via electron-builder) have no upstream fix yet.
       - run: npm audit --omit=dev --audit-level=moderate
-      - run: node scripts/audit-gate.mjs high
+      - run: node scripts/audit-gate.mjs
       - run: npm test -- --run
       - run: npm run build
       - name: Publish npm package
