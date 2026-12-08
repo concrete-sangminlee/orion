@@ -16,8 +16,10 @@ import { PII_KINDS, PiiStreamRestorer, PiiVault, addCounts, maskPii, restorePii,
 import type { AiFeature, AiTransmissionRecord, CloudAiPolicy, PrivacySettings } from '../../shared/privacy'
 
 export class PrivacyBlockedError extends Error {
-  constructor(model: string) {
-    super(`클라우드 AI 전송이 차단되어 있습니다 (개인정보 보호 정책: 차단). ${model} 대신 이 컴퓨터의 Ollama 모델을 선택하거나, 설정 › 개인정보 보호에서 정책을 바꾸세요.`)
+  constructor(model: string, caseTitle?: string) {
+    super(caseTitle
+      ? `클라우드 AI 전송이 차단되어 있습니다 (사건 '${caseTitle}'의 AI 정책: 차단). ${model} 대신 이 컴퓨터의 Ollama 모델을 선택하거나, 사건·기한 관리에서 그 사건의 정책을 바꾸세요.`
+      : `클라우드 AI 전송이 차단되어 있습니다 (개인정보 보호 정책: 차단). ${model} 대신 이 컴퓨터의 Ollama 모델을 선택하거나, 설정 › 개인정보 보호에서 정책을 바꾸세요.`)
     this.name = 'PrivacyBlockedError'
   }
 }
@@ -44,8 +46,17 @@ export interface PrivacyGate {
   prepare(request: OutboundRequest): PreparedOutbound
 }
 
+/** What the open cases in the workspace ask for (shared/cases/model.ts casePrivacy). */
+export interface CasePolicy {
+  policy: 'mask' | 'block' | null
+  policyCase: string | null
+  terms: readonly string[]
+}
+
 export interface PrivacyGateDeps {
   getSettings: () => PrivacySettings
+  /** The open cases' policy; the stricter of it and the settings applies, and their terms are masked too. */
+  getCasePolicy?: () => CasePolicy
   record?: (entry: AiTransmissionRecord) => void
   now?: () => Date
 }
@@ -99,11 +110,17 @@ export function createPrivacyGate(deps: PrivacyGateDeps): PrivacyGate {
     prepare(request) {
       if (isLocalEndpoint(request.endpoint)) return passthrough(request.texts)
       const settings = deps.getSettings()
-      if (settings.cloudAi === 'block') {
-        record(request, 'block', 'blocked', [], {})
-        throw new PrivacyBlockedError(request.model)
+      let cases: CasePolicy = { policy: null, policyCase: null, terms: [] }
+      try {
+        cases = deps.getCasePolicy?.() ?? cases
+      } catch (err) {
+        console.error('[privacy] could not read the cases\' AI policy:', err)
       }
-      if (settings.cloudAi === 'allow') {
+      if (settings.cloudAi === 'block' || cases.policy === 'block') {
+        record(request, 'block', 'blocked', [], {})
+        throw new PrivacyBlockedError(request.model, settings.cloudAi === 'block' ? undefined : cases.policyCase ?? undefined)
+      }
+      if (settings.cloudAi === 'allow' && cases.policy !== 'mask') {
         record(request, 'allow', 'sent', request.texts, {})
         return passthrough(request.texts)
       }
@@ -112,7 +129,7 @@ export function createPrivacyGate(deps: PrivacyGateDeps): PrivacyGate {
       kinds.add('custom')
       const masked: PiiCounts = {}
       const texts = request.texts.map((text) => {
-        const result = maskPii(text, vault, { kinds, customTerms: settings.customTerms })
+        const result = maskPii(text, vault, { kinds, customTerms: [...settings.customTerms, ...cases.terms] })
         addCounts(masked, result.counts)
         return result.text
       })
