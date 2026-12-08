@@ -157,3 +157,19 @@ describe('folding', () => {
     expect(fake.providersOf('folding')).toEqual([])
   })
 })
+
+describe('CodeLens reference counts', () => {
+  it('counts whole-word uses across open models, and recounts a model after it changes', () => {
+    const fake = createFakeMonaco()
+    registerEditorProviders(fake.monaco as never)
+    const a = fakeModel('/w/a.ts', 'export function run() {}\nrun()\nrunner()\n')
+    const b = fakeModel('/w/b.ts', 'import { run } from "./a"\nrun(); run_x()\n')
+    fake.addModel(a)
+    fake.addModel(b)
+    const provider = fake.providersOf('codeLens')[0].provider
+    const titles = () => provider.provideCodeLenses(a).lenses.map((l: { command: { title: string } }) => l.command.title)
+    expect(titles()).toContain('3 references')
+    b.edit('import { run } from "./a"\nrun(); run(); run()\n', 2)
+    expect(titles()).toContain('5 references')
+  })
+})

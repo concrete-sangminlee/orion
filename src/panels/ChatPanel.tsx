@@ -2123,7 +2123,10 @@ export default function ChatPanel() {
   // Update streaming stats periodically
   useEffect(() => {
     if (!isStreaming || !streamStartTime) return
+    // Reads the messages when it ticks: depending on them restarted the
+    // interval on every streamed chunk, so it never fired while text arrived.
     const interval = setInterval(() => {
+      const { messages } = useChatStore.getState()
       const lastMsg = messages[messages.length - 1]
       if (lastMsg?.role === 'assistant') {
         const tokenEstimate = Math.ceil(lastMsg.content.length / 4)
@@ -2140,7 +2143,7 @@ export default function ChatPanel() {
       }
     }, 500)
     return () => clearInterval(interval)
-  }, [isStreaming, streamStartTime, messages])
+  }, [isStreaming, streamStartTime])
 
   const allModels: ModelDef[] = [
     {

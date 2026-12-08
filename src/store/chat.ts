@@ -72,33 +72,73 @@ interface ChatStore {
 }
 
 /** Sync current messages to the active conversation in chatHistory store. */
-function syncToHistory(messages: ChatMessage[]) {
-  useChatHistoryStore.getState().syncMessages(messages)
+function syncToHistory(messages: ChatMessage[], conversationId?: string) {
+  useChatHistoryStore.getState().syncMessages(messages, conversationId)
+}
+
+/** How often a streaming reply is copied into the saved history. */
+export const STREAM_SYNC_INTERVAL_MS = 1000
+
+const MODEL_KEY = 'orion-chat-model'
+
+function loadModel(): string {
+  try {
+    return localStorage.getItem(MODEL_KEY) || 'Ollama'
+  } catch {
+    return 'Ollama'
+  }
 }
 
 export const useChatStore = create<ChatStore>((set, get) => {
-  const setMessages = (messages: ChatMessage[]) => {
+  // Saving the history serializes every conversation to localStorage, so
+  // streamed chunks are saved at most once a second, not once per token.
+  // A deferred save goes to the conversation that was active when it was
+  // scheduled, even if the user has switched to another one since.
+  let syncTimer: ReturnType<typeof setTimeout> | null = null
+  let deferred: { messages: ChatMessage[]; conversationId: string | null } | null = null
+  const flushSync = () => {
+    if (syncTimer) clearTimeout(syncTimer)
+    syncTimer = null
+    const pending = deferred
+    deferred = null
+    if (pending?.conversationId) syncToHistory(pending.messages, pending.conversationId)
+  }
+
+  const setMessages = (messages: ChatMessage[], { deferSync = false } = {}) => {
     set({ messages })
-    syncToHistory(messages)
+    if (!deferSync) {
+      if (syncTimer) clearTimeout(syncTimer)
+      syncTimer = null
+      deferred = null
+      syncToHistory(messages)
+      return
+    }
+    const conversationId = deferred?.conversationId ?? useChatHistoryStore.getState().activeConversationId
+    deferred = { messages, conversationId }
+    if (!syncTimer) syncTimer = setTimeout(flushSync, STREAM_SYNC_INTERVAL_MS)
   }
 
   /** Apply `update` to the pending turn's reply message, if the user has not deleted it. */
-  const updateReply = (replyId: string, update: (message: ChatMessage) => ChatMessage) => {
+  const updateReply = (replyId: string, update: (message: ChatMessage) => ChatMessage, opts?: { deferSync?: boolean }) => {
     const { messages } = get()
     if (!messages.some((m) => m.id === replyId)) return
-    setMessages(messages.map((m) => (m.id === replyId ? update(m) : m)))
+    setMessages(messages.map((m) => (m.id === replyId ? update(m) : m)), opts)
   }
 
   return {
     messages: [],
-    selectedModel: 'Ollama',
+    // The chosen model is kept across restarts; it used to fall back to Ollama silently.
+    selectedModel: loadModel(),
     pendingTurn: null,
     ollamaAvailable: false,
     ollamaModels: [],
 
     addMessage: (message) => setMessages([...get().messages, message]),
 
-    setModel: (model) => set({ selectedModel: model }),
+    setModel: (model) => {
+      set({ selectedModel: model })
+      try { localStorage.setItem(MODEL_KEY, model) } catch { /* storage unavailable */ }
+    },
 
     clearMessages: () => {
       get().cancelTurn()
@@ -108,7 +148,11 @@ export const useChatStore = create<ChatStore>((set, get) => {
     setOllamaStatus: (available, models) =>
       set({ ollamaAvailable: available, ollamaModels: models }),
 
-    loadMessages: (messages) => set({ messages }),
+    loadMessages: (messages) => {
+      // A reply still waiting to be saved belongs to the conversation being left.
+      flushSync()
+      set({ messages })
+    },
 
     sendTurn: ({ text, prompt, systemPrompt, replaceFrom }) => {
       const { pendingTurn, messages, selectedModel } = get()
@@ -156,7 +200,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
     appendReply: (requestId, chunk) => {
       const turn = get().pendingTurn
       if (turn?.requestId !== requestId || !turn.replyId) return
-      updateReply(turn.replyId, (m) => ({ ...m, content: m.content + chunk }))
+      updateReply(turn.replyId, (m) => ({ ...m, content: m.content + chunk }), { deferSync: true })
     },
 
     finishReply: (requestId, { content, agentName, model }) => {

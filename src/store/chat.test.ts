@@ -145,3 +145,59 @@ describe('reply routing', () => {
     expect(useChatStore.getState().messages).toEqual([])
   })
 })
+
+describe('saving a streaming reply', () => {
+  const start = () => {
+    useChatStore.getState().sendTurn({ text: 'question' })
+    return useChatStore.getState().pendingTurn!.requestId
+  }
+  const savedReply = (conversationId = useChatHistoryStore.getState().activeConversationId) =>
+    useChatHistoryStore.getState().conversations.find((c) => c.id === conversationId)?.messages.at(-1)?.content
+
+  it('saves the history about once a second while chunks arrive, and at once when the reply ends', () => {
+    vi.useFakeTimers()
+    try {
+      const id = start()
+      const { beginReply, appendReply, finishReply } = useChatStore.getState()
+      beginReply(id)
+      const setItem = vi.spyOn(Storage.prototype, 'setItem')
+      for (let i = 0; i < 50; i++) appendReply(id, 'x')
+      expect(setItem).not.toHaveBeenCalled()
+      expect(useChatStore.getState().messages.at(-1)?.content).toBe('x'.repeat(50))
+      vi.advanceTimersByTime(1000)
+      expect(setItem).toHaveBeenCalledTimes(1)
+      expect(savedReply()).toBe('x'.repeat(50))
+      finishReply(id, { content: 'final' })
+      expect(savedReply()).toBe('final')
+      setItem.mockRestore()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('saves streamed text to the conversation it belongs to after a switch', () => {
+    vi.useFakeTimers()
+    try {
+      const first = useChatHistoryStore.getState().activeConversationId!
+      const id = start()
+      useChatStore.getState().beginReply(id)
+      useChatStore.getState().appendReply(id, 'streamed')
+      const second = useChatHistoryStore.getState().createConversation()
+      useChatStore.getState().loadMessages([])
+      vi.advanceTimersByTime(1000)
+      expect(savedReply(first)).toBe('streamed')
+      expect(useChatHistoryStore.getState().conversations.find((c) => c.id === second)?.messages).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('chosen model', () => {
+  it('is kept across restarts', async () => {
+    useChatStore.getState().setModel('Claude Sonnet 5.5')
+    vi.resetModules()
+    const { useChatStore: fresh } = await import('./chat')
+    expect(fresh.getState().selectedModel).toBe('Claude Sonnet 5.5')
+  })
+})

@@ -59,7 +59,8 @@ interface ChatHistoryStore {
   switchConversation: (id: string) => void
   deleteConversation: (id: string) => void
   renameConversation: (id: string, title: string) => void
-  syncMessages: (messages: ChatMessage[]) => void
+  /** Store `messages` as the conversation `conversationId` (default: the active one). */
+  syncMessages: (messages: ChatMessage[], conversationId?: string) => void
   getActiveConversation: () => Conversation | undefined
 
   /* ── Search ───────────────────────────────────────── */
@@ -258,8 +259,8 @@ export const useChatHistoryStore = create<ChatHistoryStore>((set, get) => ({
     })
   },
 
-  syncMessages: (messages) => {
-    const { activeConversationId } = get()
+  syncMessages: (messages, conversationId) => {
+    const activeConversationId = conversationId ?? get().activeConversationId
     if (!activeConversationId) return
 
     set((state) => {
