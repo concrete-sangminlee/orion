@@ -193,7 +193,9 @@ export default function SearchPanel() {
   const [activeMatchIndex, setActiveMatchIndex] = useState(-1)
   const inputRef = useRef<HTMLInputElement>(null)
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const handleSearchRef = useRef<() => void>(() => {})
+  const handleSearchRef = useRef<(opts?: { remember?: boolean }) => void>(() => {})
+  // Each search gets a number; an answer to an older one arriving late is dropped.
+  const searchSeqRef = useRef(0)
   const historyDropdownRef = useRef<HTMLDivElement>(null)
   const resultsContainerRef = useRef<HTMLDivElement>(null)
   const { openFile } = useEditorStore()
@@ -213,6 +215,11 @@ export default function SearchPanel() {
     })
     return flat
   }, [results])
+
+  // A search scheduled by typing must not run after the panel is gone.
+  useEffect(() => () => {
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current)
+  }, [])
 
   // Focus input on Ctrl+Shift+F
   useEffect(() => {
@@ -253,17 +260,21 @@ export default function SearchPanel() {
     return () => window.removeEventListener('keydown', handler)
   }, [flatMatches, activeMatchIndex])
 
-  const handleSearch = useCallback(async () => {
+  const handleSearch = useCallback(async ({ remember = true }: { remember?: boolean } = {}) => {
     if (!query.trim() || !rootPath) return
+    const seq = ++searchSeqRef.current
+    const isCurrent = () => seq === searchSeqRef.current
     setSearching(true)
     setActiveMatchIndex(-1)
 
-    // Save to search history
-    setSearchHistory(prev => {
-      const updated = addToHistory(prev, query)
-      saveSearchHistory(updated)
-      return updated
-    })
+    // Searches run while typing are not history; Enter and the other explicit ones are.
+    if (remember) {
+      setSearchHistory(prev => {
+        const updated = addToHistory(prev, query)
+        saveSearchHistory(updated)
+        return updated
+      })
+    }
 
     const flags: SearchFlags = { caseSensitive, regex: useRegex, wholeWord }
     const filters = { include: splitPatterns(includePattern), exclude: splitPatterns(excludePattern), extensions: [...selectedChips] }
@@ -276,6 +287,7 @@ export default function SearchPanel() {
         // Filters go to the main process so they apply before its result limit.
         ;({ matches, truncated } = await window.api.searchFiles(rootPath, query, { ...flags, ...filters }))
       }
+      if (!isCurrent()) return
 
       // Group by file
       const grouped = new Map<string, GroupedResult>()
@@ -291,6 +303,7 @@ export default function SearchPanel() {
       setSearchError(null)
       setExpanded(new Set(groupedResults.map((r) => r.filePath)))
     } catch (err) {
+      if (!isCurrent()) return
       setResults([])
       setSearchSpec(null)
       setSearchError(ipcErrorMessage(err))
@@ -684,7 +697,7 @@ export default function SearchPanel() {
                     if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current)
                     if (e.target.value.trim()) {
                       searchDebounceRef.current = setTimeout(() => {
-                        handleSearchRef.current()
+                        handleSearchRef.current({ remember: false })
                       }, 500)
                     }
                   }}

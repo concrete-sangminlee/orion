@@ -4,6 +4,18 @@ import { useToastStore } from '@/store/toast'
 import { useFileHistoryStore } from '@/store/fileHistory'
 import { ipcErrorMessage, writeFileChecked } from '@/utils/ipcResult'
 import { canAutoSave, needsSaveLocation } from '@/utils/saveGuards'
+import { useFileStore } from '@/store/files'
+import { openWorkspaceFolder } from '@/workspace/opener'
+
+/** Whether `filePath` lies inside `folder` (either separator, case-insensitive on Windows drive paths). */
+function isInside(filePath: string, folder: string): boolean {
+  const norm = (p: string) => {
+    const n = p.replace(/\\/g, '/').replace(/\/+$/, '')
+    return /^[A-Za-z]:\//.test(n) ? n.toLowerCase() : n
+  }
+  const f = norm(folder)
+  return norm(filePath).startsWith(`${f}/`)
+}
 
 // ── Types ──────────────────────────────────────────────
 export type AutoSaveMode = 'off' | 'afterDelay' | 'onFocusChange' | 'onWindowChange'
@@ -86,10 +98,15 @@ function contentHash(text: string): string {
   return `${text.length}:${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}`
 }
 
+/** What each recovery copy last held, so an unchanged buffer is not serialized again. */
+const lastStored = new Map<string, string>()
+
 /** Store file content for crash recovery. Limits to MAX_RECOVERY_FILES entries. */
 function storeRecovery(filePath: string, content: string) {
   const key = recoveryKey(filePath)
   const index = getRecoveryIndex()
+  // The copy is still there and holds this text (an evicted or discarded one is not).
+  if (index[filePath] && lastStored.get(filePath) === content) return
 
   const getRecoveryTimestamp = (path: string, recoveryKey: string): number | null => {
     try {
@@ -134,7 +151,9 @@ function storeRecovery(filePath: string, content: string) {
   setRecoveryIndex(index)
 
   try {
-    localStorage.setItem(key, JSON.stringify({ path: filePath, content, timestamp: Date.now() }))
+    const root = useFileStore.getState().rootPath
+    localStorage.setItem(key, JSON.stringify({ path: filePath, content, timestamp: Date.now(), ...(root ? { root } : {}) }))
+    lastStored.set(filePath, content)
   } catch {
     // localStorage full – silently skip
   }
@@ -142,6 +161,7 @@ function storeRecovery(filePath: string, content: string) {
 
 /** Clear the recovery entry for a file (its buffer was saved or discarded). */
 export function clearRecovery(filePath: string) {
+  lastStored.delete(filePath)
   const index = getRecoveryIndex()
   if (index[filePath]) {
     delete index[filePath]
@@ -179,6 +199,8 @@ export interface RecoveryEntry {
   timestamp: number
   /** Fingerprint of the buffer's clean (on-disk) content when the edits began, if known. */
   baseHash?: string
+  /** The workspace folder that was open when the edits were made, if any. */
+  root?: string
 }
 
 /** Check for any pending recovery entries. Returns array of recoverable files. */
@@ -190,9 +212,9 @@ export function getRecoveryEntries(): RecoveryEntry[] {
     try {
       const raw = localStorage.getItem(key)
       if (raw) {
-        const { path, content, timestamp } = JSON.parse(raw) as RecoveryEntry
+        const { path, content, timestamp, root } = JSON.parse(raw) as RecoveryEntry
         const baseHash = localStorage.getItem(baseKey(key)) ?? undefined
-        entries.push({ path, content, timestamp, baseHash })
+        entries.push({ path, content, timestamp, baseHash, ...(typeof root === 'string' && root ? { root } : {}) })
       } else {
         // Stale index entry
         removeEntry(key)
@@ -223,6 +245,13 @@ export function clearAllRecovery() {
  */
 export async function restoreRecoveryEntries(entries: RecoveryEntry[]): Promise<void> {
   const failures: string[] = []
+  // At launch no folder is open, and files can only be read inside one: reopen
+  // the folder the edits were made in (one the user already chose, so the main
+  // process allows it). A folder the user opened since is left as it is.
+  if (!useFileStore.getState().rootPath) {
+    const root = entries.find((e) => e.root && isInside(e.path, e.root))?.root
+    if (root) await openWorkspaceFolder(root)
+  }
   for (const entry of entries) {
     const name = entry.path.split(/[\\/]/).pop() || entry.path
     let language = guessLanguage(name)
@@ -283,6 +312,24 @@ function emitAutoSaved() {
   window.dispatchEvent(new CustomEvent('orion:auto-saved'))
 }
 
+// ── Failures ────────────────────────────────────────
+// A failed auto-save used to be silent, so edits to a file the app can no
+// longer write (its folder was closed, it became read-only) were never saved
+// and nobody knew. Each file's failure is reported once, until it saves again.
+const reportedFailures = new Map<string, string>()
+
+function reportSaveFailure(filePath: string, err: unknown) {
+  const message = ipcErrorMessage(err)
+  if (reportedFailures.get(filePath) === message) return
+  reportedFailures.set(filePath, message)
+  const name = filePath.split(/[\\/]/).pop() || filePath
+  useToastStore.getState().addToast({ type: 'error', message: `Auto-save could not write ${name}: ${message}` })
+}
+
+function saveSucceeded(filePath: string) {
+  reportedFailures.delete(filePath)
+}
+
 // ── Perform save for a single file ──────────────────
 async function performSave(filePath: string, content: string) {
   // Re-check at fire time: the file may have changed on disk since the save
@@ -292,14 +339,16 @@ async function performSave(filePath: string, content: string) {
     // Take auto-save snapshot (throttled to 5 min intervals in the store)
     useFileHistoryStore.getState().addSnapshot(filePath, content, 'Auto-saved')
     await writeFileChecked(filePath, content, 'Auto-save')
+    saveSucceeded(filePath)
     // Edits typed while the write was in flight are still unsaved.
     const current = useEditorStore.getState().openFiles.find((f) => f.path === filePath)
     if (current && current.content !== content) return
     useEditorStore.getState().markSaved(filePath)
     clearRecovery(filePath)
     emitAutoSaved()
-  } catch {
-    // Save failed – recovery backup is still in place
+  } catch (err) {
+    // The recovery copy is still in place.
+    reportSaveFailure(filePath, err)
   }
 }
 
@@ -315,10 +364,15 @@ async function saveAllModified() {
     modified.map(async (f) => {
       try {
         await writeFileChecked(f.path, f.content, `Auto-save ${f.name}`)
+        saveSucceeded(f.path)
+        // Edits typed while the write was in flight are still unsaved.
+        if (useEditorStore.getState().openFiles.find((o) => o.path === f.path)?.content !== f.content) return
         markSaved(f.path)
         clearRecovery(f.path)
         savedCount++
-      } catch {}
+      } catch (err) {
+        reportSaveFailure(f.path, err)
+      }
     })
   )
 
@@ -327,11 +381,14 @@ async function saveAllModified() {
 
 // ── Recovery backup interval (every 5 seconds for modified files) ──
 const RECOVERY_INTERVAL = 5000
+/** Pause in typing after which a changed buffer's recovery copy is written. */
+const RECOVERY_DEBOUNCE = 1000
 
 // ── Hook ──────────────────────────────────────────────
 export function useAutoSave() {
   const settingsRef = useRef<AutoSaveSettings>(getAutoSaveSettings())
   const delayTimerRefs = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+  const recoveryTimerRefs = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
 
   // Re-read settings when they change
   useEffect(() => {
@@ -364,8 +421,19 @@ export function useAutoSave() {
 
   // ── afterDelay: called from EditorPanel on content change ──
   const scheduleAutoSave = useCallback((filePath: string, content: string) => {
-    // Always store recovery backup immediately on change
-    storeRecovery(filePath, content)
+    // The first change is copied at once; further changes while typing are
+    // copied once it pauses. Serializing the whole buffer to localStorage on
+    // every keystroke made large files stutter.
+    const recoveryTimers = recoveryTimerRefs.current
+    const pending = recoveryTimers.get(filePath)
+    if (pending) clearTimeout(pending)
+    else storeRecovery(filePath, content)
+    recoveryTimers.set(filePath, setTimeout(() => {
+      recoveryTimers.delete(filePath)
+      // Saved or discarded meanwhile: no copy to keep.
+      if (useEditorStore.getState().openFiles.find((f) => f.path === filePath)?.isModified === false) return
+      storeRecovery(filePath, content)
+    }, RECOVERY_DEBOUNCE))
 
     const { autoSaveMode, autoSaveDelay } = settingsRef.current
     if (autoSaveMode !== 'afterDelay') return
@@ -416,11 +484,13 @@ export function useAutoSave() {
   // Clean up timer on unmount
   useEffect(() => {
     const timers = delayTimerRefs.current
+    const recoveryTimers = recoveryTimerRefs.current
     return () => {
-      for (const timer of timers.values()) {
+      for (const timer of [...timers.values(), ...recoveryTimers.values()]) {
         clearTimeout(timer)
       }
       timers.clear()
+      recoveryTimers.clear()
     }
   }, [])
 

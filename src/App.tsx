@@ -23,6 +23,7 @@ import { ipcErrorMessage } from '@/utils/ipcResult'
 import { openFileInEditor } from '@/utils/openFileInEditor'
 import { runCommand } from '@/commands/registry'
 import { PALETTE_MODES, type PaletteMode } from '@/commands/appCommands'
+import { setWorkspaceOpener } from '@/workspace/opener'
 import { useCommandBridges } from '@/commands/useCommandBridges'
 import { appShortcutCommand, listenForChords } from '@/commands/shortcuts'
 import { migrateLegacyApiKeys } from '@/utils/apiKeys'
@@ -336,11 +337,19 @@ export default function App() {
     try {
       const tree = await window.api.openWorkspace(folderPath)
       await applyWorkspaceTree(folderPath, tree, successMessage)
+      return true
     } catch (err) {
       // Keep the current workspace; an unreadable folder must not look like an empty one.
       useToastStore.getState().addToast({ type: 'error', message: `Could not open folder: ${ipcErrorMessage(err)}` })
+      return false
     }
   }, [applyWorkspaceTree])
+
+  // Crash recovery reopens the folder its edits were made in through this.
+  useEffect(() => {
+    setWorkspaceOpener(openWorkspacePath)
+    return () => setWorkspaceOpener(null)
+  }, [openWorkspacePath])
 
   const promptOpenWorkspace = useCallback(async () => {
     const folderPath = await window.api?.openFolder?.()

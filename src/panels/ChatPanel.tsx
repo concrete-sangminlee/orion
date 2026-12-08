@@ -20,6 +20,7 @@ import { useSettingsStore } from '@/store/settings'
 import { getCurrentContext, buildSystemPrompt, getContextSummary, type CodeContext } from '@/utils/codeContext'
 import { getLanguageId } from '@/utils/fileTypes'
 import { ipcErrorMessage, writeFileChecked } from '@/utils/ipcResult'
+import { confirmOverwriteIfChangedOnDisk, needsSaveLocation } from '@/utils/saveGuards'
 import { REVIEW_PROMPT } from '@/documents/commands'
 
 /* ── Model definitions ─────────────────────────────────── */
@@ -323,8 +324,10 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   const [copied, setCopied] = useState(false)
   const [applied, setApplied] = useState(false)
   const [showDiffPreview, setShowDiffPreview] = useState(false)
-  const { openFiles, activeFilePath, updateFileContent } = useEditorStore()
-  const { addToast } = useToastStore()
+  const activeFilePath = useEditorStore((s) => (s.openFiles.some((f) => f.path === s.activeFilePath) ? s.activeFilePath : null))
+  // Only the diff preview needs the buffer; without it, typing does not re-render every code block.
+  const previewContent = useEditorStore((s) => (showDiffPreview ? s.openFiles.find((f) => f.path === s.activeFilePath)?.content ?? '' : ''))
+  const addToast = useToastStore((s) => s.addToast)
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(code)
@@ -333,8 +336,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   }
 
   const handleApplyClick = () => {
-    const activeFile = openFiles.find((f) => f.path === activeFilePath)
-    if (!activeFile || !activeFilePath) {
+    if (!activeFilePath) {
       addToast({ type: 'error', message: 'No file open to apply code' })
       return
     }
@@ -342,27 +344,36 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   }
 
   const handleApplyConfirm = async () => {
-    if (!activeFilePath) return
-    updateFileContent(activeFilePath, code)
-    try {
-      await writeFileChecked(activeFilePath, code, 'Apply code')
-      const filename = activeFilePath.split(/[\\/]/).pop() || activeFilePath
+    const editor = useEditorStore.getState()
+    const file = editor.openFiles.find((f) => f.path === editor.activeFilePath)
+    if (!file) return
+    const filename = file.name || file.path.split(/[\\/]/).pop() || file.path
+    // Writing over a version that changed on disk needs the same consent as Save.
+    if (!needsSaveLocation(file.path) && !confirmOverwriteIfChangedOnDisk(file)) return
+    editor.updateFileContent(file.path, code)
+    if (needsSaveLocation(file.path)) {
+      // An untitled buffer has no file yet; Save asks where it goes.
+      addToast({ type: 'success', message: `Code applied to ${filename} (not saved yet)` })
+    } else {
+      try {
+        await writeFileChecked(file.path, code, 'Apply code')
+      } catch (err: unknown) {
+        // The buffer keeps the applied code and stays marked unsaved.
+        addToast({ type: 'error', message: err instanceof Error ? err.message : 'Failed to apply code' })
+        return
+      }
+      // Edits typed while the write was in flight are still unsaved.
+      const now = useEditorStore.getState().openFiles.find((f) => f.path === file.path)
+      if (now?.content === code) useEditorStore.getState().markSaved(file.path)
       addToast({ type: 'success', message: `Code applied to ${filename}` })
-      setApplied(true)
-      setShowDiffPreview(false)
-      setTimeout(() => setApplied(false), 2000)
-      return
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to apply code'
-      addToast({ type: 'error', message })
-      // file was still updated in-memory
-      return
     }
+    setApplied(true)
+    setShowDiffPreview(false)
+    setTimeout(() => setApplied(false), 2000)
   }
 
   const handleInsertAtCursor = () => {
-    const activeFile = openFiles.find((f) => f.path === activeFilePath)
-    if (!activeFile || !activeFilePath) {
+    if (!activeFilePath) {
       addToast({ type: 'error', message: 'No file open to insert code' })
       return
     }
@@ -530,8 +541,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
       </div>
       {/* Diff preview panel */}
       {showDiffPreview && (() => {
-        const activeFile = openFiles.find((f) => f.path === activeFilePath)
-        const currentContent = activeFile?.content || ''
+        const currentContent = previewContent
         const currentLines = currentContent.split('\n')
         const newLines = code.split('\n')
         return (
@@ -552,7 +562,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
                   Diff Preview
                 </span>
                 <span style={{ fontSize: 9, color: 'var(--text-muted)' }}>
-                  {activeFile?.name || 'file'}
+                  {activeFilePath?.split(/[\\/]/).pop() || 'file'}
                 </span>
               </div>
               <div style={{ display: 'flex', gap: 4 }}>

@@ -397,7 +397,9 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
 
     // Cancel previous request
     if (abortRef.current) abortRef.current.abort()
-    abortRef.current = new AbortController()
+    const controller = new AbortController()
+    abortRef.current = controller
+    const versionAtRequest = model.getVersionId()
 
     const currentLine = model.getLineContent(position.lineNumber)
     const textBeforeCursor = currentLine.substring(0, position.column - 1)
@@ -467,7 +469,11 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
         maxTokens: strategy.maxTokens,
       })
 
-      if (abortRef.current?.signal.aborted) return
+      // A newer request, a caret move or an edit since the request makes this
+      // answer one for a different place: drop it rather than show it there.
+      if (controller.signal.aborted || model.getVersionId() !== versionAtRequest) return
+      const caret = editor?.getPosition()
+      if (caret && (caret.lineNumber !== position.lineNumber || caret.column !== position.column)) return
 
       if (response?.text) {
         let completionText: string = response.text
@@ -573,6 +579,7 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
 
       if (debounceRef.current) clearTimeout(debounceRef.current)
       debounceRef.current = null
+      abortRef.current?.abort()
       clear()
       clearLoadingDecoration()
       currentGhostRef.current = null
@@ -582,6 +589,7 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
     // Typing: clear the current suggestion and ask for a new one after a pause.
     const contentDisposable = editor.onDidChangeModelContent(() => {
       if (debounceRef.current) clearTimeout(debounceRef.current)
+      abortRef.current?.abort()
       clear()
       clearLoadingDecoration()
       currentGhostRef.current = null
@@ -621,7 +629,10 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
       precondition: undefined,
       run: () => {
         const store = useCompletionStore.getState()
-        if (store.ghostText && store.triggerLine && store.triggerColumn) {
+        const caret = editor.getPosition()
+        // Only accept a suggestion made for where the caret is; Tab elsewhere indents.
+        if (store.ghostText && store.triggerLine && store.triggerColumn
+          && caret?.lineNumber === store.triggerLine && caret.column === store.triggerColumn) {
           const model = editor.getModel()
           if (!model) return
 

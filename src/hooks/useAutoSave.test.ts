@@ -5,6 +5,8 @@ import { getRecoveryEntries, restoreRecoveryEntries, useAutoSave } from './useAu
 import { useEditorStore } from '@/store/editor'
 import { useToastStore } from '@/store/toast'
 import { canAutoSave } from '@/utils/saveGuards'
+import { useFileStore } from '@/store/files'
+import { setWorkspaceOpener } from '@/workspace/opener'
 
 /** Auto-save runs for files open in the editor with unsaved changes. */
 function openModifiedFiles(...paths: string[]) {
@@ -197,8 +199,10 @@ describe('useAutoSave', () => {
       for (let i = 1; i <= 10; i++) {
         result.current.scheduleAutoSave(`/workspace/file-${i}.ts`, `v${i}`)
       }
-      // Refresh the oldest path so it should not be evicted on overflow.
+      // Refresh the oldest path so it should not be evicted on overflow. Its
+      // copy is rewritten once typing in it pauses.
       result.current.scheduleAutoSave('/workspace/file-1.ts', 'v1-updated')
+      vi.advanceTimersByTime(1000)
       result.current.scheduleAutoSave('/workspace/file-11.ts', 'v11')
     })
 
@@ -356,5 +360,98 @@ describe('restoreRecoveryEntries', () => {
       'Could not restore a.ts (Refused file path: outside workspace root)',
     ])
     expect(getRecoveryEntries()).toHaveLength(1)
+  })
+
+  it('reopens the folder the edits were made in when no folder is open yet', async () => {
+    useFileStore.setState({ rootPath: '/workspace' })
+    crashWithUnsavedEdit('original', 'my edit')
+    // The next launch starts with no folder open, and reads need one.
+    useFileStore.setState({ rootPath: null })
+    const opener = vi.fn(async (root: string) => {
+      useFileStore.setState({ rootPath: root })
+      return true
+    })
+    setWorkspaceOpener(opener)
+    readFile.mockImplementation(async () => {
+      if (!useFileStore.getState().rootPath) throw new Error('No workspace root is open')
+      return { content: 'original', language: 'typescript' }
+    })
+    try {
+      await restoreRecoveryEntries(getRecoveryEntries())
+    } finally {
+      setWorkspaceOpener(null)
+      useFileStore.setState({ rootPath: null })
+    }
+    expect(opener).toHaveBeenCalledWith('/workspace')
+    expect(restored()).toMatchObject({ content: 'my edit', isModified: true })
+  })
+
+  it('leaves a folder the user opened since alone', async () => {
+    useFileStore.setState({ rootPath: '/workspace' })
+    crashWithUnsavedEdit('original', 'my edit')
+    useFileStore.setState({ rootPath: '/other' })
+    const opener = vi.fn(async () => true)
+    setWorkspaceOpener(opener)
+    readFile.mockResolvedValue({ content: 'original', language: 'typescript' })
+    try {
+      await restoreRecoveryEntries(getRecoveryEntries())
+    } finally {
+      setWorkspaceOpener(null)
+      useFileStore.setState({ rootPath: null })
+    }
+    expect(opener).not.toHaveBeenCalled()
+  })
+})
+
+describe('auto-save while typing', () => {
+  let writeFile: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    localStorage.clear()
+    writeFile = vi.fn().mockResolvedValue({ success: true })
+    ;(globalThis as unknown as { api: Record<string, unknown> }).api = { writeFile }
+    useToastStore.setState({ toasts: [] })
+    openModifiedFiles('/workspace/a.ts')
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('copies a buffer for recovery when typing starts and when it pauses, not on every keystroke', () => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem')
+    const { result } = renderHook(() => useAutoSave())
+    const copies = () => setItem.mock.calls.filter(([key]) => key.startsWith('orion-recovery-') && !key.includes('index') && !key.includes('base')).map(([, v]) => JSON.parse(v).content)
+    act(() => {
+      for (const text of ['a', 'ab', 'abc', 'abcd']) {
+        useEditorStore.getState().updateFileContent('/workspace/a.ts', text)
+        result.current.scheduleAutoSave('/workspace/a.ts', text)
+        vi.advanceTimersByTime(100)
+      }
+    })
+    expect(copies()).toEqual(['a'])
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(copies()).toEqual(['a', 'abcd'])
+    expect(getRecoveryEntries().map((e) => e.content)).toEqual(['abcd'])
+    setItem.mockRestore()
+  })
+
+  it('reports a file it cannot write once, instead of failing silently', async () => {
+    writeFile.mockResolvedValue({ success: false, error: 'outside workspace root' })
+    const { result } = renderHook(() => useAutoSave())
+    for (const text of ['x', 'xy']) {
+      useEditorStore.getState().updateFileContent('/workspace/a.ts', text)
+      act(() => { result.current.scheduleAutoSave('/workspace/a.ts', text) })
+      await act(async () => {
+        vi.advanceTimersByTime(1000)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+    }
+    expect(writeFile).toHaveBeenCalledTimes(2)
+    const errors = useToastStore.getState().toasts.filter((t) => t.type === 'error').map((t) => t.message)
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toMatch(/^Auto-save could not write a\.ts: .*outside workspace root/)
   })
 })

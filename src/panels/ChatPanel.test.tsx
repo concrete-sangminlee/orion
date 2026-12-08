@@ -172,4 +172,45 @@ describe('ChatPanel', () => {
     expect(sentChats()).toHaveLength(1)
     expect(toastMessages()).toContain('Wait for the current reply to finish, or stop it')
   })
+
+  describe('Apply on a code block', () => {
+    const writeFile = vi.fn()
+    const reply = '```ts\nexport const answer = 43\n```'
+
+    async function applyReply() {
+      useChatStore.setState({ messages: [{ id: 'm1', role: 'assistant', content: reply, timestamp: 1 }] })
+      window.api = { ...window.api, writeFile } as unknown as typeof window.api
+      render(<ChatPanel />)
+      fireEvent.click(screen.getByTitle('Apply code to active file (shows diff preview)'))
+      await act(async () => { fireEvent.click(screen.getByText('Confirm Apply')) })
+    }
+
+    beforeEach(() => {
+      writeFile.mockReset()
+      writeFile.mockResolvedValue({ success: true })
+    })
+
+    it('writes the code and leaves the tab saved', async () => {
+      await applyReply()
+      expect(writeFile).toHaveBeenCalledWith('/w/src/app.ts', 'export const answer = 43')
+      expect(useEditorStore.getState().openFiles[0]).toMatchObject({ content: 'export const answer = 43', isModified: false })
+    })
+
+    it('asks before writing over a version that changed on disk, and does nothing if declined', async () => {
+      useEditorStore.setState({ openFiles: [{ ...useEditorStore.getState().openFiles[0], hasExternalChange: true }] })
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+      await applyReply()
+      expect(confirm).toHaveBeenCalled()
+      expect(writeFile).not.toHaveBeenCalled()
+      expect(useEditorStore.getState().openFiles[0].content).toBe('export const answer = 42\n')
+      confirm.mockRestore()
+    })
+
+    it('keeps the code in the buffer, unsaved, when the write fails', async () => {
+      writeFile.mockResolvedValue({ success: false, error: 'disk full' })
+      await applyReply()
+      expect(useEditorStore.getState().openFiles[0]).toMatchObject({ content: 'export const answer = 43', isModified: true })
+    })
+  })
 })
+
