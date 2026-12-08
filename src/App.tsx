@@ -58,6 +58,7 @@ const DiffEditor = React.lazy(() => import('./components/DiffEditor'))
 const SettingsModal = React.lazy(() => import('./components/SettingsModal'))
 const KeyboardShortcuts = React.lazy(() => import('./components/KeyboardShortcuts'))
 const AboutDialog = React.lazy(() => import('./components/AboutDialog'))
+const TaxCalculatorDialog = React.lazy(() => import('./components/TaxCalculatorDialog'))
 const SnippetManager = React.lazy(() => import('@/components/SnippetManager'))
 
 /** Workspace trust key prefix in localStorage */
@@ -170,6 +171,7 @@ export default function App() {
   const [palette, setPalette] = useState<{ mode: PaletteMode; request: number }>({ mode: 'files', request: 0 })
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [aboutOpen, setAboutOpen] = useState(false)
+  const [taxOpen, setTaxOpen] = useState(false)
   const [snippetsOpen, setSnippetsOpen] = useState(false)
   const [sidebarVisible, setSidebarVisible] = useState(initialLayout.sidebarVisible)
   const [bottomVisible, setBottomVisible] = useState(initialLayout.bottomVisible)
@@ -606,6 +608,7 @@ export default function App() {
       'orion:keyboard-shortcuts': () => openModal(setShortcutsOpen),
       'orion:toggle-zen-mode': () => toggleZenMode(),
       'orion:about': () => openModal(setAboutOpen),
+      'orion:tax-calculator': () => openModal(setTaxOpen),
       'orion:open-snippets': () => openModal(setSnippetsOpen),
       'orion:show-explorer': () => { setSidebarVisible(true); setActiveView('explorer') },
       'orion:show-search': () => { setSidebarVisible(true); setActiveView('search') },
@@ -682,6 +685,7 @@ export default function App() {
         if (settingsOpen) { e.preventDefault(); closeModal(setSettingsOpen); return }
         if (shortcutsOpen) { e.preventDefault(); closeModal(setShortcutsOpen); return }
         if (aboutOpen) { e.preventDefault(); closeModal(setAboutOpen); return }
+        if (taxOpen) { e.preventDefault(); closeModal(setTaxOpen); return }
         if (snippetsOpen) { e.preventDefault(); closeModal(setSnippetsOpen); return }
         if (paletteOpen) { e.preventDefault(); closeModal(setPaletteOpen); return }
         if (zenMode) { e.preventDefault(); toggleZenMode(); return }
@@ -693,7 +697,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [zenMode, toggleZenMode, settingsOpen, shortcutsOpen, aboutOpen, snippetsOpen, paletteOpen, closeModal])
+  }, [zenMode, toggleZenMode, settingsOpen, shortcutsOpen, aboutOpen, taxOpen, snippetsOpen, paletteOpen, closeModal])
 
   // Ctrl+K chords (Ctrl+K Ctrl+S shortcuts, Ctrl+K S save all, Ctrl+K Z zen,
   // Ctrl+K Ctrl+O open folder). The second key is theirs alone: Ctrl+K
@@ -1089,6 +1093,12 @@ export default function App() {
       {aboutOpen && (
         <Suspense fallback={null}>
           <AboutDialog open={aboutOpen} onClose={() => closeModal(setAboutOpen)} />
+        </Suspense>
+      )}
+
+      {taxOpen && (
+        <Suspense fallback={null}>
+          <TaxCalculatorDialog open={taxOpen} onClose={() => closeModal(setTaxOpen)} />
         </Suspense>
       )}
 

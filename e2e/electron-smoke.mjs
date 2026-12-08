@@ -432,6 +432,19 @@ try {
     'settings are stored by the main process and kept on disk',
   )
 
+  // 세무 계산기: opened as the palette command does, computed in the bundled renderer.
+  await win.evaluate(() => window.dispatchEvent(new CustomEvent('orion:tax-calculator')))
+  const taxDialog = win.getByRole('dialog', { name: '세무 계산기' })
+  await taxDialog.waitFor({ timeout: 10_000 })
+  await taxDialog.getByLabel('귀속연도').fill('2026')
+  await taxDialog.getByLabel('과세표준').fill('50000000')
+  await taxDialog.getByRole('button', { name: '계산' }).click()
+  const taxHeadline = await taxDialog.getByTestId('tax-headline').textContent()
+  check(taxHeadline === '6,240,000원', `the tax calculator computes 종합소득세 in the app (${taxHeadline})`)
+  await win.keyboard.press('Escape')
+  await taxDialog.waitFor({ state: 'detached', timeout: 5_000 })
+  check(true, 'Escape closes the tax calculator')
+
   check(cspViolations.length === 0, `no Content-Security-Policy violations${cspViolations.length ? `: ${cspViolations.slice(0, 3).join(' | ')}` : ''}`)
   check(remoteRequests.length === 0, `renderer loaded nothing from the network${remoteRequests.length ? `: ${[...new Set(remoteRequests)].slice(0, 3).join(', ')}` : ''}`)
   check(pageErrors.length === 0, `no uncaught renderer errors${pageErrors.length ? `: ${pageErrors.join(' | ')}` : ''}`)
