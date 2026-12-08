@@ -13,7 +13,7 @@ import {
   readConfig,
 } from '../utils.js';
 import { commandHeader, divider, keyValue, statusLine, palette } from '../ui.js';
-import { jsonOutput } from '../pipeline.js';
+import { jsonOutput, writeJson } from '../pipeline.js';
 
 // ─── ESM compatibility ──────────────────────────────────────────────────────
 
@@ -136,7 +136,7 @@ export async function versionCommand(options: {
     };
     // One JSON document: `--json` is the global pipeline flag too, and a
     // second envelope after this one made the output unparseable.
-    console.log(JSON.stringify(data, null, 2));
+    writeJson(data, 2);
     return;
   }
 

@@ -17,6 +17,21 @@ export function setPipelineOptions(opts: Partial<PipelineOptions>) {
   pipelineOpts = { ...pipelineOpts, ...opts };
 }
 
+/**
+ * With --json, stdout carries only JSON. Most commands also print headers and
+ * tables with console.log, which made `orion --json todo | jq` fail; the CLI
+ * sends that output to stderr instead, where it is still seen.
+ */
+export function sendHumanOutputToStderr(): void {
+  console.log = (...args: unknown[]) => console.error(...args);
+  console.info = (...args: unknown[]) => console.error(...args);
+}
+
+/** Write one JSON document to stdout (the only thing on stdout under --json). */
+export function writeJson(value: unknown, indent?: number): void {
+  process.stdout.write(`${JSON.stringify(value, null, indent)}\n`);
+}
+
 // The command being run, for cost and usage records (set before each action).
 let activeCommandName = 'unknown';
 
@@ -34,6 +49,6 @@ export function getPipelineOptions(): PipelineOptions {
 
 export function jsonOutput(type: string, data: any) {
   if (pipelineOpts.json) {
-    console.log(JSON.stringify({ type, data, timestamp: new Date().toISOString() }));
+    writeJson({ type, data, timestamp: new Date().toISOString() });
   }
 }

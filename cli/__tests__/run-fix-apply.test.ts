@@ -46,7 +46,8 @@ beforeEach(() => {
   setPipelineOptions({ yes: true, dryRun: false, json: false, quiet: false });
   logs = [];
   vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { logs.push(args.join(' ')); });
-  vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+  // JSON documents go straight to stdout (see jsonOutput).
+  vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => { logs.push(String(chunk).trimEnd()); return true });
   vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
 });
 
