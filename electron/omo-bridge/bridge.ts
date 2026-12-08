@@ -1,5 +1,6 @@
 import type { OmoBridgeMessage, OmoEvent } from './protocol'
 import type { Agent } from '../../shared/types'
+import { PrivacyBlockedError } from '../privacy/gate'
 import { ASSISTANT_AGENT_ID, callAI, callAIStreaming, canRespond, checkOllama, setCustomPrompts, type ChatMessage } from './ai-client'
 
 let messageHandler: ((event: OmoEvent) => void) | null = null
@@ -85,8 +86,8 @@ async function handleWithAI({ message, model, requestId, history, systemPrompt }
         emit({ type: 'chat-stream', payload: { ...tagged(requestId), status: 'chunk', content: chunk } })
       }, options)
     } catch (streamErr: any) {
-      // A cancelled turn is not retried
-      if (signal.aborted) throw streamErr
+      // A cancelled or refused turn is not retried
+      if (signal.aborted || streamErr instanceof PrivacyBlockedError) throw streamErr
       console.log('[OMO] Streaming failed, falling back to non-streaming:', streamErr.message)
       result = await callAI(model, message, apiKeys, messageHandler, options)
     }
@@ -95,6 +96,11 @@ async function handleWithAI({ message, model, requestId, history, systemPrompt }
   } catch (err: any) {
     // Cancelled: cancelInFlight() already ended the stream
     if (signal.aborted) return
+    if (err instanceof PrivacyBlockedError) {
+      emit({ type: 'chat-stream', payload: { ...tagged(requestId), status: 'end' } })
+      chatResponse(requestId, err.message, 'System', 'System')
+      return
+    }
     console.error('[OMO] error:', err)
     chatResponse(
       requestId,

@@ -9,6 +9,7 @@ import { killAllTerminals } from './terminal/manager'
 import { registerSettingsHandlers } from './ipc/settings'
 import { registerOmoHandlers } from './ipc/omo'
 import { registerInlineEditHandlers } from './ai/inline-edit'
+import { registerPrivacyHandlers } from './ipc/privacy'
 import { registerGitHandlers } from './ipc/git'
 import { registerWorkspaceHandlers } from './ipc/workspace'
 import { registerFileOperationHandlers } from './ipc/file-operations'
@@ -711,6 +712,8 @@ function registerIpcHandlers() {
   registerFilesystemHandlers(() => mainWindow)
   registerTerminalHandlers()
   registerSettingsHandlers()
+  // Before the AI handlers: their requests go through the privacy gate.
+  registerPrivacyHandlers()
   registerOmoHandlers(() => mainWindow)
   registerInlineEditHandlers()
   registerGitHandlers()

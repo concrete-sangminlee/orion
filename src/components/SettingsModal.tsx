@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import { X, Check, Eye, EyeOff, Sparkles, Code, Palette, Plus, Trash2, Terminal, Keyboard, Settings, User, Download, Upload, Pencil, Copy, FileText, Info, RotateCcw } from 'lucide-react'
+import { X, Check, Eye, EyeOff, ShieldCheck, Sparkles, Code, Palette, Plus, Trash2, Terminal, Keyboard, Settings, User, Download, Upload, Pencil, Copy, FileText, Info, RotateCcw } from 'lucide-react'
 import { useThemeStore } from '@/store/theme'
 import { useWorkspaceStore, DEFAULT_WORKSPACE_SETTINGS } from '@/store/workspace'
 import { useFileStore } from '@/store/files'
@@ -15,6 +15,7 @@ import {
 import { cleanApiKeyInput, saveApiKeys } from '@/utils/apiKeys'
 import { ipcErrorMessage } from '@/utils/ipcResult'
 import { PROJECT_LINKS } from '@/utils/projectLinks'
+import PrivacySettingsPanel from './PrivacySettingsPanel'
 
 interface Props {
   open: boolean
@@ -32,7 +33,7 @@ const providers = [
 const DEFAULT_SYSTEM_PROMPT = 'You are Orion AI by Bebut, an expert coding assistant integrated into a code editor IDE. You help with code analysis, debugging, feature implementation, and code explanations. Be concise and helpful. Use markdown formatting for code blocks. Respond in the same language the user uses.'
 const DEFAULT_USER_TEMPLATE = '{message}'
 
-type CategoryId = 'general' | 'editor' | 'ai' | 'appearance' | 'terminal' | 'files' | 'shortcuts' | 'profiles' | 'about'
+type CategoryId = 'general' | 'editor' | 'ai' | 'privacy' | 'appearance' | 'terminal' | 'files' | 'shortcuts' | 'profiles' | 'about'
 
 const FONT_FAMILIES = [
   'Cascadia Code',
@@ -198,6 +199,7 @@ const categories: { id: CategoryId; label: string; icon: React.ReactNode }[] = [
   { id: 'general', label: 'General', icon: <Settings size={15} /> },
   { id: 'editor', label: 'Editor', icon: <Code size={15} /> },
   { id: 'ai', label: 'AI / Models', icon: <Sparkles size={15} /> },
+  { id: 'privacy', label: '개인정보 보호', icon: <ShieldCheck size={15} /> },
   { id: 'appearance', label: 'Appearance', icon: <Palette size={15} /> },
   { id: 'terminal', label: 'Terminal', icon: <Terminal size={15} /> },
   { id: 'files', label: 'Files', icon: <FileText size={15} /> },
@@ -1194,6 +1196,8 @@ if (a === b && c >= d) {
 
             {/* ---- PROFILES ---- */}
             {activeCategory === 'profiles' && <ProfilesPanel onProfileSwitched={loadStoredSettings} />}
+
+            {activeCategory === 'privacy' && <PrivacySettingsPanel />}
 
             {/* ---- KEYBOARD SHORTCUTS ---- */}
             {activeCategory === 'shortcuts' && (

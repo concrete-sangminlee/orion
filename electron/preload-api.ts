@@ -31,6 +31,7 @@ import type {
   OmoPrompts,
   InlineCompletionRequest,
   InlineEditRequest,
+  PrivacySettings,
   ApiKeyPatch,
   TaskRunArgs,
   TerminalShellOptions,
@@ -258,6 +259,10 @@ export function createElectronApi(ipc: IpcRendererLike, host?: PreloadHost) {
     omoSetPrompts: (prompts: OmoPrompts) => invoke('omo:set-prompts', prompts),
     aiComplete: (request: InlineCompletionRequest) => invoke('ai:complete', request),
     aiEdit: (request: InlineEditRequest) => invoke('ai:edit', request),
+    privacyGetSettings: () => invoke('privacy:get-settings'),
+    privacySetSettings: (settings: PrivacySettings) => invoke('privacy:set-settings', settings),
+    privacyRecentTransmissions: (limit: number) => invoke('privacy:recent-transmissions', limit),
+    privacyPreview: (text: string) => invoke('privacy:preview', text),
     onOmoMessage: (callback: (...args: IpcEventArgs<'omo:message'>) => void) => subscribe('omo:message', callback),
 
     // =====================================================================
