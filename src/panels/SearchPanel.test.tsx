@@ -307,3 +307,33 @@ describe('F4 navigation', () => {
     expect(opened()).toEqual(['/w/a.ts', '/w/b.ts', '/w/a.ts', '/w/b.ts'])
   })
 })
+
+describe('Search while typing', () => {
+  it('shows the results of the latest query even when an older search answers last', async () => {
+    disk = { '/w/a.ts': 'alpha\n', '/w/b.ts': 'beta\n' }
+    let answerOld!: () => void
+    api.searchFiles.mockImplementationOnce(() => new Promise<FileSearchResult>((resolve) => { answerOld = () => resolve(listOnDisk('alpha')) }))
+    const input = screen.getByPlaceholderText('Search in files...')
+    fireEvent.change(input, { target: { value: 'alpha' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(api.searchFiles).toHaveBeenCalledTimes(1))
+    await searchFor('beta')
+    await act(async () => { answerOld() })
+    expect(screen.queryByText('alpha')).toBeNull()
+    expect(screen.getAllByText(/beta/).length).toBeGreaterThan(0)
+  })
+
+  it('keeps searches run by the typing pause out of the history', async () => {
+    vi.useFakeTimers()
+    try {
+      searchResult = { matches: [], truncated: false }
+      const input = screen.getByPlaceholderText('Search in files...')
+      fireEvent.change(input, { target: { value: 'partial' } })
+      await act(async () => { vi.advanceTimersByTime(600) })
+      expect(api.searchFiles).toHaveBeenCalledTimes(1)
+      expect(localStorage.getItem('orion-search-history') ?? '').not.toContain('partial')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
