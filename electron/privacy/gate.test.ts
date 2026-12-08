@@ -132,37 +132,3 @@ describe('privacy store', () => {
     expect(store.recent(10).map((r) => r.at)).toEqual(['t3'])
   })
 })
-
-describe('case policies', () => {
-  const request = { feature: 'chat' as const, provider: 'anthropic', model: 'claude', texts: ['(주)가나상사 홍길동 대표의 2024년 신고'] }
-  const gateWith = (settings: PrivacySettings, cases: { policy: 'mask' | 'block' | null; policyCase: string | null; terms: string[] }) =>
-    createPrivacyGate({ getSettings: () => settings, getCasePolicy: () => cases })
-
-  it('masks the open cases\' terms (client names) along with the settings\' own', () => {
-    const out = gateWith(DEFAULT_PRIVACY_SETTINGS, { policy: null, policyCase: null, terms: ['(주)가나상사', '홍길동'] }).prepare(request)
-    expect(out.texts[0]).not.toContain('홍길동')
-    expect(out.texts[0]).not.toContain('가나상사')
-    expect(out.restore(out.texts[0])).toBe(request.texts[0])
-  })
-
-  it('blocks when an open case says so, naming the case', () => {
-    expect(() => gateWith(DEFAULT_PRIVACY_SETTINGS, { policy: 'block', policyCase: '가나상사 경정청구', terms: [] }).prepare(request))
-      .toThrow("사건 '가나상사 경정청구'의 AI 정책: 차단")
-  })
-
-  it('applies the stricter of the settings and the case: a masking case overrides allow', () => {
-    const allow = { ...DEFAULT_PRIVACY_SETTINGS, cloudAi: 'allow' as const }
-    expect(gateWith(allow, { policy: null, policyCase: null, terms: ['홍길동'] }).prepare(request).texts[0]).toContain('홍길동')
-    expect(gateWith(allow, { policy: 'mask', policyCase: 'x', terms: ['홍길동'] }).prepare(request).texts[0]).not.toContain('홍길동')
-  })
-
-  it('keeps working when the cases cannot be read', () => {
-    const gate = createPrivacyGate({ getSettings: () => DEFAULT_PRIVACY_SETTINGS, getCasePolicy: () => { throw new Error('EACCES') } })
-    expect(gate.prepare(request).texts).toHaveLength(1)
-  })
-
-  it('leaves local models alone', () => {
-    const out = gateWith(DEFAULT_PRIVACY_SETTINGS, { policy: 'block', policyCase: 'x', terms: ['홍길동'] }).prepare({ ...request, endpoint: 'http://127.0.0.1:11434' })
-    expect(out.texts[0]).toBe(request.texts[0])
-  })
-})

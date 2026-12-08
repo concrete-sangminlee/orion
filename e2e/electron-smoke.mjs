@@ -577,38 +577,6 @@ try {
     `a 심판청구서 draft opens with its 청구 취지 and deadline (${String(drafted).slice(0, 80).replace(/\n/g, ' ')})`,
   )
 
-  // 사건·기한: a case saved in the workspace (git-ignored) sets the AI policy
-  // the main-process gate applies, and its deadlines show in the dialog.
-  await win.evaluate((key) => window.api.omoSetApiKeys({ anthropic: key }), secret)
-  const blockingCase = await win.evaluate(() => window.api.casesSave({
-    version: 1, id: 'e2e-case', title: '가나상사 불복', client: '홍길동', taxType: '종합소득세', period: '2024년 귀속', office: '강남세무서장',
-    status: 'open', aiPolicy: 'block', maskTerms: ['(주)가나상사'], events: [{ id: 'n', kind: 'notice', date: '2026-11-05' }], notes: '', createdAt: '', updatedAt: '',
-  }))
-  const caseDir = path.join(workspaceDir, '.orion', 'cases')
-  check(
-    blockingCase.success && fs.existsSync(path.join(caseDir, 'e2e-case.json')) && fs.readFileSync(path.join(caseDir, '.gitignore'), 'utf8').includes('*'),
-    'a case is saved in the workspace with a .gitignore that keeps it out of the repository',
-  )
-  const sentBefore = cloudRequests.length
-  const caseBlocked = await win.evaluate(() => window.api.aiEdit({ instruction: 'check', code: 'x', model: 'Claude Opus 5.5' }))
-  check(cloudRequests.length === sentBefore && /가나상사 불복/.test(caseBlocked.error ?? ''), `an open case set to block stops cloud AI, naming the case (${JSON.stringify(caseBlocked).slice(0, 120)})`)
-  await win.evaluate(() => window.api.casesSave({
-    version: 1, id: 'e2e-case', title: '가나상사 불복', client: '홍길동', taxType: '종합소득세', period: '2024년 귀속', office: '강남세무서장',
-    status: 'open', aiPolicy: 'inherit', maskTerms: ['(주)가나상사'], events: [{ id: 'n', kind: 'notice', date: '2026-11-05' }], notes: '', createdAt: '', updatedAt: '',
-  }))
-  // The gate caches the cases briefly; a save clears it.
-  await win.evaluate(() => window.api.aiEdit({ instruction: 'check', code: 'const who = "홍길동 대표, (주)가나상사"', model: 'Claude Opus 5.5' }))
-  const caseBody = cloudRequests.at(-1)?.body ?? ''
-  check(cloudRequests.length === sentBefore + 1 && !caseBody.includes('홍길동') && !caseBody.includes('가나상사'), 'the client name and the case\'s terms are masked before a cloud request')
-  await win.evaluate(() => window.api.omoSetApiKeys({ anthropic: null }))
-  await win.evaluate(() => window.dispatchEvent(new CustomEvent('orion:cases')))
-  const casesDialog = win.getByRole('dialog', { name: '사건·기한 관리' })
-  await casesDialog.waitFor({ timeout: 10_000 })
-  const caseDeadlines = await casesDialog.getByTestId('case-deadlines').textContent({ timeout: 10_000 }).catch((error) => `missing: ${error.message}`)
-  check(/가나상사 불복/.test(caseDeadlines) && /이의신청·심사·심판청구 기한/.test(caseDeadlines) && /2027\. 2\. 3\./.test(caseDeadlines), `the case's appeal deadline is listed (${caseDeadlines.slice(0, 120)})`)
-  await win.keyboard.press('Escape')
-  await casesDialog.waitFor({ state: 'detached', timeout: 5_000 })
-
   check(cspViolations.length === 0, `no Content-Security-Policy violations${cspViolations.length ? `: ${cspViolations.slice(0, 3).join(' | ')}` : ''}`)
   check(remoteRequests.length === 0, `renderer loaded nothing from the network${remoteRequests.length ? `: ${[...new Set(remoteRequests)].slice(0, 3).join(', ')}` : ''}`)
   check(pageErrors.length === 0, `no uncaught renderer errors${pageErrors.length ? `: ${pageErrors.join(' | ')}` : ''}`)

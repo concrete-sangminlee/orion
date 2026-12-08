@@ -3,7 +3,6 @@ import fs from 'fs'
 import path from 'path'
 import { createPrivacyStore, type PrivacyStore } from './store'
 import { createPrivacyGate, setPrivacyGate } from './gate'
-import { getCaseStore } from '../cases'
 
 let store: PrivacyStore | null = null
 
@@ -47,13 +46,8 @@ export function getPrivacyStore(): PrivacyStore {
   return store
 }
 
-/** Install the gate backed by the persisted settings and log, and the open workspace's cases. */
+/** Install the gate backed by the persisted settings and log. */
 export function installPrivacyGate(): void {
   const privacy = getPrivacyStore()
-  const cases = getCaseStore()
-  setPrivacyGate(createPrivacyGate({
-    getSettings: () => privacy.settings(),
-    getCasePolicy: () => cases.privacy(),
-    record: (entry) => privacy.record(entry),
-  }))
+  setPrivacyGate(createPrivacyGate({ getSettings: () => privacy.settings(), record: (entry) => privacy.record(entry) }))
 }

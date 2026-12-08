@@ -39,7 +39,6 @@ import type {
 } from './types'
 import type { AiTransmissionRecord, PiiPreview, PrivacySettings } from './privacy'
 import type { LawArticle, LawSummary } from './law/api'
-import type { TaxCase } from './cases/model'
 
 export type {
   AppInfo,
@@ -56,7 +55,6 @@ export type {
   WorkspaceSettings,
 }
 export type { AiTransmissionRecord, PiiPreview, PrivacySettings }
-export type { TaxCase }
 
 // ---------------------------------------------------------------------------
 // Common result envelopes
@@ -86,17 +84,6 @@ export interface LawArticleRequest {
   law: string
   article: number
   branch?: number
-}
-
-export interface CaseListResult {
-  /** The workspace the cases belong to; null when none is open. */
-  root: string | null
-  cases: TaxCase[]
-  errors: string[]
-}
-
-export interface CaseSaveResult extends OperationResult {
-  case?: TaxCase
 }
 
 export type LawErrorCode = 'auth' | 'not-found' | 'format' | 'network' | 'no-key'
@@ -635,11 +622,6 @@ export interface IpcInvokeContract {
   'law:set-key': (oc: string | null) => LawKeyUpdateResult
   'law:search': (query: string) => LawLookupResult<LawSummary[]>
   'law:article': (request: LawArticleRequest) => LawLookupResult<LawArticle>
-
-  // Cases (electron/ipc/cases.ts)
-  'cases:list': () => CaseListResult
-  'cases:save': (taxCase: TaxCase) => CaseSaveResult
-  'cases:delete': (id: string) => OperationResult
 
   // Tasks
   'task:run': (args: TaskRunArgs) => TaskRunResult

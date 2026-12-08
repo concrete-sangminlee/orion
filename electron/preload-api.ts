@@ -33,7 +33,6 @@ import type {
   InlineEditRequest,
   PrivacySettings,
   LawArticleRequest,
-  TaxCase,
   ApiKeyPatch,
   TaskRunArgs,
   TerminalShellOptions,
@@ -269,9 +268,6 @@ export function createElectronApi(ipc: IpcRendererLike, host?: PreloadHost) {
     lawSetKey: (oc: string | null) => invoke('law:set-key', oc),
     lawSearch: (query: string) => invoke('law:search', query),
     lawArticle: (request: LawArticleRequest) => invoke('law:article', request),
-    casesList: () => invoke('cases:list'),
-    casesSave: (taxCase: TaxCase) => invoke('cases:save', taxCase),
-    casesDelete: (id: string) => invoke('cases:delete', id),
     onOmoMessage: (callback: (...args: IpcEventArgs<'omo:message'>) => void) => subscribe('omo:message', callback),
 
     // =====================================================================

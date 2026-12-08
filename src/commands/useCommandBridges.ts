@@ -2,7 +2,6 @@ import { useEffect } from 'react'
 import { runEditorActionAtSymbol } from './editor'
 import { subscribeNativeMenu } from './nativeMenu'
 import { listenForDocumentCommands } from '@/documents/commands'
-import { startDeadlineReminders } from '@/cases/reminders'
 
 /**
  * The Outline panel's Peek References and Rename Symbol: Monaco's own
@@ -30,9 +29,7 @@ export function useCommandBridges(): void {
     const stopMenu = subscribeNativeMenu(window.api)
     const stopSymbols = listenForSymbolRequests()
     const stopDocuments = listenForDocumentCommands()
-    const stopReminders = startDeadlineReminders()
     return () => {
-      stopReminders()
       stopMenu()
       stopSymbols()
       stopDocuments()
