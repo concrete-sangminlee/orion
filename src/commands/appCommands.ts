@@ -7,7 +7,7 @@
  * dispatched here has no listener in the app.
  */
 import {
-  AlertTriangle, Archive, ArrowDown, ArrowDownUp, ArrowLeftRight, ArrowUp, ArrowUpDown, Braces, BookOpen,
+  AlertTriangle, Archive, ArrowDown, ArrowDownUp, ArrowLeftRight, ArrowUp, ArrowUpDown, Braces, BookOpen, BookCheck,
   Brain, Bug, Calculator, CaseSensitive, ChevronsDownUp, ChevronsUpDown, Clipboard, Clock, Code, Columns, Copy, Download, Eraser,
   ExternalLink, FilePlus, FileSearch, FileText, FolderOpen, FolderOpenDot, GitBranch, GitCommitHorizontal, GitCompare,
   Hash, Indent, Info, Keyboard, Languages, Link2, Map as MapIcon, Maximize2, Merge, MessageSquare, MessageSquareCode,
@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 import { pickAndOpenFiles } from '@/utils/openFileInEditor'
 import { registerCommands, type Command } from './registry'
-import { runEditCommand, runEditorAction } from './editor'
+import { activeEditorText, runEditCommand, runEditorAction } from './editor'
 import { newUntitledFile, revertActiveFile, saveAllFiles } from './file'
 
 /** What the palette shows when it opens: files, `>` commands, `#` symbols, `:` line, or the theme picker. */
@@ -161,6 +161,8 @@ export const APP_COMMANDS: readonly Command[] = [
   // ── Tax practice ──────────────────────────────────────────────────
   { id: 'tax.calculator', category: '세무', title: '세무 계산기 (세액·가산세·기한)', icon: Calculator, run: () => emit('orion:tax-calculator') },
   { id: 'tax.extractDocument', category: '세무', title: '문서 텍스트 추출 (PDF·HWPX·DOCX·XLSX)', icon: FileText, run: () => emit('orion:extract-document') },
+  { id: 'tax.lawLookup', category: '세무', title: '법령 조회 (국가법령정보센터)', icon: BookOpen, run: () => emit('orion:law-lookup') },
+  { id: 'tax.verifyCitations', category: '세무', title: '법령 인용 검증 (선택한 글 또는 현재 파일)', icon: BookCheck, run: () => emit('orion:law-lookup', { text: activeEditorText() ?? '' }) },
   { id: 'tax.reviewDocument', category: '세무', title: 'AI 문서 검토 (근거 위치 인용)', icon: FileSearch, run: () => emit('orion:review-document') },
 
   // ── Preferences ───────────────────────────────────────────────────

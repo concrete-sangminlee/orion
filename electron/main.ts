@@ -10,6 +10,7 @@ import { registerSettingsHandlers } from './ipc/settings'
 import { registerOmoHandlers } from './ipc/omo'
 import { registerInlineEditHandlers } from './ai/inline-edit'
 import { registerPrivacyHandlers } from './ipc/privacy'
+import { registerLawHandlers } from './ipc/law'
 import { registerGitHandlers } from './ipc/git'
 import { registerWorkspaceHandlers } from './ipc/workspace'
 import { registerFileOperationHandlers } from './ipc/file-operations'
@@ -723,6 +724,7 @@ function registerIpcHandlers() {
   registerClipboardHandlers()
   registerShellHandlers()
   registerTaskHandlers(() => mainWindow)
+  registerLawHandlers()
 
   // Window controls
   // The window that asked, not the first one.

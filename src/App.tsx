@@ -59,6 +59,7 @@ const SettingsModal = React.lazy(() => import('./components/SettingsModal'))
 const KeyboardShortcuts = React.lazy(() => import('./components/KeyboardShortcuts'))
 const AboutDialog = React.lazy(() => import('./components/AboutDialog'))
 const TaxCalculatorDialog = React.lazy(() => import('./components/TaxCalculatorDialog'))
+const LawLookupDialog = React.lazy(() => import('./components/LawLookupDialog'))
 const SnippetManager = React.lazy(() => import('@/components/SnippetManager'))
 
 /** Workspace trust key prefix in localStorage */
@@ -172,6 +173,8 @@ export default function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [aboutOpen, setAboutOpen] = useState(false)
   const [taxOpen, setTaxOpen] = useState(false)
+  const [lawOpen, setLawOpen] = useState(false)
+  const [lawText, setLawText] = useState<string | undefined>(undefined)
   const [snippetsOpen, setSnippetsOpen] = useState(false)
   const [sidebarVisible, setSidebarVisible] = useState(initialLayout.sidebarVisible)
   const [bottomVisible, setBottomVisible] = useState(initialLayout.bottomVisible)
@@ -609,6 +612,11 @@ export default function App() {
       'orion:toggle-zen-mode': () => toggleZenMode(),
       'orion:about': () => openModal(setAboutOpen),
       'orion:tax-calculator': () => openModal(setTaxOpen),
+      'orion:law-lookup': (event) => {
+        const text = (event as CustomEvent<{ text?: unknown } | undefined>).detail?.text
+        setLawText(typeof text === 'string' && text.trim() ? text : undefined)
+        openModal(setLawOpen)
+      },
       'orion:open-snippets': () => openModal(setSnippetsOpen),
       'orion:show-explorer': () => { setSidebarVisible(true); setActiveView('explorer') },
       'orion:show-search': () => { setSidebarVisible(true); setActiveView('search') },
@@ -686,6 +694,7 @@ export default function App() {
         if (shortcutsOpen) { e.preventDefault(); closeModal(setShortcutsOpen); return }
         if (aboutOpen) { e.preventDefault(); closeModal(setAboutOpen); return }
         if (taxOpen) { e.preventDefault(); closeModal(setTaxOpen); return }
+        if (lawOpen) { e.preventDefault(); closeModal(setLawOpen); return }
         if (snippetsOpen) { e.preventDefault(); closeModal(setSnippetsOpen); return }
         if (paletteOpen) { e.preventDefault(); closeModal(setPaletteOpen); return }
         if (zenMode) { e.preventDefault(); toggleZenMode(); return }
@@ -697,7 +706,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [zenMode, toggleZenMode, settingsOpen, shortcutsOpen, aboutOpen, taxOpen, snippetsOpen, paletteOpen, closeModal])
+  }, [zenMode, toggleZenMode, settingsOpen, shortcutsOpen, aboutOpen, taxOpen, lawOpen, snippetsOpen, paletteOpen, closeModal])
 
   // Ctrl+K chords (Ctrl+K Ctrl+S shortcuts, Ctrl+K S save all, Ctrl+K Z zen,
   // Ctrl+K Ctrl+O open folder). The second key is theirs alone: Ctrl+K
@@ -1099,6 +1108,12 @@ export default function App() {
       {taxOpen && (
         <Suspense fallback={null}>
           <TaxCalculatorDialog open={taxOpen} onClose={() => closeModal(setTaxOpen)} />
+        </Suspense>
+      )}
+
+      {lawOpen && (
+        <Suspense fallback={null}>
+          <LawLookupDialog open={lawOpen} initialText={lawText} onClose={() => closeModal(setLawOpen)} />
         </Suspense>
       )}
 

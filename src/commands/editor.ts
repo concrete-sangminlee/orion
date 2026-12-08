@@ -137,3 +137,13 @@ export async function runEditCommand(command: EditCommand): Promise<void> {
       triggerEditorCommand(command, EDIT_TITLES[command])
   }
 }
+
+/** The selected text in the active editor, else its whole text; null with no editor. */
+export function activeEditorText(): string | null {
+  const editor = activeCodeEditor()
+  const model = editor?.getModel()
+  if (!editor || !model) return null
+  const selection = editor.getSelection()
+  const selected = selection && !selection.isEmpty() ? model.getValueInRange(selection) : ''
+  return selected || model.getValue()
+}

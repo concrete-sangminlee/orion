@@ -2,7 +2,7 @@ import { useState, useRef, useEffect, useMemo, useCallback, type ReactNode } fro
 import { useChatStore } from '@/store/chat'
 import { useChatHistoryStore, type Conversation } from '@/store/chatHistory'
 import {
-  Sparkles, Bot, User,
+  Sparkles, Bot, User, BookCheck,
   ArrowUp, Paperclip, AtSign,
   ChevronDown, Copy, Check, Code, Lightbulb, Wrench,
   Play, Trash2, FileCode, X, Plus, PanelLeftClose, PanelLeftOpen,
@@ -1015,6 +1015,20 @@ function MessageBubble({
               onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-muted)'; e.currentTarget.style.background = 'var(--bg-tertiary)' }}
             >
               <Pencil size={12} />
+            </button>
+          )}
+
+          {/* 세무 › 법령 인용 검증: check the answer's "법 제n조" citations against the source */}
+          {isAssistant && /제\s?\d{1,4}\s?조/.test(message.content) && (
+            <button
+              onClick={() => window.dispatchEvent(new CustomEvent('orion:law-lookup', { detail: { text: message.content } }))}
+              title="법령 인용 검증"
+              aria-label="법령 인용 검증"
+              style={actionBtnStyle}
+              onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--accent-green)'; e.currentTarget.style.background = 'rgba(255,255,255,0.08)' }}
+              onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-muted)'; e.currentTarget.style.background = 'var(--bg-tertiary)' }}
+            >
+              <BookCheck size={12} />
             </button>
           )}
 

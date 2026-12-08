@@ -113,10 +113,35 @@ const fakeAnthropic = http.createServer((request, response) => {
 })
 await new Promise((resolve) => fakeAnthropic.listen(0, '127.0.0.1', resolve))
 
+// A stand-in for the 국가법령정보센터 Open API (ORION_LAW_API_BASE accepts
+// only loopback), answering in the documented JSON shapes.
+const lawRequests = []
+const fakeLaw = http.createServer((request, response) => {
+  const url = new URL(request.url, 'http://127.0.0.1')
+  lawRequests.push(url)
+  response.setHeader('Content-Type', 'application/json; charset=utf-8')
+  if (url.searchParams.get('OC') !== 'e2e-oc') {
+    response.end(JSON.stringify({ result: '사용자 정보 검증에 실패하였습니다.', msg: 'IP주소 및 도메인주소를 등록해 주세요.' }))
+  } else if (url.pathname.endsWith('/lawSearch.do')) {
+    const query = url.searchParams.get('query').replace(/"/g, '')
+    const law = query === '국세기본법' ? [{ 법령일련번호: '270001', 현행연혁코드: '현행', 법령명한글: '국세기본법', 법령ID: '001586', 공포일자: '20251223', 시행일자: '20260101', 법령구분명: '법률' }] : []
+    response.end(JSON.stringify({ LawSearch: { totalCnt: String(law.length), page: '1', law } }))
+  } else if (url.pathname.endsWith('/lawService.do') && url.searchParams.get('JO') === '004502') {
+    response.end(JSON.stringify({ 법령: { 기본정보: { 법령ID: '001586', 법령명_한글: '국세기본법', 공포일자: '20251223', 시행일자: '20260101' }, 조문: { 조문단위: [
+      { 조문번호: '45', 조문가지번호: '2', 조문여부: '조문', 조문제목: '경정 등의 청구', 조문내용: '제45조의2(경정 등의 청구)',
+        항: [{ 항번호: '①', 항내용: '① 과세표준신고서를 법정신고기한까지 제출한 자는 … 경정을 청구할 수 있다.' }, { 항번호: '②', 항내용: '② 후발적 사유 …' }] },
+    ] } } }))
+  } else {
+    response.end(JSON.stringify({ 법령: { 기본정보: { 법령명_한글: '국세기본법' }, 조문: { 조문단위: [] } } }))
+  }
+})
+await new Promise((resolve) => fakeLaw.listen(0, '127.0.0.1', resolve))
+
 const env = {
   ...process.env,
   OLLAMA_HOST: `127.0.0.1:${fakeOllama.address().port}`,
   ANTHROPIC_BASE_URL: `http://127.0.0.1:${fakeAnthropic.address().port}`,
+  ORION_LAW_API_BASE: `http://127.0.0.1:${fakeLaw.address().port}/DRF`,
 }
 delete env.VITE_DEV_SERVER_URL
 delete env.NODE_OPTIONS
@@ -503,6 +528,32 @@ try {
     .then((handle) => handle.jsonValue(), (error) => `not opened: ${error.message}`)
   check(/## p\.1\n\n납세고지서/.test(cidExtracted), `a PDF in a predefined Korean CMap (KSCms-UHC-H) is read with the bundled CMaps (${String(cidExtracted).slice(0, 120).replace(/\n/g, ' ')})`)
 
+  // 법령 조회: the OC is stored by the main process, lookups go out from there
+  // with it, and the dialog checks an AI answer's citations against the source.
+  const lawNoKey = await win.evaluate(() => window.api.lawArticle({ law: '국세기본법', article: 45, branch: 2 }))
+  check(!lawNoKey.ok && lawNoKey.code === 'no-key' && lawRequests.length === 0, `without an OC nothing is sent (${JSON.stringify(lawNoKey)})`)
+  const lawKeySaved = await win.evaluate(() => window.api.lawSetKey('e2e-oc'))
+  const lawKeyFile = fs.readFileSync(path.join(userData, 'law-api-key.json'), 'utf8')
+  check(lawKeySaved.success && lawKeySaved.configured && !lawKeyFile.includes('e2e-oc'), 'the OC is stored encrypted by the main process')
+  const lawArticle = await win.evaluate(() => window.api.lawArticle({ law: '국세기본법', article: 45, branch: 2 }))
+  check(
+    lawArticle.ok && lawArticle.value.title === '경정 등의 청구' && !JSON.stringify(lawArticle).includes('e2e-oc')
+      && lawRequests.some((u) => u.searchParams.get('JO') === '004502' && u.searchParams.get('ID') === '001586'),
+    `an article is looked up by exact law name and JO, and the OC is not returned (${JSON.stringify(lawArticle).slice(0, 160)})`,
+  )
+  await win.evaluate(() => window.dispatchEvent(new CustomEvent('orion:law-lookup', { detail: { text: '국세기본법 제45조의2 제1항에 따라 청구할 수 있고, 같은 법 제45조의2 제3항도 보라. 국세징수법 제1조.' } })))
+  const lawDialog = win.getByRole('dialog', { name: '법령 조회' })
+  await lawDialog.waitFor({ timeout: 10_000 })
+  await lawDialog.getByRole('button', { name: '인용 검증' }).click()
+  await lawDialog.getByTestId('law-verify').waitFor({ timeout: 10_000 })
+  const statuses = await lawDialog.locator('[data-status]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-status')))
+  check(
+    JSON.stringify(statuses) === JSON.stringify(['verified', 'missing-part', 'not-found']),
+    `citation check: 확인 · 항 없음 · 법령 없음 (${JSON.stringify(statuses)})`,
+  )
+  await win.keyboard.press('Escape')
+  await lawDialog.waitFor({ state: 'detached', timeout: 5_000 })
+
   check(cspViolations.length === 0, `no Content-Security-Policy violations${cspViolations.length ? `: ${cspViolations.slice(0, 3).join(' | ')}` : ''}`)
   check(remoteRequests.length === 0, `renderer loaded nothing from the network${remoteRequests.length ? `: ${[...new Set(remoteRequests)].slice(0, 3).join(', ')}` : ''}`)
   check(pageErrors.length === 0, `no uncaught renderer errors${pageErrors.length ? `: ${pageErrors.join(' | ')}` : ''}`)
@@ -543,6 +594,7 @@ try {
   await app.close().catch(() => {})
   fakeOllama.close()
   fakeAnthropic.close()
+  fakeLaw.close()
   fs.rmSync(userDataDir, { recursive: true, force: true })
   fs.rmSync(workspaceDir, { recursive: true, force: true })
 }
