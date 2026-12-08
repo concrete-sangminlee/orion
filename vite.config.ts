@@ -14,6 +14,8 @@ export default defineConfig({
     exclude: [...configDefaults.exclude, '.claude/**', 'dist/**', 'dist-cli/**', 'dist-electron/**', 'release/**'],
   },
   base: './',
+  // pdf.js CMaps (src/documents/pdf.ts) are bundled inline as binary assets.
+  assetsInclude: ['**/*.bcmap'],
   build: {
     // Production source maps for debugging
     sourcemap: true,
