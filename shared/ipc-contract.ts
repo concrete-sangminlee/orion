@@ -38,6 +38,7 @@ import type {
   WorkspaceSettings,
 } from './types'
 import type { AiTransmissionRecord, PiiPreview, PrivacySettings } from './privacy'
+import type { LawArticle, LawSummary } from './law/api'
 
 export type {
   AppInfo,
@@ -63,6 +64,33 @@ export interface OperationResult {
   success: boolean
   error?: string
 }
+
+// ---------------------------------------------------------------------------
+// Statute lookups (국가법령정보센터 Open API)
+// ---------------------------------------------------------------------------
+
+export interface LawKeyStatus {
+  configured: boolean
+  encryptionAvailable: boolean
+}
+
+export interface LawKeyUpdateResult extends OperationResult {
+  configured?: boolean
+  /** False when OS encryption is unavailable and the key is kept for this session only. */
+  persisted?: boolean
+}
+
+export interface LawArticleRequest {
+  law: string
+  article: number
+  branch?: number
+}
+
+export type LawErrorCode = 'auth' | 'not-found' | 'format' | 'network' | 'no-key'
+
+export type LawLookupResult<T> =
+  | { ok: true; value: T; fetchedAt: string; stale: boolean }
+  | { ok: false; error: string; code: LawErrorCode }
 
 export interface OperationResultWithPath extends OperationResult {
   newPath?: string
@@ -588,6 +616,12 @@ export interface IpcInvokeContract {
   'privacy:set-settings': (settings: PrivacySettings) => PrivacySettings
   'privacy:recent-transmissions': (limit: number) => AiTransmissionRecord[]
   'privacy:preview': (text: string) => PiiPreview
+
+  // Statute lookups (electron/ipc/law.ts)
+  'law:get-key-status': () => LawKeyStatus
+  'law:set-key': (oc: string | null) => LawKeyUpdateResult
+  'law:search': (query: string) => LawLookupResult<LawSummary[]>
+  'law:article': (request: LawArticleRequest) => LawLookupResult<LawArticle>
 
   // Tasks
   'task:run': (args: TaskRunArgs) => TaskRunResult

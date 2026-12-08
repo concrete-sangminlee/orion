@@ -81,42 +81,52 @@ export function normalizeApiKeyPatch(raw: unknown): ApiKeyPatch {
 
 interface KeyFile {
   version: 1
-  keys: Partial<Record<ApiKeyProvider, string>>
+  keys: Record<string, string>
 }
 
-export interface ApiKeyStore {
+/** Secrets kept in the main process, encrypted at rest, one per named slot. */
+export interface SecretStore<P extends string> {
   /** Decrypt the stored keys. Await once before anything reads them. */
   ready(): Promise<void>
-  /** Decrypted keys for the AI bridge. Never send this to the renderer. */
-  keys(): Partial<Record<ApiKeyProvider, string>>
-  configured(): ApiKeyConfigured
+  /** Decrypted keys. Never send this to the renderer. */
+  keys(): Partial<Record<P, string>>
+  configured(): Record<P, boolean>
   encryptionAvailable(): boolean
   /** Apply a validated patch; `persisted` is false when only kept in memory. */
-  update(patch: ApiKeyPatch): Promise<{ persisted: boolean }>
+  update(patch: Partial<Record<P, string | null>>): Promise<{ persisted: boolean }>
 }
 
-export function createApiKeyStore({ cipher, io, onWarning = () => {} }: {
+export type ApiKeyStore = SecretStore<ApiKeyProvider>
+
+interface StoreOptions {
   cipher: SecretCipher
   io: KeyFileIO
   onWarning?: (message: string) => void
-}): ApiKeyStore {
-  let cache: Partial<Record<ApiKeyProvider, string>> = {}
+}
+
+/** The AI providers' keys (`api-keys.json`). */
+export function createApiKeyStore(options: StoreOptions): ApiKeyStore {
+  return createSecretStore(API_KEY_PROVIDERS, options)
+}
+
+export function createSecretStore<P extends string>(providers: readonly P[], { cipher, io, onWarning = () => {} }: StoreOptions): SecretStore<P> {
+  let cache: Partial<Record<P, string>> = {}
   let available = false
   let loading: Promise<void> | null = null
   // Writes run one after another, so an older key set never lands last.
   let writes: Promise<unknown> = Promise.resolve()
 
-  const persist = async (keys: Partial<Record<ApiKeyProvider, string>>): Promise<boolean> => {
+  const persist = async (keys: Partial<Record<P, string>>): Promise<boolean> => {
     if (!available) return false
     const file: KeyFile = { version: 1, keys: {} }
-    for (const provider of API_KEY_PROVIDERS) {
+    for (const provider of providers) {
       const key = keys[provider]
       if (key) file.keys[provider] = (await cipher.encrypt(key)).toString('base64')
     }
     io.write(JSON.stringify(file, null, 2))
     return true
   }
-  const queuePersist = (keys: Partial<Record<ApiKeyProvider, string>>): Promise<boolean> => {
+  const queuePersist = (keys: Partial<Record<P, string>>): Promise<boolean> => {
     const run = writes.then(() => persist(keys))
     writes = run.catch(() => {})
     return run
@@ -143,7 +153,7 @@ export function createApiKeyStore({ cipher, io, onWarning = () => {} }: {
       return
     }
     let reEncrypt = false
-    for (const provider of API_KEY_PROVIDERS) {
+    for (const provider of providers) {
       const encoded = parsed?.keys?.[provider]
       if (typeof encoded !== 'string') continue
       try {
@@ -162,13 +172,12 @@ export function createApiKeyStore({ cipher, io, onWarning = () => {} }: {
   return {
     ready: () => (loading ??= load()),
     keys: () => ({ ...cache }),
-    configured: () =>
-      Object.fromEntries(API_KEY_PROVIDERS.map((provider) => [provider, Boolean(cache[provider])])) as ApiKeyConfigured,
+    configured: () => Object.fromEntries(providers.map((provider) => [provider, Boolean(cache[provider])])) as Record<P, boolean>,
     encryptionAvailable: () => available,
     update: async (patch) => {
       await (loading ??= load())
       const next = { ...cache }
-      for (const provider of API_KEY_PROVIDERS) {
+      for (const provider of providers) {
         if (!(provider in patch)) continue
         const value = patch[provider]
         if (value === null || value === undefined) delete next[provider]
