@@ -13,8 +13,8 @@ import {
   APPEAL_LABELS, VAT_PERIOD_LABELS, appealDeadline, corporateTaxFilingDeadline, correctionClaimDeadline,
   incomeTaxFilingDeadline, subsequentClaimDeadline, vatFilingDeadline, type AppealKind, type VatPeriod,
 } from '@shared/tax/deadlines'
-import { createHolidayCalendar, type Holiday } from '@shared/tax/holidays'
-import { parseIsoDate } from '@shared/tax/dates'
+import { createHolidayCalendar } from '@shared/tax/holidays'
+import { EXTRA_HOLIDAYS_KEY, loadHolidayText, parseHolidayLines, saveHolidayText } from '@/tax/holidayStore'
 
 interface Props {
   open: boolean
@@ -33,34 +33,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'holidays', label: '공휴일' },
 ]
 
-export const EXTRA_HOLIDAYS_KEY = 'orion.tax.extraHolidays'
-
-/** Lines of `YYYY-MM-DD 이름`; invalid lines are reported, not dropped silently. */
-export function parseHolidayLines(text: string): { holidays: Holiday[]; invalid: string[] } {
-  const holidays: Holiday[] = []
-  const invalid: string[] = []
-  for (const raw of text.split('\n')) {
-    const line = raw.trim()
-    if (!line) continue
-    const match = /^(\d{4}-\d{2}-\d{2})\s*(.*)$/.exec(line)
-    try {
-      if (!match) throw new Error()
-      parseIsoDate(match[1])
-      holidays.push({ date: match[1], name: match[2].trim() || '공휴일' })
-    } catch {
-      invalid.push(line)
-    }
-  }
-  return { holidays, invalid }
-}
-
-function loadHolidayText(): string {
-  try {
-    return localStorage.getItem(EXTRA_HOLIDAYS_KEY) ?? ''
-  } catch {
-    return ''
-  }
-}
+export { EXTRA_HOLIDAYS_KEY, parseHolidayLines }
 
 const toNumber = (value: string) => Number(value.replace(/[,\s원]/g, ''))
 
@@ -176,11 +149,7 @@ export default function TaxCalculatorDialog({ open, onClose }: Props) {
 
   const saveHolidays = (text: string) => {
     setHolidayText(text)
-    try {
-      localStorage.setItem(EXTRA_HOLIDAYS_KEY, text)
-    } catch {
-      // Storage unavailable: the list still applies for this session.
-    }
+    saveHolidayText(text)
   }
 
   const appealLabel = appealKind === 'correction' ? '법정신고기한' : appealKind === 'subsequent' ? '사유 발생을 안 날' : '처분 통지를 받은 날'
