@@ -8,7 +8,7 @@
  */
 import {
   AlertTriangle, Archive, ArrowDown, ArrowDownUp, ArrowLeftRight, ArrowUp, ArrowUpDown, Braces, BookOpen,
-  Brain, Bug, CaseSensitive, ChevronsDownUp, ChevronsUpDown, Clipboard, Clock, Code, Columns, Copy, Download, Eraser,
+  Brain, Bug, Calculator, CaseSensitive, ChevronsDownUp, ChevronsUpDown, Clipboard, Clock, Code, Columns, Copy, Download, Eraser,
   ExternalLink, FilePlus, FileSearch, FileText, FolderOpen, FolderOpenDot, GitBranch, GitCommitHorizontal, GitCompare,
   Hash, Indent, Info, Keyboard, Languages, Link2, Map as MapIcon, Maximize2, Merge, MessageSquare, MessageSquareCode,
   Milestone, Minus, MousePointer, Navigation, Outdent, Paintbrush, Palette, PanelBottom, PanelLeft, Pencil, Play, Plus,
@@ -157,6 +157,9 @@ export const APP_COMMANDS: readonly Command[] = [
   editorAction('ai.refactorSelection', 'orion-ai-refactor', 'AI', 'Refactor Selection', { icon: Wand2 }),
   editorAction('ai.fixIssues', 'orion-ai-fix-issues', 'AI', 'Fix Issues in Selection', { icon: Bug }),
   editorAction('ai.addComments', 'orion-ai-add-comments', 'AI', 'Add Comments to Selection', { icon: MessageSquareCode }),
+
+  // ── Tax practice ──────────────────────────────────────────────────
+  { id: 'tax.calculator', category: '세무', title: '세무 계산기 (세액·가산세·기한)', icon: Calculator, run: () => emit('orion:tax-calculator') },
 
   // ── Preferences ───────────────────────────────────────────────────
   { id: 'preferences.settings', category: 'Preferences', title: 'Open Settings', keybinding: 'Ctrl+,', icon: Settings, run: () => emit('orion:open-settings') },
