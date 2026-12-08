@@ -554,6 +554,29 @@ try {
   await win.keyboard.press('Escape')
   await lawDialog.waitFor({ state: 'detached', timeout: 5_000 })
 
+  // 서식 초안: a 심판청구서 drafted in the app opens as a Markdown tab with the
+  // 청구 취지 and the deadline memo.
+  await win.evaluate(() => window.dispatchEvent(new CustomEvent('orion:drafts')))
+  const draftDialog = win.getByRole('dialog', { name: '서식 초안' })
+  await draftDialog.waitFor({ timeout: 10_000 })
+  await draftDialog.getByRole('tab', { name: '심판청구서' }).click()
+  await draftDialog.getByLabel('청구인 성명(상호)').fill('홍길동')
+  await draftDialog.getByLabel('처분청').fill('강남세무서장')
+  await draftDialog.getByLabel('처분일 (고지서 발부일)').fill('2026-11-02')
+  await draftDialog.getByLabel('처분 통지를 받은 날').fill('2026-11-05')
+  await draftDialog.getByLabel('귀속연도·과세기간').fill('2024년 귀속')
+  await draftDialog.getByLabel('고지세액 (원)').fill('12345000')
+  await draftDialog.getByLabel('청구 이유').fill('사실관계를 오인한 처분입니다.')
+  await draftDialog.getByRole('button', { name: '초안 만들기' }).click()
+  await draftDialog.waitFor({ state: 'detached', timeout: 10_000 })
+  const drafted = await win
+    .waitForFunction(() => window.monaco?.editor.getModels().map((model) => model.getValue()).find((text) => text.startsWith('# 심판청구서')), null, { timeout: 10_000 })
+    .then((handle) => handle.jsonValue(), (error) => `not opened: ${error.message}`)
+  check(
+    String(drafted).includes('부과처분은 이를 취소한다.') && String(drafted).includes('**조세심판원장 귀하**') && String(drafted).includes('2027. 2. 3.'),
+    `a 심판청구서 draft opens with its 청구 취지 and deadline (${String(drafted).slice(0, 80).replace(/\n/g, ' ')})`,
+  )
+
   check(cspViolations.length === 0, `no Content-Security-Policy violations${cspViolations.length ? `: ${cspViolations.slice(0, 3).join(' | ')}` : ''}`)
   check(remoteRequests.length === 0, `renderer loaded nothing from the network${remoteRequests.length ? `: ${[...new Set(remoteRequests)].slice(0, 3).join(', ')}` : ''}`)
   check(pageErrors.length === 0, `no uncaught renderer errors${pageErrors.length ? `: ${pageErrors.join(' | ')}` : ''}`)
