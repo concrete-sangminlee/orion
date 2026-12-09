@@ -210,6 +210,25 @@ describe('buildFileTree', () => {
     },
   )
 
+  it('lists a folder named dist like any other', async () => {
+    await fs.mkdir(at('packages', 'x', 'dist'), { recursive: true })
+    const tree = await buildFileTree(dir)
+    expect(tree[0].children?.[0].children?.map((node) => node.name)).toEqual(['dist'])
+  })
+
+  it.skipIf(process.platform === 'win32')('shows a linked folder as a folder and does not loop on a link back up', async () => {
+    await fs.mkdir(at('real'))
+    await fs.writeFile(at('real', 'f.txt'), '')
+    await fs.symlink(at('real'), at('link'))
+    await fs.symlink(dir, at('real', 'up'))
+    const tree = await buildFileTree(dir)
+    const link = tree.find((node) => node.name === 'link')
+    expect(link).toMatchObject({ type: 'directory' })
+    expect(link?.children?.map((node) => node.name)).toEqual(['up', 'f.txt'])
+    // "up" points at the workspace root, an ancestor: listed but not followed.
+    expect(link?.children?.[0]).toMatchObject({ type: 'directory', children: [] })
+  })
+
   it('still fails when the root itself cannot be listed', async () => {
     await expect(buildFileTree(at('missing'))).rejects.toThrow()
   })

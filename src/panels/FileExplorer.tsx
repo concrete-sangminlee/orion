@@ -17,6 +17,7 @@ import {
   Search, GitBranch, FileSearch, ScanText,
 } from 'lucide-react'
 import { isExtractable } from '@/documents/extract'
+import { workspaceRelativePath } from '@/utils/relativePath'
 import type { FileNode } from '@shared/types'
 
 /* ── File nesting rules ────────────────────────────────── */
@@ -315,7 +316,7 @@ function IndentGuides({ depth }: { depth: number }) {
 
 /* ── Delete confirmation dialog ──────────────────────── */
 
-function DeleteDialog({
+export function DeleteDialog({
   name,
   isDirectory,
   onConfirm,
@@ -327,11 +328,35 @@ function DeleteDialog({
   onCancel: () => void
 }) {
   const dialogRef = useRef<HTMLDivElement>(null)
+  const confirmRef = useRef<HTMLButtonElement>(null)
+
+  // Focus starts on Delete, as in VS Code, so Enter confirms and Tab reaches Cancel.
+  useEffect(() => {
+    confirmRef.current?.focus()
+  }, [])
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancel()
-      if (e.key === 'Enter') onConfirm()
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        onCancel()
+        return
+      }
+      if (e.key === 'Tab') {
+        // Keep focus inside the dialog.
+        const buttons = Array.from(dialogRef.current?.querySelectorAll('button') ?? [])
+        if (buttons.length === 0) return
+        const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+        const next = (index + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length
+        e.preventDefault()
+        buttons[next].focus()
+        return
+      }
+      // A focused button handles Enter itself (Cancel must not delete).
+      if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) {
+        e.preventDefault()
+        onConfirm()
+      }
     }
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
@@ -352,6 +377,9 @@ function DeleteDialog({
     >
       <div
         ref={dialogRef}
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={`Delete ${name}`}
         onClick={(e) => e.stopPropagation()}
         style={{
           background: 'var(--bg-secondary, #1e1e2e)',
@@ -389,6 +417,7 @@ function DeleteDialog({
             Cancel
           </button>
           <button
+            ref={confirmRef}
             onClick={onConfirm}
             style={{
               fontSize: 12,
@@ -1029,18 +1058,6 @@ function leafName(p: string): string {
   return p.split(/[\\/]/).pop() || p
 }
 
-/** Compute a relative path from a root to a target */
-function relativePath(root: string, target: string): string {
-  const norm = (s: string) => s.replace(/\\/g, '/')
-  const r = norm(root)
-  const t = norm(target)
-  if (t.startsWith(r)) {
-    const rel = t.slice(r.length)
-    return rel.startsWith('/') ? rel.slice(1) : rel
-  }
-  return t
-}
-
 /* ── Glob pattern matching (simple) ────────────────────── */
 
 /**
@@ -1423,7 +1440,7 @@ export default function FileExplorer() {
 
   const handleCopyRelativePath = useCallback(() => {
     if (!ctxMenu || !ctxMenu.node || !rootPath) return
-    const rel = relativePath(rootPath, ctxMenu.node.path)
+    const rel = workspaceRelativePath(rootPath, ctxMenu.node.path)
     navigator.clipboard.writeText(rel).then(() => {
       addToast({ type: 'info', message: 'Relative path copied' })
     }).catch(() => {
@@ -1740,7 +1757,7 @@ export default function FileExplorer() {
 
     if (lastFolderPath && rootPath) {
       // Build the ancestor chain from root to the sticky folder
-      const rel = relativePath(rootPath, lastFolderPath)
+      const rel = workspaceRelativePath(rootPath, lastFolderPath)
       const parts = rel.split('/')
       let currentPath = rootPath
       for (let i = 0; i < parts.length; i++) {

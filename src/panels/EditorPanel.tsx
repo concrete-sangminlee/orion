@@ -686,9 +686,11 @@ export default function EditorPanel() {
     }
     // Dispatch immediately on mount
     dispatchFileInfo()
-    // Also dispatch whenever the model's options or language change
-    editor.getModel()?.onDidChangeOptions(() => dispatchFileInfo())
-    editor.getModel()?.onDidChangeLanguage(() => dispatchFileInfo())
+    // Also dispatch on a tab switch (the editor swaps models without
+    // remounting) and whenever the shown model's options or language change.
+    editor.onDidChangeModel(() => dispatchFileInfo())
+    editor.onDidChangeModelOptions(() => dispatchFileInfo())
+    editor.onDidChangeModelLanguage(() => dispatchFileInfo())
 
     // ── Color decorators: detect CSS color values and show inline color swatches ──────────────────
     const updateColorDecorations = () => {
@@ -1610,9 +1612,13 @@ export default function EditorPanel() {
         editorRef.current?.getAction('editor.action.startFindReplaceAction')?.run()
       },
       'orion:close-tab': () => {
-        if (activeFilePath) {
-          closeFile(activeFilePath)
+        if (!activeFilePath) return
+        // closeFile skips pinned tabs; say why instead of doing nothing.
+        if (useEditorStore.getState().pinnedTabs.includes(activeFilePath)) {
+          useToastStore.getState().addToast({ type: 'info', message: 'Unpin the tab first to close it', duration: 2000 })
+          return
         }
+        closeFile(activeFilePath)
       },
       'orion:close-all-tabs': () => {
         closeAllFiles()
@@ -1723,11 +1729,10 @@ export default function EditorPanel() {
       const detail = (e as CustomEvent).detail
       if (detail && editorRef.current) {
         const { useSpaces, size } = detail as { useSpaces: boolean; size: number }
+        // Model options only: editor.updateOptions({ tabSize }) writes Monaco's
+        // global setting, which re-detects indentation in every open model and
+        // is reset to the configured value on the next render.
         editorRef.current.getModel()?.updateOptions({
-          tabSize: size,
-          insertSpaces: useSpaces,
-        })
-        editorRef.current.updateOptions({
           tabSize: size,
           insertSpaces: useSpaces,
         })

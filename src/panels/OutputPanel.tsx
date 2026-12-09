@@ -479,6 +479,10 @@ export default function OutputPanel() {
       .map((l) => `[${fmtTime(l.timestamp)}] ${l.text}`)
       .join('\n')
     const vpath = `output://${active}.log`
+    // Opening a tab that is already open only focuses it: refresh its text first.
+    if (useEditorStore.getState().openFiles.some((f) => f.path === vpath)) {
+      useEditorStore.getState().reloadFileContent(vpath, text)
+    }
     openFile({ path: vpath, name: `${active} Output`, content: text, language: 'log', isModified: false, aiModified: false })
   }, [lines, active, openFile])
 

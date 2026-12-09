@@ -54,6 +54,16 @@ export const AUTO_DISMISS_TIMEOUTS: Record<NotificationType, number> = {
   error: 0, // never auto-dismiss
 }
 
+/**
+ * How long a toast stays up, in ms; 0 means until dismissed. An explicit
+ * duration wins; `||` here would turn the error type's 0 into 5 seconds.
+ */
+export function toastDuration(toast: { type: NotificationType; duration?: number; priority?: string; progress?: number }): number {
+  if (toast.priority === 'high' || toast.progress !== undefined) return 0
+  if (typeof toast.duration === 'number' && toast.duration > 0) return toast.duration
+  return AUTO_DISMISS_TIMEOUTS[toast.type] ?? 5000
+}
+
 const MAX_NOTIFICATIONS = 50
 const MAX_VISIBLE_TOASTS = 3
 
@@ -174,8 +184,7 @@ export const useToastStore = create<ToastStore>((set, get) => ({
       // Auto-dismiss logic based on type, priority, and progress
       const isProgressNotification = toast.progress !== undefined
       if (priority !== 'high' && !isProgressNotification) {
-        const duration =
-          toast.duration || AUTO_DISMISS_TIMEOUTS[toast.type] || 5000
+        const duration = toastDuration(toast)
         if (duration > 0) {
           setTimeout(() => {
             get().removeToast(id)
@@ -204,8 +213,7 @@ export const useToastStore = create<ToastStore>((set, get) => ({
         const nextPriority = next.priority || 'normal'
         const isProgress = next.progress !== undefined
         if (nextPriority !== 'high' && !isProgress) {
-          const duration =
-            next.duration || AUTO_DISMISS_TIMEOUTS[next.type] || 5000
+          const duration = toastDuration(next)
           if (duration > 0) {
             setTimeout(() => {
               get().removeToast(next.id)

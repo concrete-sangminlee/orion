@@ -307,6 +307,18 @@ function unpinnedPaths(state: EditorStore, keep: (file: OpenFile, index: number)
   return state.openFiles.filter((f, i) => !state.pinnedTabs.includes(f.path) && !keep(f, i)).map((f) => f.path)
 }
 
+/**
+ * Record a file opened from disk as recent. Untitled buffers and virtual
+ * documents (output://…) have no file to reopen from the Welcome tab.
+ */
+function rememberRecent(file: { path: string; name: string }) {
+  const onDisk = file.path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(file.path) || file.path.startsWith('\\\\')
+  if (!onDisk) return
+  setTimeout(() => {
+    useRecentFilesStore.getState().addRecentFile(file.path, file.name)
+  }, 0)
+}
+
 export const useEditorStore = create<EditorStore>((set, get) => ({
   // === Legacy flat state ===
   openFiles: [],
@@ -339,9 +351,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   openFile: (file, options) => {
     // Track in recent files
-    setTimeout(() => {
-      useRecentFilesStore.getState().addRecentFile(file.path, file.name)
-    }, 0)
+    rememberRecent(file)
 
     return set((state) => {
       const isPreview = options?.preview ?? false
@@ -712,9 +722,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   openFileInGroup: (groupId, file, options) => {
     // Track in recent files
-    setTimeout(() => {
-      useRecentFilesStore.getState().addRecentFile(file.path, file.name)
-    }, 0)
+    rememberRecent(file)
 
     set((state) => {
       const isPreview = options?.preview ?? false
