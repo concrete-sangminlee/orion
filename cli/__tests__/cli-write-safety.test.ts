@@ -80,7 +80,8 @@ describe('backups directory', () => {
 
   beforeEach(() => {
     savedCwd = process.cwd();
-    repo = makeTmp('orion-backupdir-');
+    // Real path: git prints the long form of a Windows 8.3 temp path (RUNNER~1).
+    repo = fs.realpathSync.native(makeTmp('orion-backupdir-'));
     git(repo, 'init', '-q');
     fs.mkdirSync(path.join(repo, 'src', 'deep'), { recursive: true });
   });
