@@ -40,6 +40,8 @@ import { useFileHistoryStore } from '@/store/fileHistory'
 import type { OpenFile } from '@shared/types'
 import { ipcErrorMessage, writeFileChecked } from '@/utils/ipcResult'
 import { confirmOverwriteIfChangedOnDisk, needsSaveLocation } from '@/utils/saveGuards'
+import { resolveMarkdownLink } from '@/utils/markdownLinks'
+import { openFileInEditor } from '@/utils/openFileInEditor'
 import TimelinePanel from '@/components/TimelinePanel'
 import FileIcon, { FolderIcon } from '@/components/FileIcon'
 import { detectColors } from '@/providers/colors'
@@ -2432,7 +2434,14 @@ export default function EditorPanel() {
                         <>
                           <div style={{ width: 1, background: 'var(--border)', flexShrink: 0 }} />
                           <div style={{ flex: 1, overflow: 'hidden' }}>
-                            <MarkdownPreview content={activeFile.content || ''} />
+                            <MarkdownPreview
+                              content={activeFile.content || ''}
+                              onNavigate={(href) => {
+                                // Relative links open the file they name; untitled buffers have no folder.
+                                const target = needsSaveLocation(activeFile.path) ? null : resolveMarkdownLink(activeFile.path, href)
+                                if (target) void openFileInEditor(target)
+                              }}
+                            />
                           </div>
                         </>
                       )}

@@ -8,8 +8,10 @@ What does this PR do?
 - [ ] Refactoring
 
 ## Testing
-- [ ] Tests pass (`npm run test:cli`)
-- [ ] CLI builds (`npm run cli:build`)
+- [ ] `npm run lint` passes
+- [ ] `npm run typecheck` passes
+- [ ] `npm test -- --run` passes
+- [ ] Builds (`npm run build`, `npm run cli:build`)
 
 ## Checklist
 - [ ] My code follows the project's style

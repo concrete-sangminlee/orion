@@ -1857,6 +1857,12 @@ function ThemePicker() {
   const { themes: allThemes, activeThemeId, setTheme, previewTheme, previewThemeId } = useThemeStore()
   const [selectedForPreview, setSelectedForPreview] = useState<string | null>(null)
 
+  // Closing Settings (Escape, or switching section) while a card is hovered
+  // never fires mouseleave, which left the hovered theme applied but unsaved.
+  useEffect(() => () => {
+    if (useThemeStore.getState().previewThemeId) useThemeStore.getState().previewTheme(null)
+  }, [])
+
   const previewId = previewThemeId || selectedForPreview || activeThemeId
   const previewThemeObj = allThemes.find((t) => t.id === previewId) || allThemes[0]
 

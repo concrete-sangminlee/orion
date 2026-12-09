@@ -61,6 +61,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CodeLens reference counts read each open file once.** They copied and scanned every open model again for each definition in the file; each model's identifier counts are now computed once and kept until it changes.
 
 ### Fixed
+- **Chat replies cut off at the output limit say so.** They ended mid-sentence (or showed "No response generated." when a reasoning model spent the whole limit thinking).
+- The chat and its Ollama probe honour `OLLAMA_HOST`, as inline completion already did; the privacy gate treats `0.0.0.0` as this machine.
+- A cancelled Ollama model probe no longer makes inline completion report "Ollama is not running" for 30 seconds.
+- A request the provider refused (bad key, rate limit) is no longer sent again without streaming, and the "is Ollama running?" hint only appears for Ollama.
+- **Quitting in zen mode no longer opens the next session with every panel hidden.**
+- **Markdown preview:** Korean and other non-Latin headings get distinct ids, so the outline and `#anchor` links reach the right heading; relative links open the linked file; Print works.
+- Closing Settings while hovering a theme card no longer leaves that theme applied but unsaved.
+- Running tasks are stopped when the app quits, like terminals.
 - **`orion --json <command>` prints only JSON on stdout.** Most commands printed their header and tables before the JSON line (`orion --json todo | jq` failed); under `--json` that output now goes to stderr.
 - **CLI aliases can name other aliases, and a cycle stops.** `alias set loop loop` made `orion loop` print "Alias: loop => loop" forever, and a chain (`r2 → r → todo`) failed with "too many arguments", because each step looked the alias up in the original arguments.
 - The command palette no longer builds its file list (the whole tree, plus each open buffer's size and preview) on every keystroke while it is closed.
@@ -423,4 +431,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - xterm.js 5 with fit, search, and web-links addons
 - Monaco Editor 0.52 with custom providers
 
-[2.0.0]: https://github.com/orion-ide/orion-ide/releases/tag/v2.0.0
+[Unreleased]: https://github.com/concrete-sangminlee/orion/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/concrete-sangminlee/orion/releases/tag/v2.2.0

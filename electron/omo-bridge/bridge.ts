@@ -60,6 +60,16 @@ interface ChatRequest {
   systemPrompt?: string
 }
 
+/**
+ * A provider that answered with a 4xx (bad key, bad request, rate limit)
+ * gives the same answer without streaming, so retrying only doubles the
+ * request, the charge and the transmission log.
+ */
+function isProviderRefusal(err: unknown): boolean {
+  const status = (err as { status?: unknown } | null)?.status
+  return typeof status === 'number' && status >= 400 && status < 500
+}
+
 async function handleWithAI({ message, model, requestId, history, systemPrompt }: ChatRequest) {
   const controller = new AbortController()
   const { signal } = controller
@@ -87,7 +97,7 @@ async function handleWithAI({ message, model, requestId, history, systemPrompt }
       }, options)
     } catch (streamErr: any) {
       // A cancelled or refused turn is not retried
-      if (signal.aborted || streamErr instanceof PrivacyBlockedError) throw streamErr
+      if (signal.aborted || streamErr instanceof PrivacyBlockedError || isProviderRefusal(streamErr)) throw streamErr
       console.log('[OMO] Streaming failed, falling back to non-streaming:', streamErr.message)
       result = await callAI(model, message, apiKeys, messageHandler, options)
     }
@@ -102,11 +112,8 @@ async function handleWithAI({ message, model, requestId, history, systemPrompt }
       return
     }
     console.error('[OMO] error:', err)
-    chatResponse(
-      requestId,
-      `**Error:** ${err.message || err}\n\nOllama가 실행 중인지 확인해주세요 (\`ollama serve\`).`,
-      'System', model,
-    )
+    const hint = model === 'Ollama' ? '\n\nOllama가 실행 중인지 확인해주세요 (`ollama serve`).' : ''
+    chatResponse(requestId, `**Error:** ${err.message || err}${hint}`, 'System', model)
   } finally {
     if (inFlight.delete(controller)) emitAssistantStatus()
   }

@@ -112,3 +112,15 @@ describe('parseMarkdown', () => {
     expect(html).not.toContain('<tag>')
   })
 })
+
+describe('heading ids', () => {
+  it('gives Korean headings distinct ids that match in-page anchors', () => {
+    const html = parseMarkdown('# 설치 방법\n\n## 사용법\n\n[go](#설치-방법)')
+    expect(html).toContain('id="heading-설치-방법"')
+    expect(html).toContain('id="heading-사용법"')
+  })
+
+  it('ignores inline markup and escaped characters in the id', () => {
+    expect(parseMarkdown('## Use `foo` & bar')).toContain('id="heading-use-foo--bar"')
+  })
+})

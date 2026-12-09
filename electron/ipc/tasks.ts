@@ -22,6 +22,28 @@ function isLikelyCommand(value: unknown): value is string {
   return true
 }
 
+function killTaskProcess(child: ChildProcess): void {
+  // On Windows, use taskkill to kill the process tree. child.pid comes from
+  // our own runningTasks map, not from the renderer, so it's safe to pass.
+  if (process.platform === 'win32' && child.pid) {
+    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+  } else {
+    child.kill('SIGTERM')
+  }
+}
+
+/** Stops every running task; called on quit so no shell outlives the app. */
+export function killAllTasks(): void {
+  for (const child of runningTasks.values()) {
+    try {
+      killTaskProcess(child)
+    } catch {
+      // Already gone.
+    }
+  }
+  runningTasks.clear()
+}
+
 export function registerTaskHandlers(getWindow: () => BrowserWindow | null) {
   handle(
     IPC.TASK_RUN,
@@ -112,14 +134,7 @@ export function registerTaskHandlers(getWindow: () => BrowserWindow | null) {
     if (!child) return { success: false, error: 'Task not found' }
 
     try {
-      // On Windows, use taskkill to kill the process tree. child.pid comes
-      // from our own runningTasks map, not from the renderer, so it's safe
-      // to interpolate.
-      if (process.platform === 'win32' && child.pid) {
-        spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-      } else {
-        child.kill('SIGTERM')
-      }
+      killTaskProcess(child)
       runningTasks.delete(taskId)
       return { success: true }
     } catch (err) {

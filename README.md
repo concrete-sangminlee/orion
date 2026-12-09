@@ -20,7 +20,7 @@
   <img src="https://img.shields.io/github/license/concrete-sangminlee/orion?style=flat-square&color=22C55E" alt="License">
   <img src="https://img.shields.io/badge/version-2.2.0-7C5CFC?style=flat-square" alt="Version">
   <img src="https://img.shields.io/badge/commands-71-38BDF8?style=flat-square" alt="Commands">
-  <img src="https://img.shields.io/badge/tests-1710%20passing-22C55E?style=flat-square" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-1943%20passing-22C55E?style=flat-square" alt="Tests">
   <img src="https://img.shields.io/badge/platform-Win%20%7C%20Mac%20%7C%20Linux-F59E0B?style=flat-square" alt="Platform">
   <img src="https://img.shields.io/badge/AI-Claude%20%7C%20GPT%20%7C%20Ollama-9B59B6?style=flat-square" alt="AI">
   <img src="https://img.shields.io/github/stars/concrete-sangminlee/orion?style=flat-square" alt="Stars">
@@ -260,6 +260,9 @@ cat app.ts | orion fix > fixed.ts
 --dry-run       # Preview changes without writing
 --quiet         # Minimal output
 --no-color      # Disable colors
+--system-prompt <text>    # Override the default system prompt for AI commands
+--max-turns <n>           # Max turns for headless multi-turn sessions
+--output-format <format>  # text, json or stream-json (ask command)
 ```
 
 Every command accepts these flags; each command honors the ones it implements (for example, 27 commands emit `--json` output and 13 honor `--dry-run`).
@@ -330,9 +333,9 @@ Ollama works out of the box with no API key. Run `orion config` for API key setu
 |-------|-----------|
 | CLI | Node.js · Commander · Chalk · Ora · Marked |
 | Desktop | Electron 45 · React 19 · TypeScript 6.0 |
-| Editor | Monaco Editor 0.52 |
+| Editor | Monaco Editor 0.58 |
 | Terminal | @xterm/xterm 6 · node-pty |
-| State | Zustand 5 (17 stores) |
+| State | Zustand 5 (19 stores) |
 | Styling | TailwindCSS v4 |
 | Build | Vite 8 (Rolldown) · esbuild for the CLI |
 | AI | Anthropic SDK · OpenAI SDK · Ollama API |
@@ -367,7 +370,7 @@ orion/
 │       └── ...
 ├── electron/                   # Desktop main process
 ├── src/                        # Desktop renderer (React)
-│   ├── components/             # 24 UI components
+│   ├── components/             # 28 UI components
 │   ├── panels/                 # 10 workspace panels
 │   ├── store/                  # 17 Zustand stores
 │   └── themes/                 # 18 built-in themes

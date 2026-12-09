@@ -164,7 +164,10 @@ export function createInlineCompleter(deps: InlineCompleterDeps): InlineComplete
         const body = (await response.json()) as { models?: Array<{ name?: string }> }
         models = (body.models ?? []).map((model) => model.name).filter((name): name is string => typeof name === 'string')
       }
-    } catch {
+    } catch (err) {
+      // A cancelled probe says nothing about Ollama; caching it would report
+      // "not running" for the next 30 seconds.
+      if (signal.aborted) throw err
       // Not running: remembered below so we do not probe on every keystroke.
     }
     ollamaTags = { at: now(), models }

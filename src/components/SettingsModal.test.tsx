@@ -195,3 +195,27 @@ describe('About links', () => {
     expect(href('License')).toBe(PROJECT_LINKS.license)
   })
 })
+
+describe('theme hover preview', () => {
+  it('is undone when Settings closes while a theme card is hovered', async () => {
+    const { useThemeStore } = await import('@/store/theme')
+    const before = useThemeStore.getState().activeThemeId
+    const other = useThemeStore.getState().themes.find((t) => t.id !== before)!
+    let view: ReturnType<typeof render> | undefined
+    await act(async () => {
+      view = render(<SettingsModal open onClose={() => {}} />)
+    })
+    await tab('Appearance')
+    const card = screen.getAllByRole('button').find((b) => b.textContent?.includes(other.name))!
+    await act(async () => {
+      fireEvent.mouseEnter(card)
+    })
+    expect(useThemeStore.getState().previewThemeId).toBe(other.id)
+
+    await act(async () => {
+      view!.unmount()
+    })
+    expect(useThemeStore.getState().previewThemeId).toBeNull()
+    expect(useThemeStore.getState().activeThemeId).toBe(before)
+  })
+})

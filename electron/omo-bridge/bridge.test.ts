@@ -168,6 +168,21 @@ describe('sendToOmo', () => {
     expect(sdk.anthropicCreate.mock.calls[0][0].messages).toEqual([{ role: 'user', content: 'question' }])
   })
 
+  it('does not retry a request the provider refused, nor blame Ollama for it', async () => {
+    sdk.anthropicStream.mockReturnValue({
+      on() { return this },
+      finalMessage: () => Promise.reject(Object.assign(new Error('invalid x-api-key'), { status: 401 })),
+    })
+
+    chat('question')
+    await vi.waitFor(() => expect(of('chat-response')).toHaveLength(1))
+
+    expect(sdk.anthropicCreate).not.toHaveBeenCalled()
+    const reply = payloads('chat-response')[0]
+    expect(reply.content).toContain('invalid x-api-key')
+    expect(reply.content).not.toContain('ollama serve')
+  })
+
   it('still handles agent-command messages as AI turns', async () => {
     sdk.anthropicStream.mockReturnValue(streamOf([]))
     sendToOmo({ type: 'agent-command', payload: { message: 'do it', model: MODEL } })

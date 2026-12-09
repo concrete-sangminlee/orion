@@ -1,6 +1,7 @@
 import type Anthropic from '@anthropic-ai/sdk'
 import type { OmoEvent } from './protocol'
 import type { AiFeature } from '../../shared/privacy'
+import { ollamaRoot } from '../ai/ollama-host'
 import { getPrivacyGate } from '../privacy/gate'
 
 type EventHandler = ((event: OmoEvent) => void) | null
@@ -204,7 +205,7 @@ export async function checkOllama(): Promise<{ available: boolean; models: strin
   try {
     const http = await import('http')
     return new Promise((resolve) => {
-      const req = http.get('http://localhost:11434/api/tags', { timeout: 2000 }, (res) => {
+      const req = http.get(`${ollamaRoot()}/api/tags`, { timeout: 2000 }, (res) => {
         let data = ''
         res.on('data', (chunk: string) => { data += chunk })
         res.on('end', () => {
@@ -239,7 +240,7 @@ export async function checkOllama(): Promise<{ available: boolean; models: strin
 
 /** The installed model the selector shows (`Ollama (<first model>)`). */
 function ollamaConfig(): AIConfig {
-  return { provider: 'ollama', apiKey: 'ollama', model: ollamaModels[0] || 'llama3.2', baseURL: OLLAMA_BASE_URL }
+  return { provider: 'ollama', apiKey: 'ollama', model: ollamaModels[0] || 'llama3.2', baseURL: `${ollamaRoot()}/v1` }
 }
 
 const DEFAULT_SYSTEM_PROMPT = `You are Orion AI by Bebut, an expert coding assistant integrated into a code editor IDE. You help with code analysis, debugging, feature implementation, and code explanations. Be concise and helpful. Use markdown formatting for code blocks.
@@ -406,9 +407,20 @@ async function runCall(
 }
 
 /** The reply as the chat shows it: an empty OpenAI-compatible completion reads as a notice. */
+export const TRUNCATED_NOTICE = '\n\n_(응답이 모델의 출력 한도에 도달해 여기서 잘렸습니다.)_'
+export const EXHAUSTED_NOTICE = '_(모델이 출력 한도를 모두 추론에 써서 답변을 내지 못했습니다.)_'
+
+/**
+ * The reply as the chat shows it: an empty OpenAI-compatible completion reads
+ * as a notice, and a reply cut off at the output cap says so.
+ */
 function chatReply(result: CallResult | null): { content: string; model: string } | null {
   if (!result) return null
   const { config, reply } = result
+  if (reply.truncated) {
+    const content = reply.text ? reply.text + TRUNCATED_NOTICE : EXHAUSTED_NOTICE
+    return { content, model: config.model }
+  }
   const content = reply.text || (config.provider === 'anthropic' ? '' : 'No response generated.')
   return { content, model: config.model }
 }

@@ -6,12 +6,10 @@ import { getApiKeyStore } from '../secrets'
 import { normalizeApiKeyPatch } from '../secrets/api-key-store'
 import { createInlineCompleter } from '../ai/inline-completion'
 
+import { ollamaHostFromEnv } from '../ai/ollama-host'
+
 /** Ollama's own OLLAMA_HOST variable: "host:port" or a full URL. */
-export function ollamaHostFromEnv(value: string | undefined): string | undefined {
-  const host = value?.trim()
-  if (!host) return undefined
-  return /^https?:\/\//i.test(host) ? host : `http://${host}`
-}
+export { ollamaHostFromEnv }
 
 export function registerOmoHandlers(getWindow: () => BrowserWindow | null) {
   handle(IPC.OMO_START, async () => {
