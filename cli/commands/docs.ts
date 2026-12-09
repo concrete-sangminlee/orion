@@ -14,6 +14,7 @@ import * as readline from 'readline';
 import { askAI } from '../ai-client.js';
 import {
   colors,
+  printInfo,
   startSpinner,
   stopSpinner,
   loadProjectContext,
@@ -28,6 +29,8 @@ import {
 import { readStdin } from '../stdin.js';
 import { commandHeader, divider, palette } from '../ui.js';
 import { renderMarkdown } from '../markdown.js';
+import { createBackup } from '../backup.js';
+import { getPipelineOptions } from '../pipeline.js';
 
 // ─── System Prompts ──────────────────────────────────────────────────────────
 
@@ -215,6 +218,13 @@ function scanDirectory(dirPath: string): { files: ScannedFile[]; tree: string } 
 // ─── User Confirmation ───────────────────────────────────────────────────────
 
 async function confirmWrite(targetPath: string): Promise<boolean> {
+  const pipelineOpts = getPipelineOptions();
+  if (pipelineOpts.dryRun) {
+    printInfo(`Dry run: would write ${colors.file(targetPath)}. No files were modified.`);
+    return false;
+  }
+  if (pipelineOpts.yes) return true;
+
   const rl = readline.createInterface({
     input: process.stdin,
     output: process.stdout,
@@ -232,6 +242,17 @@ async function confirmWrite(targetPath: string): Promise<boolean> {
       resolve(answer.trim().toLowerCase() === 'y');
     });
   });
+}
+
+/** Back up an existing file before it is overwritten, as edit/fix do. */
+function backupBeforeWrite(targetPath: string): void {
+  if (!fs.existsSync(targetPath)) return;
+  try {
+    const backupPath = createBackup(targetPath);
+    printInfo(`Backup saved: ${palette.dim(backupPath)}`);
+  } catch (backupErr: any) {
+    printInfo(`Backup skipped: ${backupErr.message}`);
+  }
 }
 
 // ─── Command Modes ───────────────────────────────────────────────────────────
@@ -281,6 +302,7 @@ async function generateJSDoc(filePath: string): Promise<void> {
     const shouldWrite = await confirmWrite(file.resolvedPath);
 
     if (shouldWrite) {
+      backupBeforeWrite(file.resolvedPath);
       writeFileContent(file.resolvedPath, documentedCode);
       console.log(`  ${palette.green('\u2713')} Documentation written to ${colors.file(file.resolvedPath)}`);
     } else {
@@ -390,6 +412,7 @@ async function generateReadme(dirPath: string): Promise<void> {
     const shouldWrite = await confirmWrite(targetPath);
 
     if (shouldWrite) {
+      backupBeforeWrite(targetPath);
       writeFileContent(targetPath, readmeContent);
       console.log(`  ${palette.green('\u2713')} README written to ${colors.file(targetPath)}`);
     } else {

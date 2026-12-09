@@ -16,6 +16,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import inquirer from 'inquirer';
+import { getPipelineOptions } from '../pipeline.js';
 import {
   colors,
   printInfo,
@@ -397,7 +398,8 @@ async function deleteAction(name: string): Promise<void> {
 
   console.log(commandHeader('Orion Profile: Delete'));
 
-  const { confirm } = await inquirer.prompt([
+  // --yes skips the confirmation (non-interactive / CI)
+  const { confirm } = getPipelineOptions().yes ? { confirm: true } : await inquirer.prompt([
     {
       type: 'confirm',
       name: 'confirm',

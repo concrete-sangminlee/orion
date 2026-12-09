@@ -15,6 +15,7 @@ import {
   colors,
   startSpinner,
   isGitRepo,
+  hasCommits,
   runGitCommand,
   getCurrentDirectoryContext,
   loadProjectContext,
@@ -170,6 +171,15 @@ export async function diffCommand(ref?: string, options: Omit<DiffOptions, 'ref'
     console.log();
     console.log(`  ${colors.error('Not a git repository.')}`);
     console.log(`  ${colors.dim('Run this command inside a git project.')}`);
+    console.log();
+    process.exit(1);
+  }
+
+  // Everything but --staged compares against HEAD, which a new repository lacks.
+  if (!options.staged && !hasCommits()) {
+    console.log();
+    console.log(`  ${colors.error('This repository has no commits yet, so there is nothing to compare against.')}`);
+    console.log(`  ${colors.dim('Make a first commit, or review staged changes with `orion diff --staged`.')}`);
     console.log();
     process.exit(1);
   }

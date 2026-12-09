@@ -12,6 +12,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import inquirer from 'inquirer';
+import { getPipelineOptions } from '../pipeline.js';
 import {
   printInfo,
   printSuccess,
@@ -257,7 +258,8 @@ async function resetMetrics(): Promise<void> {
   console.log(`    ${palette.dim('Since:')} ${new Date(metrics.firstUseDate).toLocaleDateString()}`);
   console.log();
 
-  const { confirm } = await inquirer.prompt([
+  // --yes skips the confirmation (non-interactive / CI)
+  const { confirm } = getPipelineOptions().yes ? { confirm: true } : await inquirer.prompt([
     {
       type: 'confirm',
       name: 'confirm',

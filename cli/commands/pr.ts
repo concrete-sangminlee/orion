@@ -12,6 +12,7 @@ import { askAI } from '../ai-client.js';
 import {
   startSpinner,
   isGitRepo,
+  hasCommits,
   runGitCommand,
   getCurrentDirectoryContext,
   loadProjectContext,
@@ -187,6 +188,14 @@ export async function prCommand(options: PrCommandOptions = {}): Promise<void> {
     console.log();
     printError('Not a git repository.');
     printInfo('Run this command inside a git project.');
+    console.log();
+    process.exit(1);
+  }
+
+  if (!hasCommits()) {
+    console.log();
+    printError('This repository has no commits yet, so there is no branch to describe.');
+    printInfo('Make a first commit, then run this command on a feature branch.');
     console.log();
     process.exit(1);
   }

@@ -15,6 +15,7 @@ import {
 } from '../utils.js';
 import { commandHeader, divider, statusLine, palette } from '../ui.js';
 import { getPipelineOptions, jsonOutput } from '../pipeline.js';
+import { getBackupsDir } from '../backup.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -79,8 +80,8 @@ export function getDataCategories(): DataCategory[] {
     {
       name: 'backups',
       label: 'Backups',
-      path: path.join(orionProject, 'backups'),
-      ...getDirStats(path.join(orionProject, 'backups')),
+      path: getBackupsDir(),
+      ...getDirStats(getBackupsDir()),
     },
     {
       // Where `orion chat` saves its transcripts (utils.ts HISTORY_DIR).

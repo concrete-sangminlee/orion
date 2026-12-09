@@ -3,6 +3,7 @@
  * Generates organized changelogs from git commit history using AI categorization.
  */
 
+import * as fs from 'fs';
 import * as path from 'path';
 import { askAI } from '../ai-client.js';
 import {
@@ -19,8 +20,24 @@ import {
 } from '../utils.js';
 import { createSilentStreamHandler, printCommandError } from '../shared.js';
 import { getPipelineOptions, jsonOutput } from '../pipeline.js';
-import { commandHeader } from '../ui.js';
+import { commandHeader, palette } from '../ui.js';
+import { createBackup } from '../backup.js';
 import { renderMarkdown } from '../markdown.js';
+
+// ─── File Merge ──────────────────────────────────────────────────────────────
+
+/**
+ * Inserts a new changelog section into an existing changelog file's content:
+ * after a leading `# Title` line (and the blank lines after it) when there is
+ * one, otherwise at the top. The existing entries are kept below it.
+ */
+export function prependChangelogSection(existing: string, section: string): string {
+  const titleMatch = existing.match(/^\s*#[^#\n][^\n]*(?:\n|$)/);
+  const title = titleMatch ? titleMatch[0] : '';
+  const rest = existing.slice(title.length).replace(/^\s+/, '');
+  const head = title ? `${title.trim()}\n\n` : '';
+  return `${head}${section.trim()}\n\n${rest}`.replace(/\s*$/, '\n');
+}
 
 // ─── System Prompt ───────────────────────────────────────────────────────────
 
@@ -169,8 +186,17 @@ export async function changelogCommand(options: ChangelogCommandOptions): Promis
       if (pipelineOpts.dryRun) {
         printInfo(`Dry run: would write changelog to ${colors.file(path.resolve(options.output))}`);
       } else {
-        writeFileContent(options.output, changelog + '\n');
-        printSuccess(`Changelog written to ${colors.file(path.resolve(options.output))}`);
+        const outputPath = path.resolve(options.output);
+        if (fs.existsSync(outputPath)) {
+          // Keep the existing history: back it up, then prepend the new section.
+          const backupPath = createBackup(outputPath);
+          printInfo(`Backup saved: ${palette.dim(backupPath)}`);
+          writeFileContent(outputPath, prependChangelogSection(fs.readFileSync(outputPath, 'utf-8'), changelog));
+          printSuccess(`Changelog prepended to ${colors.file(outputPath)}`);
+        } else {
+          writeFileContent(outputPath, changelog + '\n');
+          printSuccess(`Changelog written to ${colors.file(outputPath)}`);
+        }
       }
     }
 

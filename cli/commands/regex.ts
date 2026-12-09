@@ -263,6 +263,7 @@ export async function regexCommand(
       console.log(`  ${colors.error('Could not parse regex pattern.')}`);
       console.log(`  ${palette.dim('Use format: /pattern/flags or just the pattern')}`);
       console.log();
+      process.exitCode = 1;
     }
     return;
   }

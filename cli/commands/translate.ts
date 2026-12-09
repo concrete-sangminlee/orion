@@ -25,6 +25,8 @@ import {
 } from '../utils.js';
 import { createSilentStreamHandler, printCommandError } from '../shared.js';
 import { commandHeader, divider, box, palette } from '../ui.js';
+import { createBackup } from '../backup.js';
+import { getPipelineOptions } from '../pipeline.js';
 
 // ─── Supported Languages ─────────────────────────────────────────────────────
 
@@ -165,7 +167,16 @@ async function translateFile(filePath: string, options: TranslateOptions): Promi
   }
 
   // Apply changes
-  if (options.apply) {
+  if (options.apply && getPipelineOptions().dryRun) {
+    printInfo(`Dry run: would apply translation to ${colors.file(resolvedPath)}. No files were modified.`);
+    console.log();
+  } else if (options.apply) {
+    try {
+      const backupPath = createBackup(resolvedPath);
+      printInfo(`Backup saved: ${palette.dim(backupPath)}`);
+    } catch (backupErr: any) {
+      printInfo(`Backup skipped: ${backupErr.message}`);
+    }
     writeFileContent(filePath, cleanContent);
     printSuccess(`Applied translation to ${colors.file(resolvedPath)}`);
     console.log();

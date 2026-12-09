@@ -298,6 +298,7 @@ async function showNextExecutions(cronExpr: string, count: number): Promise<void
     console.log(`  ${palette.dim('Expected format: "minute hour day-of-month month day-of-week"')}`);
     console.log(`  ${palette.dim('Example: "0 9 * * 1" (every Monday at 9 AM)')}`);
     console.log();
+    process.exitCode = 1;
     return;
   }
 

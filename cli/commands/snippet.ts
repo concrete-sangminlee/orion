@@ -370,6 +370,7 @@ async function useAction(name: string): Promise<void> {
     console.log(`  ${colors.error('Snippet not found:')} "${name}"`);
     console.log(`  ${palette.dim('Run `orion snippet list` to see available snippets.')}`);
     console.log();
+    process.exitCode = 1;
     return;
   }
 
@@ -474,6 +475,7 @@ async function deleteAction(name: string): Promise<void> {
     console.log(`  ${colors.error('Snippet not found:')} "${name}"`);
     console.log(`  ${palette.dim('Run `orion snippet list` to see available snippets.')}`);
     console.log();
+    process.exitCode = 1;
   }
 }
 

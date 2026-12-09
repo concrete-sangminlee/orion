@@ -186,11 +186,13 @@ program
   .command('edit <file>')
   .description('AI-assisted file editing')
   .option('--no-commit', 'Skip the auto-commit prompt after applying edits')
-  .action(async (file: string, opts?: { commit?: boolean }) => {
+  .option('-i, --instruction <text>', 'Edit instruction (skips the interactive prompt)')
+  .action(async (file: string, opts?: { commit?: boolean; instruction?: string }) => {
     try {
       const { editCommand } = await import('./commands/edit.js');
       await editCommand(file, {
         noCommit: opts?.commit === false,
+        instruction: opts?.instruction,
       });
     } catch (err: any) {
       handleCommandError(err, 'edit', 'Check that the file exists and your AI provider is configured.');

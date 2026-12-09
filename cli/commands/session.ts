@@ -9,6 +9,7 @@ import * as path from 'path';
 import * as os from 'os';
 import chalk from 'chalk';
 import inquirer from 'inquirer';
+import { getPipelineOptions } from '../pipeline.js';
 import { streamChat, type AIMessage, getProviderInfo } from '../ai-client.js';
 import {
   colors,
@@ -399,7 +400,8 @@ async function deleteSession(name: string): Promise<void> {
     process.exit(1);
   }
 
-  const { confirm } = await inquirer.prompt([
+  // --yes skips the confirmation (non-interactive / CI)
+  const { confirm } = getPipelineOptions().yes ? { confirm: true } : await inquirer.prompt([
     {
       type: 'confirm',
       name: 'confirm',

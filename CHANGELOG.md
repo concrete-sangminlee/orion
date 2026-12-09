@@ -61,6 +61,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CodeLens reference counts read each open file once.** They copied and scanned every open model again for each definition in the file; each model's identifier counts are now computed once and kept until it changes.
 
 ### Fixed
+- **Delete confirmation: Enter on a focused Cancel no longer deletes.** The dialog took Enter anywhere as confirm, so Tab to Cancel then Enter sent the file to the trash; focus now starts on Delete and stays inside the dialog.
+- The status bar's indentation picker applies to the current file only and sticks (it reset to the configured size and re-detected every open file); EOL, indentation and language follow tab switches.
+- Error toasts stay until dismissed, as documented (a `0` duration was read as "use 5 seconds"); the countdown bar matches how long a toast actually stays.
+- Pinned tabs show unsaved edits, and Ctrl+W on one says to unpin it instead of doing nothing. "Copy Relative Path" on a tab is relative to the workspace root.
+- VS Code snippet files import (they are JSONC with a comment header); snippets from `python.json` etc. are filed under that language, and every prefix of a prefix array is kept.
+- Output "Open in Editor" refreshes an already-open tab; virtual and untitled paths stay out of Recent files.
+- The Explorer lists folders named `dist` and symlinked folders (as folders, without looping on a link back up the tree). CSV sorting puts empty cells last.
+- **CLI `--dry-run` no longer writes files** in `env template`, `map --output`, `csv --convert`, `hooks install`, `learn` / `learn --auto`, `translate --apply` and `docs`; `env template`, `translate --apply`, `docs` and `changelog --output` back up a file before replacing it, and `changelog --output` now prepends the new section to an existing changelog instead of erasing it.
+- **CLI `--yes` no longer hangs in CI:** `metrics --reset`, `session delete`, `profile delete` and `docs` skip their confirmation; `edit` takes `-i, --instruction <text>` and, under `--yes` without a terminal or instruction, exits 1 with a message.
+- The CLI's auto-commit after `edit` / `fix` commits only the edited file, leaving anything else you had staged; backups live under the git project root, so `orion undo` works from subdirectories, and listing them no longer creates `.orion/backups`.
+- CLI errors exit 1 instead of 0 (`context add/remove` of a missing file, unknown `context` action, `config-export --import` of a missing file, `snippet use/delete`, `alias remove`, `cron --next`, `regex --test` with a bad pattern, `examples <unknown>`, `blame` of an untracked file); `diff` and `pr` in a repository without commits explain that instead of printing a raw git error; `hooks install` uses the hooks directory git uses (worktrees, `core.hooksPath`).
 - **Chat replies cut off at the output limit say so.** They ended mid-sentence (or showed "No response generated." when a reasoning model spent the whole limit thinking).
 - The chat and its Ollama probe honour `OLLAMA_HOST`, as inline completion already did; the privacy gate treats `0.0.0.0` as this machine.
 - A cancelled Ollama model probe no longer makes inline completion report "Ollama is not running" for 30 seconds.

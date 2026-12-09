@@ -192,6 +192,7 @@ function importConfig(inputFile: string): void {
   if (!fs.existsSync(inputPath)) {
     printError(`File not found: ${colors.file(inputPath)}`);
     console.log();
+    process.exitCode = 1;
     return;
   }
 
