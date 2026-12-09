@@ -7,6 +7,7 @@ import inquirer from 'inquirer';
 import { askAI } from '../ai-client.js';
 import {
   colors,
+  printError,
   printInfo,
   printSuccess,
   printWarning,
@@ -38,11 +39,19 @@ Rules:
 
 export interface EditCommandOptions {
   noCommit?: boolean;
+  /** The edit instruction; when given, the interactive prompt is skipped. */
+  instruction?: string;
 }
 
 export async function editCommand(filePath: string, options?: EditCommandOptions): Promise<void> {
   const file = readAndValidateFile(filePath);
   if (!file) {
+    process.exit(1);
+  }
+
+  const presetInstruction = options?.instruction?.trim();
+  if (!presetInstruction && getPipelineOptions().yes && !process.stdin.isTTY) {
+    printError('No edit instruction given. Pass one with --instruction "<text>" when running non-interactively (--yes without a terminal).');
     process.exit(1);
   }
 
@@ -63,8 +72,8 @@ export async function editCommand(filePath: string, options?: EditCommandOptions
   }
   console.log();
 
-  // Ask what to change
-  const { instruction } = await inquirer.prompt([
+  // Ask what to change (unless given with --instruction)
+  const { instruction } = presetInstruction ? { instruction: presetInstruction } : await inquirer.prompt([
     {
       type: 'input',
       name: 'instruction',
@@ -191,7 +200,7 @@ export async function editCommand(filePath: string, options?: EditCommandOptions
         }
       }
     } else if (action === 'retry') {
-      await editCommand(filePath, options);
+      await editCommand(filePath, { ...options, instruction: undefined });
     } else {
       printInfo('Edit cancelled. File unchanged.');
     }

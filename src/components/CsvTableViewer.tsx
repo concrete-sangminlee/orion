@@ -67,8 +67,10 @@ export default function CsvTableViewer({
     if (sortCol === null) return dataRows
     const col = sortCol
     return [...dataRows].sort((a, b) => {
-      const va = a[col] || ''
-      const vb = b[col] || ''
+      const va = (a[col] || '').trim()
+      const vb = (b[col] || '').trim()
+      // Empty cells go last in either direction (Number('') is 0, not "no value").
+      if (!va || !vb) return va === vb ? 0 : va ? -1 : 1
       const na = Number(va)
       const nb = Number(vb)
       if (!isNaN(na) && !isNaN(nb)) return sortAsc ? na - nb : nb - na

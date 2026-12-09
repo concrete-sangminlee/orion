@@ -463,7 +463,10 @@ export async function blameCommand(filePath: string, options: BlameOptions = {})
 
   // Validate file exists
   const file = readAndValidateFile(filePath);
-  if (!file) return;
+  if (!file) {
+    process.exitCode = 1;
+    return;
+  }
 
   const resolvedPath = path.resolve(filePath);
   const relativePath = path.relative(process.cwd(), resolvedPath);
@@ -480,6 +483,7 @@ export async function blameCommand(filePath: string, options: BlameOptions = {})
     console.log(`  ${palette.dim(err.message)}`);
     console.log(`  ${palette.dim('Make sure the file is tracked by git.')}`);
     console.log();
+    process.exitCode = 1;
     return;
   }
 

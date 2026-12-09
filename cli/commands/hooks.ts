@@ -26,6 +26,7 @@ import {
   printInfo,
 } from '../utils.js';
 import { commandHeader, statusLine, divider, palette } from '../ui.js';
+import { getPipelineOptions } from '../pipeline.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
@@ -141,20 +142,20 @@ const VALID_HOOK_NAMES = HOOK_DEFINITIONS.map((h) => h.name);
 
 // ─── Git Helpers ────────────────────────────────────────────────────────────
 
-function findGitDir(): string | null {
+/**
+ * The hooks directory git actually uses: `git rev-parse --git-path hooks`
+ * honours worktrees and core.hooksPath. Relative output is relative to cwd.
+ */
+function findHooksDir(): string | null {
   try {
-    const gitDir = execSync('git rev-parse --git-dir', {
+    const hooksDir = execSync('git rev-parse --git-path hooks', {
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'pipe'],
     }).trim();
-    return path.resolve(gitDir);
+    return path.resolve(process.cwd(), hooksDir);
   } catch {
     return null;
   }
-}
-
-function getHooksDir(gitDir: string): string {
-  return path.join(gitDir, 'hooks');
 }
 
 function isOrionHook(hookPath: string): boolean {
@@ -192,10 +193,6 @@ function installHook(hooksDir: string, hook: HookDefinition, force: boolean): bo
 }
 
 function installHooks(hooksDir: string, hookName?: string, force = false): void {
-  if (!fs.existsSync(hooksDir)) {
-    fs.mkdirSync(hooksDir, { recursive: true });
-  }
-
   const hooks = hookName
     ? HOOK_DEFINITIONS.filter((h) => h.name === hookName)
     : HOOK_DEFINITIONS;
@@ -204,6 +201,18 @@ function installHooks(hooksDir: string, hookName?: string, force = false): void 
     printError(`Unknown hook: ${colors.command(hookName)}`);
     printInfo(`Valid hooks: ${VALID_HOOK_NAMES.map((n) => colors.command(n)).join(', ')}`);
     return;
+  }
+
+  if (getPipelineOptions().dryRun) {
+    for (const hook of hooks) {
+      printInfo(`Dry run: would install ${colors.command(hook.name)} hook in ${palette.dim(hooksDir)}`);
+    }
+    printInfo('Dry run: no files were modified.');
+    return;
+  }
+
+  if (!fs.existsSync(hooksDir)) {
+    fs.mkdirSync(hooksDir, { recursive: true });
   }
 
   let installed = 0;
@@ -319,13 +328,11 @@ export async function hooksCommand(
   action: string,
   options: HooksOptions = {}
 ): Promise<void> {
-  const gitDir = findGitDir();
-  if (!gitDir) {
+  const hooksDir = findHooksDir();
+  if (!hooksDir) {
     printError('Not a git repository. Run this command from inside a git project.');
     process.exit(1);
   }
-
-  const hooksDir = getHooksDir(gitDir);
 
   switch (action) {
     case 'install':

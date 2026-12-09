@@ -208,6 +208,7 @@ function addFile(filePath: string): void {
   if (!fileExists(fullPath)) {
     printError(`File not found: ${colors.file(filePath)}`);
     printInfo('Make sure the file exists relative to the current directory.');
+    process.exitCode = 1;
     return;
   }
 
@@ -217,6 +218,7 @@ function addFile(filePath: string): void {
     || !fs.statSync(fullPath).isFile()) {
     printError(`${colors.file(filePath)} is not a file inside this project.`);
     printInfo(`Only files under ${colors.file(process.cwd())} can be added to context.`);
+    process.exitCode = 1;
     return;
   }
 
@@ -262,6 +264,7 @@ function removeFile(filePath: string): void {
   if (idx === -1) {
     printError(`${colors.file(filePath)} is not in the context list.`);
     printInfo('Use `orion context list` to see current context files.');
+    process.exitCode = 1;
     return;
   }
 
@@ -744,6 +747,7 @@ export async function contextCmdCommand(action: string, target?: string, extra?:
 
     default:
       printError(`Unknown action: ${action}`);
+      process.exitCode = 1;
       console.log();
       console.log(`  ${palette.violet.bold('Available actions:')}`);
       console.log();

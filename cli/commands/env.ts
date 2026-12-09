@@ -24,6 +24,8 @@ import {
   getCurrentDirectoryContext,
 } from '../utils.js';
 import { createStreamHandler, printCommandError } from '../shared.js';
+import { createBackup } from '../backup.js';
+import { getPipelineOptions } from '../pipeline.js';
 import { commandHeader, divider, palette } from '../ui.js';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
@@ -458,6 +460,15 @@ async function envTemplate(): Promise<void> {
 
   // Write the file
   const existsAlready = fs.existsSync(examplePath);
+  if (getPipelineOptions().dryRun) {
+    printInfo(`Dry run: would ${existsAlready ? 'overwrite' : 'create'} ${colors.file(examplePath)} (${entries.length} variables). No files were modified.`);
+    console.log();
+    return;
+  }
+  if (existsAlready) {
+    const backupPath = createBackup(examplePath);
+    printInfo(`Backup saved: ${palette.dim(backupPath)}`);
+  }
   fs.writeFileSync(examplePath, templateContent, 'utf-8');
 
   if (existsAlready) {

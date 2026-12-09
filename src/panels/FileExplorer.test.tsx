@@ -6,7 +6,7 @@ import { useEditorStore } from '@/store/editor'
 import { useFileStore } from '@/store/files'
 import { useToastStore } from '@/store/toast'
 import { useRevealStore } from '@/utils/revealInExplorer'
-import FileExplorer from './FileExplorer'
+import FileExplorer, { DeleteDialog } from './FileExplorer'
 
 // "src" holds only "components", so the tree shows one compact row "src/components".
 const tree: FileNode[] = [
@@ -137,5 +137,28 @@ describe('FileExplorer actions', () => {
     render(<FileExplorer />)
     expect(screen.getByText('Open Folder')).toBeTruthy()
     expect(screen.queryByText('Clone Repository')).toBeNull()
+  })
+})
+
+describe('DeleteDialog', () => {
+  it('cancels, not deletes, when Enter is pressed on a focused Cancel', () => {
+    const onConfirm = vi.fn()
+    const onCancel = vi.fn()
+    render(<DeleteDialog name="a.ts" isDirectory={false} onConfirm={onConfirm} onCancel={onCancel} />)
+
+    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    cancel.focus()
+    fireEvent.keyDown(cancel, { key: 'Enter' })
+    expect(onConfirm).not.toHaveBeenCalled()
+  })
+
+  it('starts on Delete and keeps Tab inside the dialog', () => {
+    render(<DeleteDialog name="a.ts" isDirectory={false} onConfirm={() => {}} onCancel={() => {}} />)
+    const del = screen.getByRole('button', { name: 'Delete' })
+    expect(document.activeElement).toBe(del)
+    fireEvent.keyDown(del, { key: 'Tab' })
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab' })
+    expect(document.activeElement).toBe(del)
   })
 })

@@ -6,12 +6,27 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { execFileSync } from 'child_process';
 
 // ─── Backup Directory ────────────────────────────────────────────────────────
 
-function getBackupsDir(): string {
-  const dir = path.join(process.cwd(), '.orion', 'backups');
-  if (!fs.existsSync(dir)) {
+/**
+ * The project's backups directory: .orion/backups under the git project root
+ * (so `orion undo` finds backups from any subdirectory), or under the current
+ * directory outside a git repository. Only created when `create` is set, so
+ * listing backups has no side effects.
+ */
+export function getBackupsDir(create = false): string {
+  let root = process.cwd();
+  try {
+    root = execFileSync('git', ['rev-parse', '--show-toplevel'], {
+      encoding: 'utf-8',
+      cwd: process.cwd(),
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim() || root;
+  } catch { /* not a git repository: use cwd */ }
+  const dir = path.join(root, '.orion', 'backups');
+  if (create && !fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
   return dir;
@@ -33,7 +48,7 @@ export function createBackup(filePath: string, kind: BackupKind = 'edit'): strin
     throw new Error(`Cannot backup: file not found: ${resolvedPath}`);
   }
 
-  const backupsDir = getBackupsDir();
+  const backupsDir = getBackupsDir(true);
   const fileName = path.basename(resolvedPath);
   const timestamp = Date.now();
   let backupName = `${fileName}.${timestamp}.bak`;
@@ -106,7 +121,7 @@ export interface BackupEntry {
  * Lists all available backups, optionally filtered by original file path.
  */
 export function listBackups(filePath?: string): BackupEntry[] {
-  const backupsDir = path.join(process.cwd(), '.orion', 'backups');
+  const backupsDir = getBackupsDir();
 
   if (!fs.existsSync(backupsDir)) {
     return [];
@@ -228,7 +243,7 @@ export function undoToBackup(entry: BackupEntry): string | null {
 export function cleanOldBackups(maxAgeDays?: number): number {
   const days = maxAgeDays ?? 7;
   const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
-  const backupsDir = path.join(process.cwd(), '.orion', 'backups');
+  const backupsDir = getBackupsDir();
 
   if (!fs.existsSync(backupsDir)) {
     return 0;
@@ -278,7 +293,7 @@ export function cleanOldBackups(maxAgeDays?: number): number {
  * Returns total count and size of all backups.
  */
 export function getBackupStats(): { count: number; totalSize: number } {
-  const backupsDir = path.join(process.cwd(), '.orion', 'backups');
+  const backupsDir = getBackupsDir();
 
   if (!fs.existsSync(backupsDir)) {
     return { count: 0, totalSize: 0 };

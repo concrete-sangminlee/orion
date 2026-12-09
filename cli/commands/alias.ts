@@ -133,6 +133,7 @@ function removeAlias(name: string): void {
     if (keys.length > 0) {
       printInfo(`Available aliases: ${keys.map((k) => colors.command(k)).join(', ')}`);
     }
+    process.exitCode = 1;
     return;
   }
 

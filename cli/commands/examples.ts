@@ -488,6 +488,7 @@ export async function examplesCommand(commandName?: string): Promise<void> {
       console.log();
       console.log(`  ${palette.red('\u2717')} Unknown command: ${palette.white.bold(commandName)}`);
       console.log();
+      process.exitCode = 1;
 
       // Find close matches
       const lower = commandName.toLowerCase();

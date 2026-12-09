@@ -20,7 +20,7 @@ import {
 } from '../utils.js';
 import { createStreamHandler, printCommandError } from '../shared.js';
 import { commandHeader, divider, table as uiTable, palette } from '../ui.js';
-import { jsonOutput } from '../pipeline.js';
+import { getPipelineOptions, jsonOutput } from '../pipeline.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
@@ -441,6 +441,12 @@ function convertData(data: ParsedData, filePath: string, targetFormat: string): 
     ['Rows', String(data.totalRows)],
     ['Columns', String(data.headers.length)],
   ]));
+
+  if (getPipelineOptions().dryRun) {
+    printInfo(`Dry run: would write ${data.totalRows} rows as ${targetFormat.toUpperCase()} to ${colors.file(outputPath)}`);
+    console.log();
+    return;
+  }
 
   fs.writeFileSync(outputPath, output, 'utf-8');
 

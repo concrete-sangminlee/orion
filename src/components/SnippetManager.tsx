@@ -1,6 +1,7 @@
 import { useState, useMemo, useRef, useCallback, useEffect } from 'react'
 import { useSnippetStore, type Snippet, type VSCodeSnippetFormat } from '@/store/snippets'
 import { useToastStore } from '@/store/toast'
+import { parseJsonc } from '@/utils/jsonc'
 import {
   X, Plus, Trash2, Edit3, Download, Upload,
   Code, ChevronDown, ChevronRight, Save, Search,
@@ -1700,11 +1701,14 @@ export default function SnippetManager({ open, onClose }: Props) {
       reader.onload = (ev) => {
         try {
           const raw = ev.target?.result as string
-          const data = JSON.parse(raw)
+          // VS Code snippet files are JSONC: they start with a comment block.
+          const data = importFormatRef.current === 'vscode' ? parseJsonc(raw) : JSON.parse(raw)
 
           if (importFormatRef.current === 'vscode') {
             if (data && typeof data === 'object' && !Array.isArray(data)) {
-              const count = importVSCodeSnippets(data as VSCodeSnippetFormat)
+              // A per-language file (python.json) has no scope: its name is the language.
+              const fileLanguage = /^(.+)\.json$/i.exec(file.name)?.[1]?.toLowerCase()
+              const count = importVSCodeSnippets(data as VSCodeSnippetFormat, fileLanguage)
               setImportMsg(`Imported ${count} snippet${count !== 1 ? 's' : ''} from VS Code format`)
               setTimeout(() => setImportMsg(null), 3000)
             } else {

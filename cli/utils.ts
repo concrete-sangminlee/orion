@@ -221,6 +221,16 @@ export function isGitRepo(): boolean {
   }
 }
 
+/** False in a repository that has no commits yet (HEAD does not resolve). */
+export function hasCommits(): boolean {
+  try {
+    runGitCommand('rev-parse', '--verify', '--quiet', 'HEAD');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function getStagedDiff(): string {
   return runGitCommand('diff', '--cached');
 }
@@ -230,11 +240,16 @@ export function getStagedFiles(): string[] {
   return output ? output.split(/\r?\n/).filter(Boolean) : [];
 }
 
-export function commitWithMessage(message: string): string {
+/**
+ * Commits with `message`. With `paths`, only those paths are committed
+ * (`git commit -- <paths>`); anything else already staged stays staged.
+ */
+export function commitWithMessage(message: string, paths?: string[]): string {
   const tmpFile = path.join(os.tmpdir(), `orion-commit-${Date.now()}.txt`);
   fs.writeFileSync(tmpFile, message, 'utf-8');
   try {
-    return runGitCommand('commit', '-F', tmpFile);
+    const pathArgs = paths && paths.length > 0 ? ['--', ...paths] : [];
+    return runGitCommand('commit', '-F', tmpFile, ...pathArgs);
   } finally {
     try { fs.unlinkSync(tmpFile); } catch {}
   }
@@ -430,14 +445,15 @@ export function detectTestCommand(): string | null {
 // ─── Git Auto-Commit Helper ─────────────────────────────────────────────────
 
 /**
- * Stage a file and commit with a message prefixed by "ai(orion): ".
+ * Stage a file and commit only that file with a message prefixed by
+ * "ai(orion): ". Other staged changes are left staged and uncommitted.
  * Returns the commit hash or throws on failure.
  */
 export function gitAutoCommit(filePath: string, description: string): string {
   const resolvedPath = path.resolve(filePath);
   runGitCommand('add', resolvedPath);
   const message = `ai(orion): ${description}`;
-  return commitWithMessage(message);
+  return commitWithMessage(message, [resolvedPath]);
 }
 
 // ─── Diff Formatting ─────────────────────────────────────────────────────────

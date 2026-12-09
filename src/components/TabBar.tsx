@@ -4,6 +4,8 @@ import { useToastStore } from '@/store/toast'
 import { useProblemsStore, getProblemsForFile } from '@/store/problems'
 import { X, ChevronLeft, ChevronRight, Pin, MoreHorizontal, Copy, FolderOpen, ArrowRightLeft, Columns, Rows } from 'lucide-react'
 import { saveAndCloseRequested } from '@/utils/closeGuard'
+import { workspaceRelativePath } from '@/utils/relativePath'
+import { useFileStore } from '@/store/files'
 import { revealInExplorer } from '@/utils/revealInExplorer'
 
 // ─── CSS Variables & Keyframes (injected once) ─────────────────────────────
@@ -62,12 +64,7 @@ function getPreviewLines(content: string | undefined, maxLines = 4): string[] {
 // ─── Helper: get relative path ─────────────────────────────────────────────
 
 function getRelativePath(fullPath: string): string {
-  // Try to strip common project-root prefixes
-  const parts = fullPath.replace(/\\/g, '/').split('/')
-  const srcIdx = parts.findIndex(p => p === 'src')
-  if (srcIdx >= 0) return parts.slice(srcIdx).join('/')
-  // Fall back to last 3 segments
-  return parts.slice(-3).join('/')
+  return workspaceRelativePath(useFileStore.getState().rootPath, fullPath)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1183,6 +1180,22 @@ export default function TabBar() {
                     flexShrink: 0,
                     marginLeft: 2,
                     boxShadow: hasErrors ? '0 0 4px #f8514980' : '0 0 4px #d2992280',
+                  }}
+                />
+              )}
+
+              {/* Pinned tabs hide the name and close button, so show unsaved edits here */}
+              {showPinIcon && file.isModified && (
+                <span
+                  aria-label="Unsaved changes"
+                  title="Unsaved changes"
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: '50%',
+                    background: file.aiModified ? 'var(--accent-green)' : 'var(--accent)',
+                    flexShrink: 0,
+                    marginLeft: 2,
                   }}
                 />
               )}

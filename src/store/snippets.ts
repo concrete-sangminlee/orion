@@ -1447,12 +1447,14 @@ function parseVSCodeFormat(data: VSCodeSnippetFormat, defaultLanguage: string = 
   const result: Omit<Snippet, 'id' | 'isBuiltin'>[] = []
   for (const [name, entry] of Object.entries(data)) {
     if (!entry || typeof entry !== 'object') continue
-    const prefix = Array.isArray(entry.prefix) ? entry.prefix[0] : entry.prefix
+    // A prefix array gives the same snippet several triggers.
+    const prefixes = (Array.isArray(entry.prefix) ? entry.prefix : [entry.prefix])
+      .filter((p): p is string => typeof p === 'string' && p.trim() !== '')
     const body = Array.isArray(entry.body) && entry.body.every((line) => typeof line === 'string')
       ? entry.body.join('\n')
       : entry.body
     // The file is untrusted: skip entries the manager could not render.
-    if (typeof prefix !== 'string' || !prefix.trim() || typeof body !== 'string' || !body) continue
+    if (prefixes.length === 0 || typeof body !== 'string' || !body) continue
 
     // Parse scope to language — VS Code uses comma-separated scope
     let language = defaultLanguage
@@ -1464,13 +1466,15 @@ function parseVSCodeFormat(data: VSCodeSnippetFormat, defaultLanguage: string = 
       }
     }
 
-    result.push({
-      name,
-      prefix,
-      body,
-      description: typeof entry.description === 'string' && entry.description ? entry.description : name,
-      language,
-    })
+    for (const prefix of prefixes) {
+      result.push({
+        name,
+        prefix,
+        body,
+        description: typeof entry.description === 'string' && entry.description ? entry.description : name,
+        language,
+      })
+    }
   }
   return result
 }

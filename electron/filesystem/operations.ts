@@ -4,7 +4,9 @@ import path from 'path'
 import type { FileNode } from '../../shared/types'
 import { decodeText, encodeText, MAX_EDITABLE_FILE_BYTES, UnsupportedTextFileError, type TextEncoding } from './text-encoding'
 
-const IGNORED = new Set(['node_modules', '.git', '.DS_Store', 'dist', 'dist-electron', '.superpowers'])
+// Hidden at every depth. Build output (dist, out, …) is listed like any
+// folder: hiding it made a folder the user created named "dist" vanish.
+const IGNORED = new Set(['node_modules', '.git', '.DS_Store'])
 
 /**
  * The encoding each opened file was read in, so a save writes it back the same
@@ -197,14 +199,19 @@ export async function copyItem(sourcePath: string, destPath: string): Promise<vo
  * mount, removed while listing) is shown empty instead of failing the whole
  * workspace; only an unreadable root is an error.
  */
-export async function buildFileTree(dirPath: string, isRoot = true): Promise<FileNode[]> {
+export async function buildFileTree(dirPath: string, isRoot = true, ancestors: ReadonlySet<string> = new Set()): Promise<FileNode[]> {
   let entries: Dirent[]
+  let realDir: string
   try {
     entries = await fs.readdir(dirPath, { withFileTypes: true })
+    realDir = await fs.realpath(dirPath)
   } catch (err) {
     if (isRoot) throw err
     return []
   }
+  // Real paths of the folders above this one: a symlink back up the tree is
+  // listed, but not followed again.
+  const above = new Set(ancestors).add(realDir)
   const nodes: FileNode[] = []
 
   for (const entry of entries) {
@@ -212,7 +219,12 @@ export async function buildFileTree(dirPath: string, isRoot = true): Promise<Fil
 
     const fullPath = path.join(dirPath, entry.name)
     if (entry.isDirectory()) {
-      const children = await buildFileTree(fullPath, false)
+      const children = await buildFileTree(fullPath, false, above)
+      nodes.push({ name: entry.name, path: fullPath, type: 'directory', children })
+    } else if (entry.isSymbolicLink() && (await isDirectory(fullPath))) {
+      // Dirent.isDirectory() is false for a link to a folder.
+      const target = await fs.realpath(fullPath).catch(() => null)
+      const children = target && !above.has(target) ? await buildFileTree(fullPath, false, above) : []
       nodes.push({ name: entry.name, path: fullPath, type: 'directory', children })
     } else {
       nodes.push({ name: entry.name, path: fullPath, type: 'file' })
@@ -223,6 +235,14 @@ export async function buildFileTree(dirPath: string, isRoot = true): Promise<Fil
     if (a.type !== b.type) return a.type === 'directory' ? -1 : 1
     return a.name.localeCompare(b.name)
   })
+}
+
+async function isDirectory(p: string): Promise<boolean> {
+  try {
+    return (await fs.stat(p)).isDirectory()
+  } catch {
+    return false // A broken link is listed as a file.
+  }
 }
 
 /**

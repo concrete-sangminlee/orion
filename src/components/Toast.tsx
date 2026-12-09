@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from 'react'
-import { useToastStore, type Toast } from '../store/toast'
+import { toastDuration, useToastStore, type Toast } from '../store/toast'
 import { X, CheckCircle, AlertCircle, AlertTriangle, Info } from 'lucide-react'
 
 const icons = {
@@ -43,7 +43,8 @@ function ToastItem({ toast, index }: { toast: Toast; index: number }) {
   const removeToast = useToastStore((s) => s.removeToast)
   const c = colors[toast.type]
   const priority = toast.priority || 'normal'
-  const duration = priority === 'high' ? 0 : (toast.duration || (priority === 'low' ? 2000 : 3000))
+  // The progress bar runs for exactly as long as the store keeps the toast.
+  const duration = toastDuration(toast)
   const [exiting, setExiting] = useState(false)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 

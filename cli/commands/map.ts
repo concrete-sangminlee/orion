@@ -743,6 +743,12 @@ export async function mapCommand(options: {
   if (options.output) {
     const markdown = generateMarkdownOutput(root, stats, showSymbols, showDeps);
     const outputPath = path.resolve(options.output);
+    if (pipeline.dryRun) {
+      console.log();
+      printInfo(`Dry run: would save repository map to ${colors.file(outputPath)}`);
+      console.log();
+      return;
+    }
     fs.writeFileSync(outputPath, markdown, 'utf-8');
     console.log();
     printSuccess(`Repository map saved to ${colors.file(outputPath)}`);

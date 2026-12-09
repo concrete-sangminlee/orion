@@ -97,6 +97,17 @@ describe('importVSCodeSnippets', () => {
     expect(count).toBe(1)
     expect(useSnippetStore.getState().userSnippets.at(-1)).toMatchObject({ prefix: 'g', body: 'a\nb', language: 'global' })
   })
+
+  it('keeps every prefix and files an unscoped snippet under the file language', () => {
+    const count = useSnippetStore.getState().importVSCodeSnippets({
+      Print: { prefix: ['pr', 'print'], body: 'print($1)' },
+    }, 'python')
+    expect(count).toBe(2)
+    expect(useSnippetStore.getState().userSnippets.slice(-2)).toMatchObject([
+      { prefix: 'pr', language: 'python' },
+      { prefix: 'print', language: 'python' },
+    ])
+  })
 })
 
 describe('stored user snippets', () => {
