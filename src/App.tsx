@@ -491,14 +491,19 @@ export default function App() {
   // Stable callback for opening settings from ActivityBar
   const handleSettingsClick = useCallback(() => openModal(setSettingsOpen), [openModal])
 
-  // Persist layout dimensions and panel visibility to localStorage (debounced)
+  // Persist layout dimensions and panel visibility to localStorage (debounced).
+  // Zen mode is not restored at startup, so it saves the layout it hid, not
+  // the empty one: otherwise the next launch opens with every panel hidden.
+  const savedVisibility = zenMode && preZenState.current
+    ? preZenState.current
+    : { sidebar: sidebarVisible, bottom: bottomVisible, chat: chatVisible }
   useLayoutPersistence({
     sidePanelWidth,
     rightPanelWidth,
     bottomPanelHeight,
-    sidebarVisible,
-    bottomVisible,
-    chatVisible,
+    sidebarVisible: savedVisibility.sidebar,
+    bottomVisible: savedVisibility.bottom,
+    chatVisible: savedVisibility.chat,
   })
 
   useFileWatcher()

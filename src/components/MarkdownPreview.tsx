@@ -1,4 +1,5 @@
 import { useState, useMemo, useCallback, useRef, useEffect } from 'react'
+import { anchorTargetId, headingId } from '@/utils/markdownLinks'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -22,6 +23,14 @@ interface FrontmatterData {
 type ViewMode = 'preview' | 'source' | 'split'
 
 // ─── Utility: HTML escaping ──────────────────────────────────────────────────
+
+/**
+ * The id for a heading whose text is already rendered HTML: tags and escaped
+ * characters are dropped so it matches the TOC entry built from the source.
+ */
+function headingIdFromHtml(html: string): string {
+  return escapeHtml(headingId(html.replace(/<[^>]*>/g, '').replace(/&(?:amp|lt|gt|quot|#0?39);/g, '')))
+}
 
 function escapeHtml(text: string): string {
   return text
@@ -169,7 +178,7 @@ function extractToc(content: string): TocEntry[] {
     if (m) {
       const level = m[1].length
       const text = m[2].replace(/[*_`~[\]]/g, '')
-      const id = 'heading-' + text.toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, '')
+      const id = headingId(text)
       entries.push({ level, text, id })
     }
   }
@@ -385,12 +394,12 @@ export function parseMarkdown(content: string): string {
   html = html.replace(/`([^`\n]+)`/g, '<code class="md-inline-code">$1</code>')
 
   // Headings (ATX style, h1-h6) with anchors
-  html = html.replace(/^######\s+(.+)$/gm, (_, t) => { const id = 'heading-' + t.replace(/[*_`~[\]]/g, '').toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, ''); return `<h6 class="md-h6" id="${id}">${t}</h6>` })
-  html = html.replace(/^#####\s+(.+)$/gm, (_, t) => { const id = 'heading-' + t.replace(/[*_`~[\]]/g, '').toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, ''); return `<h5 class="md-h5" id="${id}">${t}</h5>` })
-  html = html.replace(/^####\s+(.+)$/gm, (_, t) => { const id = 'heading-' + t.replace(/[*_`~[\]]/g, '').toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, ''); return `<h4 class="md-h4" id="${id}">${t}</h4>` })
-  html = html.replace(/^###\s+(.+)$/gm, (_, t) => { const id = 'heading-' + t.replace(/[*_`~[\]]/g, '').toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, ''); return `<h3 class="md-h3" id="${id}">${t}</h3>` })
-  html = html.replace(/^##\s+(.+)$/gm, (_, t) => { const id = 'heading-' + t.replace(/[*_`~[\]]/g, '').toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, ''); return `<h2 class="md-h2" id="${id}">${t}</h2>` })
-  html = html.replace(/^#\s+(.+)$/gm, (_, t) => { const id = 'heading-' + t.replace(/[*_`~[\]]/g, '').toLowerCase().replace(/[^\w]+/g, '-').replace(/(^-|-$)/g, ''); return `<h1 class="md-h1" id="${id}">${t}</h1>` })
+  html = html.replace(/^######\s+(.+)$/gm, (_, t) => { const id = headingIdFromHtml(t); return `<h6 class="md-h6" id="${id}">${t}</h6>` })
+  html = html.replace(/^#####\s+(.+)$/gm, (_, t) => { const id = headingIdFromHtml(t); return `<h5 class="md-h5" id="${id}">${t}</h5>` })
+  html = html.replace(/^####\s+(.+)$/gm, (_, t) => { const id = headingIdFromHtml(t); return `<h4 class="md-h4" id="${id}">${t}</h4>` })
+  html = html.replace(/^###\s+(.+)$/gm, (_, t) => { const id = headingIdFromHtml(t); return `<h3 class="md-h3" id="${id}">${t}</h3>` })
+  html = html.replace(/^##\s+(.+)$/gm, (_, t) => { const id = headingIdFromHtml(t); return `<h2 class="md-h2" id="${id}">${t}</h2>` })
+  html = html.replace(/^#\s+(.+)$/gm, (_, t) => { const id = headingIdFromHtml(t); return `<h1 class="md-h1" id="${id}">${t}</h1>` })
 
   // Display math $$...$$
   html = html.replace(/\$\$([\s\S]*?)\$\$/g, (_, math) => {
@@ -892,8 +901,10 @@ export default function MarkdownPreview({ content, style, customCSS = '', onNavi
         window.open(href, '_blank', 'noopener,noreferrer')
       } else if (href.startsWith('#')) {
         // Anchor link - scroll to heading
-        const targetEl = previewRef.current?.querySelector(href)
-        if (targetEl) {
+        // getElementById: a heading id can start with a digit or hold
+        // characters that are not valid in a CSS selector.
+        const targetEl = previewRef.current?.ownerDocument.getElementById(anchorTargetId(href))
+        if (targetEl && previewRef.current?.contains(targetEl)) {
           targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' })
         }
       } else if (onNavigate) {
@@ -927,8 +938,8 @@ export default function MarkdownPreview({ content, style, customCSS = '', onNavi
   // TOC navigation
   const handleTocSelect = useCallback((id: string) => {
     if (previewRef.current) {
-      const el = previewRef.current.querySelector(`#${id}`)
-      if (el) {
+      const el = previewRef.current.ownerDocument.getElementById(id)
+      if (el && previewRef.current.contains(el)) {
         el.scrollIntoView({ behavior: 'smooth', block: 'start' })
       }
     }
@@ -954,12 +965,17 @@ export default function MarkdownPreview({ content, style, customCSS = '', onNavi
   // Print
   const handlePrint = useCallback(() => {
     const htmlContent = generateExportHtml(content, markdownBodyStyles, customCSS)
-    const win = window.open('', '_blank')
-    if (win) {
-      win.document.write(htmlContent)
-      win.document.close()
-      setTimeout(() => win.print(), 250)
+    // The main process denies window.open, so print from a hidden frame.
+    const frame = document.createElement('iframe')
+    frame.setAttribute('aria-hidden', 'true')
+    frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;'
+    frame.srcdoc = htmlContent
+    frame.onload = () => {
+      frame.contentWindow?.focus()
+      frame.contentWindow?.print()
+      setTimeout(() => frame.remove(), 1000)
     }
+    document.body.appendChild(frame)
   }, [content, customCSS])
 
   // Refresh (force re-render)
