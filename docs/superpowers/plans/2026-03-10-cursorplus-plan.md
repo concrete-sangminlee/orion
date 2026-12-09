@@ -1,3 +1,5 @@
+> **Historical design notes** (March 2026, when the project was called CursorPlus). Superseded — see [README.md](../../../README.md) and [CHANGELOG.md](../../../CHANGELOG.md) for the current state.
+
 # CursorPlus Implementation Plan
 
 > **For agentic workers:** REQUIRED: Use superpowers:subagent-driven-development (if subagents available) or superpowers:executing-plans to implement this plan. Steps use checkbox (`- [ ]`) syntax for tracking.

@@ -6,8 +6,8 @@ Thank you for your interest in contributing to Orion! This guide will help you g
 
 - [Development Environment Setup](#development-environment-setup)
 - [Project Structure](#project-structure)
-- [Adding a New CLI Command](#adding-a-new-cli-command)
 - [Adding an IPC Channel (Desktop IDE)](#adding-an-ipc-channel-desktop-ide)
+- [Adding a New CLI Command](#adding-a-new-cli-command)
 - [Code Style Guidelines](#code-style-guidelines)
 - [Testing Requirements](#testing-requirements)
 - [Pull Request Process](#pull-request-process)
@@ -16,7 +16,7 @@ Thank you for your interest in contributing to Orion! This guide will help you g
 
 ### Prerequisites
 
-- **Node.js** >= 22.12.0 (we recommend using [nvm](https://github.com/nvm-sh/nvm) or [fnm](https://github.com/Schniz/fnm))
+- **Node.js** >= 22.22.2 (we recommend using [nvm](https://github.com/nvm-sh/nvm) or [fnm](https://github.com/Schniz/fnm))
 - **npm** >= 9.0.0
 - **Git**
 
@@ -60,7 +60,7 @@ To use AI features locally, configure at least one provider:
 |---|---|
 | `ANTHROPIC_API_KEY` | API key for Claude models |
 | `OPENAI_API_KEY` | API key for GPT models |
-| `OLLAMA_HOST` | Host URL for local Ollama instance (default: `http://localhost:11434`) |
+| `OLLAMA_HOST` | Host of a local Ollama for the desktop IDE (default: `http://localhost:11434`). The CLI uses `ollamaHost` in `~/.orion/config.json` instead (`orion config`). |
 
 ## Project Structure
 
@@ -69,10 +69,13 @@ orion/
   cli/              # CLI source code (TypeScript)
     commands/       # Individual command implementations
     index.ts        # CLI entry point
-  src/              # Electron IDE source code
+    __tests__/      # CLI tests (npm run test:cli)
+  electron/         # Desktop main process (IPC handlers in electron/ipc/)
+  shared/           # IPC contract and code shared by main and renderer
+  src/              # Desktop renderer (React); tests sit next to the code as *.test.ts(x)
+  e2e/              # Playwright tests that launch the built app
   dist-cli/         # Built CLI output (generated)
   dist-electron/    # Built Electron output (generated)
-  tests/            # Test files
 ```
 
 ## Adding an IPC Channel (Desktop IDE)
@@ -112,29 +115,36 @@ Create a new TypeScript file in `cli/commands/`:
 
 ```typescript
 // cli/commands/my-command.ts
-import { Command } from 'commander';
-
-export function registerMyCommand(program: Command): void {
-  program
-    .command('my-command')
-    .description('Brief description of what this command does')
-    .option('-f, --flag <value>', 'description of the flag')
-    .action(async (options) => {
-      // Command implementation
-    });
+export async function myCommand(options: { flag?: string }): Promise<void> {
+  // Command implementation
 }
 ```
 
 ### Step 2: Register the Command
 
-Import and register your command in the CLI entry point so it becomes available.
+Register it in `cli/index.ts`, loading the module lazily so startup stays fast:
+
+```typescript
+program
+  .command('my-command')
+  .description('Brief description of what this command does')
+  .option('-f, --flag <value>', 'description of the flag')
+  .action(async (options: { flag?: string }) => {
+    try {
+      const { myCommand } = await import('./commands/my-command.js');
+      await myCommand(options);
+    } catch (err: any) {
+      handleCommandError(err, 'my-command', 'What the user can do about it.');
+    }
+  });
+```
 
 ### Step 3: Add Tests
 
 Create a corresponding test file:
 
 ```typescript
-// tests/cli/my-command.test.ts
+// cli/__tests__/my-command.test.ts
 import { describe, it, expect } from 'vitest';
 
 describe('my-command', () => {
@@ -158,7 +168,7 @@ npm run test:cli
 
 - **TypeScript** is required for all source files.
 - Use **ES modules** (`import`/`export`), not CommonJS (`require`).
-- Target **Node.js 22.12+** -- avoid APIs unavailable in the supported runtime.
+- Target **Node.js 22.22.2+** -- avoid APIs unavailable in the supported runtime.
 - Prefer `async`/`await` over raw promises or callbacks.
 - Use meaningful variable and function names.
 - Keep functions focused: each function should do one thing well.
@@ -168,7 +178,7 @@ npm run test:cli
 - Use **2-space indentation**.
 - Use **single quotes** for strings.
 - Include **trailing commas** in multi-line structures.
-- Add **semicolons** at the end of statements.
+- Follow `.prettierrc` (no semicolons) in `src/`, `electron/` and `shared/`; in `cli/`, match the existing semicolon style.
 
 ### File Organization
 
@@ -193,14 +203,17 @@ npm run test:cli
 ### Running Tests
 
 ```bash
-# Run all CLI tests
+# Run every test suite
+npm test -- --run
+
+# Run only the CLI tests
 npm run test:cli
 
 # Run tests in watch mode
 npm run test -- --watch
 
 # Run a specific test file
-npx vitest run tests/cli/my-command.test.ts
+npx vitest run cli/__tests__/my-command.test.ts
 ```
 
 ### Test Guidelines
@@ -208,7 +221,7 @@ npx vitest run tests/cli/my-command.test.ts
 - Use `describe` blocks to group related tests.
 - Use clear `it` descriptions that explain the expected behavior.
 - Mock external services (AI providers, network calls).
-- Tests must pass on all supported platforms (Linux, macOS, Windows) and Node.js 22.12+.
+- Tests must pass on all supported platforms (Linux, macOS, Windows) and Node.js 22.22.2+.
 
 ## Pull Request Process
 
@@ -232,10 +245,12 @@ npx vitest run tests/cli/my-command.test.ts
    - `test:` for adding or updating tests
    - `chore:` for maintenance tasks
 
-3. **Ensure all checks pass:**
+3. **Ensure all checks pass** (CI runs the same ones, plus the e2e suite):
    ```bash
-   npm run cli:build
-   npm run test:cli
+   npm run lint
+   npm run typecheck
+   npm test -- --run
+   npm run build
    ```
 
 4. **Push your branch:**

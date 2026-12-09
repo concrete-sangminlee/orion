@@ -1,3 +1,5 @@
+> **Historical design notes** (March 2026, when the project was called CursorPlus). Superseded — see [README.md](../../../README.md) and [CHANGELOG.md](../../../CHANGELOG.md) for the current state.
+
 # CursorPlus Design Spec
 
 Agent-First AI IDE — Cursor clone powered by oh-my-openagent.

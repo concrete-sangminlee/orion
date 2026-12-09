@@ -24,7 +24,7 @@ toolsets:
   winCodeSign: 1.1.0
 
 # ---------------------------
-# Auto-update via GitHub
+# Release publishing to GitHub (the app has no auto-updater)
 # ---------------------------
 publish:
   provider: github
@@ -33,7 +33,7 @@ publish:
   releaseType: release
 
 # ---------------------------
-# Protocol handler: orion://
+# Registers the orion:// scheme (the app does not handle orion:// links yet)
 # ---------------------------
 protocols:
   - name: Orion IDE URL

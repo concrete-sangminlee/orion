@@ -423,4 +423,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - xterm.js 5 with fit, search, and web-links addons
 - Monaco Editor 0.52 with custom providers
 
-[2.0.0]: https://github.com/orion-ide/orion-ide/releases/tag/v2.0.0
+[Unreleased]: https://github.com/concrete-sangminlee/orion/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/concrete-sangminlee/orion/releases/tag/v2.2.0
