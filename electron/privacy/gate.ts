@@ -56,7 +56,8 @@ export const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {
   customTerms: [],
 }
 
-const LOOPBACK = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
+// 0.0.0.0 is a common OLLAMA_HOST value; connecting to it reaches this machine.
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1', '[::1]'])
 
 /** True when the endpoint is on this machine. No endpoint means a cloud provider's default host. */
 export function isLocalEndpoint(endpoint: string | undefined): boolean {

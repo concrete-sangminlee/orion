@@ -18,7 +18,7 @@ function gateWith(settings: Partial<PrivacySettings> = {}) {
 
 describe('isLocalEndpoint', () => {
   it('treats loopback hosts as this machine and everything else as remote', () => {
-    for (const url of ['http://localhost:11434/v1', 'http://127.0.0.1:11434', 'http://127.1.2.3', 'http://[::1]:11434']) expect(isLocalEndpoint(url)).toBe(true)
+    for (const url of ['http://localhost:11434/v1', 'http://127.0.0.1:11434', 'http://127.1.2.3', 'http://[::1]:11434', 'http://0.0.0.0:11434']) expect(isLocalEndpoint(url)).toBe(true)
     for (const url of [undefined, '', 'https://api.anthropic.com', 'http://192.168.0.10:11434', 'http://localhost.example.com', 'not a url']) expect(isLocalEndpoint(url)).toBe(false)
   })
 })

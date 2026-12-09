@@ -52,6 +52,8 @@ import {
   MOONSHOT_BASE_URL,
   NVIDIA_BASE_URL,
   callAI,
+  EXHAUSTED_NOTICE,
+  TRUNCATED_NOTICE,
   callAIStreaming,
   checkOllama,
   completeAI,
@@ -160,6 +162,15 @@ describe('resolveModel', () => {
     expect(resolveModel('Ollama', {})).toEqual({
       provider: 'ollama', apiKey: 'ollama', model: 'llama3.2', baseURL: 'http://localhost:11434/v1',
     })
+  })
+
+  it('honours OLLAMA_HOST for the chat endpoint', () => {
+    vi.stubEnv('OLLAMA_HOST', '127.0.0.1:11500')
+    try {
+      expect(resolveModel('Ollama', {})).toMatchObject({ baseURL: 'http://127.0.0.1:11500/v1' })
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   describe('with Ollama running', () => {
@@ -419,6 +430,14 @@ describe('completeAI', () => {
 
     sdk.openaiCreate.mockResolvedValue({ choices: [{ message: { content: 'whole' }, finish_reason: 'stop' }] })
     await expect(completeAI('Kimi K3.1 Pro', 'q', ALL_KEYS, null)).resolves.toEqual({ content: 'whole', truncated: false })
+  })
+
+  it('tells the chat when a reply stopped at the output cap', async () => {
+    sdk.openaiCreate.mockResolvedValue({ choices: [{ message: { content: 'half' }, finish_reason: 'length' }] })
+    await expect(callAI('Kimi K3.1 Pro', 'q', ALL_KEYS, null)).resolves.toEqual({ content: 'half' + TRUNCATED_NOTICE, model: 'kimi-k3.1-pro' })
+
+    sdk.openaiCreate.mockResolvedValue({ choices: [{ message: { content: '' }, finish_reason: 'length' }] })
+    await expect(callAI('Kimi K3.1 Pro', 'q', ALL_KEYS, null)).resolves.toEqual({ content: EXHAUSTED_NOTICE, model: 'kimi-k3.1-pro' })
   })
 
   it('returns an empty completion as empty, while the chat still shows its notice', async () => {

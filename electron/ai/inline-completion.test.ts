@@ -145,6 +145,28 @@ describe('createInlineCompleter — Ollama', () => {
     expect(firstSignal?.aborted).toBe(true)
   })
 
+  it('does not remember a cancelled model probe as "Ollama not running"', async () => {
+    let tagsCalls = 0
+    const fetch = vi.fn(async (url: string, init?: { signal?: AbortSignal }) => {
+      const path = new URL(url).pathname
+      if (path === '/api/tags') {
+        tagsCalls++
+        if (tagsCalls === 1) {
+          return new Promise<never>((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted'))))
+        }
+        return { ok: true, status: 200, json: async () => ({ models: [{ name: 'codellama:code' }] }) }
+      }
+      return { ok: true, status: 200, json: async () => ({ response: 'done' }) }
+    })
+    const completer = createInlineCompleter({ fetch, ...noAnthropic })
+    const first = completer.complete(request())
+    await vi.waitFor(() => expect(tagsCalls).toBe(1))
+    const second = completer.complete(request())
+    await expect(first).resolves.toEqual({ text: '', reason: 'cancelled' })
+    await expect(second).resolves.toMatchObject({ text: 'done' })
+    expect(tagsCalls).toBe(2)
+  })
+
   it('returns a reason instead of throwing for a malformed request', async () => {
     const { fetch } = fakeFetch({})
     const completer = createInlineCompleter({ fetch, ...noAnthropic })
