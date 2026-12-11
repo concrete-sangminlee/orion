@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../ipc/typed-ipc', () => ({ handle: mocks.handle }))
-vi.mock('../secrets', () => ({ getApiKeyStore: () => ({ keys: mocks.keys }) }))
+vi.mock('../secrets', () => ({ getApiKeyStore: () => ({ ready: async () => {}, keys: mocks.keys }) }))
 vi.mock('@anthropic-ai/sdk', () => ({
   default: class {
     messages = { create: mocks.anthropicCreate }

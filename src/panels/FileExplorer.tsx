@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
+import { memo, useState, useCallback, useEffect, useRef, useMemo } from 'react'
 import { useFileStore } from '@/store/files'
 import { useEditorStore } from '@/store/editor'
 import { useToastStore } from '@/store/toast'
@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { isExtractable } from '@/documents/extract'
 import { workspaceRelativePath } from '@/utils/relativePath'
+import { baseNameOrRoot } from '@/utils/pathSegments'
 import type { FileNode } from '@shared/types'
 
 /* ── File nesting rules ────────────────────────────────── */
@@ -648,7 +649,7 @@ function InlineInput({
 
 /* ── File tree node ────────────────────────────────────── */
 
-function FileTreeNode({
+function FileTreeNodeRow({
   node,
   depth,
   onContextMenu,
@@ -675,9 +676,13 @@ function FileTreeNode({
   const toggleDir = useFileStore((s) => s.toggleDir)
   const openFile = useEditorStore((s) => s.openFile)
   const activeFilePath = useEditorStore((s) => s.activeFilePath)
-  const openFileEntry = useEditorStore((s) => s.openFiles.find((f) => f.path === node.path))
-  const isFileModified = !!(openFileEntry?.isModified)
-  const isAiModified = !!(openFileEntry?.aiModified)
+  // A primitive, so typing in an open file doesn't re-render this row.
+  const modifiedFlags = useEditorStore((s) => {
+    const f = s.openFiles.find((o) => o.path === node.path)
+    return (f?.isModified ? 1 : 0) | (f?.aiModified ? 2 : 0)
+  })
+  const isFileModified = (modifiedFlags & 1) !== 0
+  const isAiModified = (modifiedFlags & 2) !== 0
   const [contextActive, setContextActive] = useState(false)
   const [nestedExpanded, setNestedExpanded] = useState(false)
   const rowRef = useRef<HTMLDivElement>(null)
@@ -1046,6 +1051,10 @@ function FileTreeNode({
   )
 }
 
+// Memoized: the explorer re-renders on unrelated store changes, and the
+// callbacks it passes are stable.
+const FileTreeNode = memo(FileTreeNodeRow)
+
 /* ── Helpers ───────────────────────────────────────────── */
 
 /** Get the path separator used in a given path string */
@@ -1269,7 +1278,11 @@ export default function FileExplorer() {
     useRevealStore.setState({ target: null })
   }, [revealTarget, searchQuery])
 
-  const openFiles = useEditorStore((s) => s.openFiles)
+  // Only what the Open Editors list shows, as a string key: selecting
+  // openFiles itself re-rendered the explorer on every keystroke.
+  const openEditorsKey = useEditorStore((s) => JSON.stringify(s.openFiles.map((f) => [f.path, f.name, f.isModified, f.aiModified])))
+  const openFiles = useMemo(() => (JSON.parse(openEditorsKey) as [string, string, boolean, boolean][])
+    .map(([path, name, isModified, aiModified]) => ({ path, name, isModified, aiModified })), [openEditorsKey])
   const activeFilePath = useEditorStore((s) => s.activeFilePath)
   const setActiveFile = useEditorStore((s) => s.setActiveFile)
   const closeFile = useEditorStore((s) => s.closeFile)
@@ -1737,7 +1750,7 @@ export default function FileExplorer() {
     if (!container) return
     const scrollTop = container.scrollTop
     if (scrollTop < 4) {
-      setStickyParents([])
+      setStickyParents((prev) => (prev.length === 0 ? prev : []))
       return
     }
     // Find all folder rows that are above the viewport top, tracking hierarchy
@@ -1770,8 +1783,11 @@ export default function FileExplorer() {
       }
     }
 
-    // Only show up to 3 levels of sticky parents to avoid taking too much space
-    setStickyParents(ancestors.slice(-3))
+    // Only show up to 3 levels of sticky parents to avoid taking too much space;
+    // keep the old array while the chain is unchanged so scrolling doesn't re-render.
+    const next = ancestors.slice(-3)
+    setStickyParents((prev) =>
+      prev.length === next.length && prev.every((p, i) => p.path === next[i].path) ? prev : next)
   }, [rootPath])
 
   /* ── Background click to close context menu ─────────── */
@@ -1789,7 +1805,7 @@ export default function FileExplorer() {
     })
   }, [rootPath])
 
-  const folderName = rootPath?.replace(/\\/g, '/').split('/').pop() || ''
+  const folderName = rootPath ? baseNameOrRoot(rootPath) : ''
 
   /* ── Inline input at root level (from toolbar buttons) ── */
   const showRootInlineInput =

@@ -12,7 +12,12 @@ import { ollamaHostFromEnv } from '../ai/ollama-host'
 export { ollamaHostFromEnv }
 
 export function registerOmoHandlers(getWindow: () => BrowserWindow | null) {
+  // The window opens while the stored keys are still being decrypted, so every
+  // handler that reads them waits for the store first.
+  const keysReady = () => getApiKeyStore().ready()
+
   handle(IPC.OMO_START, async () => {
+    await keysReady()
     await startOmo((event) => {
       emit(getWindow(), IPC.OMO_MESSAGE, event)
     })
@@ -22,13 +27,14 @@ export function registerOmoHandlers(getWindow: () => BrowserWindow | null) {
     stopOmo()
   })
 
+  // Chained on the same promise, so messages keep their order.
   listen(IPC.OMO_SEND, (_event, message) => {
-    sendToOmo(message)
+    void keysReady().then(() => sendToOmo(message))
   })
 
   // API keys live encrypted in the main process (see secrets/api-key-store).
-  // Load the persisted ones into the bridge now; the app is ready here.
-  setApiKeys(getApiKeyStore().keys() as Record<string, string>)
+  // Load the persisted ones into the bridge once they are decrypted.
+  void keysReady().then(() => setApiKeys(getApiKeyStore().keys() as Record<string, string>))
 
   handle('omo:set-api-keys', async (_event, rawPatch: unknown) => {
     try {
@@ -42,7 +48,8 @@ export function registerOmoHandlers(getWindow: () => BrowserWindow | null) {
   })
 
   // The renderer only ever learns which providers are configured.
-  handle('omo:get-api-key-status', () => {
+  handle('omo:get-api-key-status', async () => {
+    await keysReady()
     const store = getApiKeyStore()
     return { configured: store.configured(), encryptionAvailable: store.encryptionAvailable() }
   })
@@ -58,7 +65,10 @@ export function registerOmoHandlers(getWindow: () => BrowserWindow | null) {
       return new Anthropic({ apiKey })
     },
   })
-  handle('ai:complete', (_event, request: unknown) => completer.complete(request))
+  handle('ai:complete', async (_event, request: unknown) => {
+    await keysReady()
+    return completer.complete(request)
+  })
 
   handle('omo:set-prompts', async (_event, prompts: { systemPrompt?: string; userPromptTemplate?: string }) => {
     setPrompts(prompts)

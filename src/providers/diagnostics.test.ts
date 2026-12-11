@@ -1,10 +1,10 @@
 /** @vitest-environment jsdom */
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OpenFile } from '@shared/types'
 import { useEditorStore } from '@/store/editor'
 import { useProblemsStore } from '@/store/problems'
 import { createFakeMonaco, fakeModel } from './__tests__/fakeMonaco'
-import { LINT_HINT_OWNER, syncProblemsWithMonaco } from './diagnostics'
+import { LINT_HINT_DEBOUNCE_MS, LINT_HINT_MAX_LINES, LINT_HINT_OWNER, syncProblemsWithMonaco } from './diagnostics'
 
 const open = (...paths: string[]) => useEditorStore.setState({
   openFiles: paths.map((path): OpenFile => ({ path, name: path, content: '', language: 'typescript', isModified: false, aiModified: false })),
@@ -17,6 +17,10 @@ beforeEach(() => {
   useProblemsStore.setState({ problems: [] })
   open()
 })
+afterEach(() => {
+  vi.useRealTimers()
+})
+const hintsOf = <M extends { owner: string }>(markers: M[]) => markers.filter((m) => m.owner === LINT_HINT_OWNER)
 
 describe('syncProblemsWithMonaco', () => {
   it('lists what the language services report for open files, and nothing for closed ones', () => {
@@ -51,9 +55,41 @@ describe('syncProblemsWithMonaco', () => {
     expect(hints.map((m) => [m.message, m.startLineNumber])).toEqual([['TODO: tidy', 2], ['console.log statement', 3]])
     expect(useProblemsStore.getState().problems.map((p) => [p.severity, p.source])).toEqual([['info', 'todo'], ['info', 'lint-hint']])
 
+    vi.useFakeTimers()
     model.edit('const s = 1', 1)
+    vi.advanceTimersByTime(LINT_HINT_DEBOUNCE_MS)
     expect(fake.markers.filter((m) => m.owner === LINT_HINT_OWNER)).toEqual([])
     expect(useProblemsStore.getState().problems).toEqual([])
+  })
+
+  it('rescans lint hints once typing pauses, not on every keystroke', () => {
+    vi.useFakeTimers()
+    const fake = createFakeMonaco()
+    open('/w/a.ts')
+    syncProblemsWithMonaco(fake.monaco as never)
+    const model = fakeModel('/w/a.ts', 'const a = 1')
+    fake.addModel(model)
+
+    model.edit('// TODO: one', 1)
+    vi.advanceTimersByTime(LINT_HINT_DEBOUNCE_MS - 1)
+    model.edit('// TODO: two', 1)
+    vi.advanceTimersByTime(LINT_HINT_DEBOUNCE_MS - 1)
+    expect(hintsOf(fake.markers)).toEqual([])
+    vi.advanceTimersByTime(1)
+    expect(hintsOf(fake.markers).map((m) => m.message)).toEqual(['TODO: two'])
+
+    // A pending rescan is dropped when the model goes away.
+    model.edit('// TODO: three', 1)
+    model.dispose()
+    vi.advanceTimersByTime(LINT_HINT_DEBOUNCE_MS)
+    expect(hintsOf(fake.markers)).toEqual([])
+  })
+
+  it('publishes no lint hints for huge models', () => {
+    const fake = createFakeMonaco()
+    syncProblemsWithMonaco(fake.monaco as never)
+    fake.addModel(fakeModel('/w/huge.js', '// TODO: x\n'.repeat(LINT_HINT_MAX_LINES + 1), 'javascript'))
+    expect(hintsOf(fake.markers)).toEqual([])
   })
 
   it('does not scan other languages', () => {

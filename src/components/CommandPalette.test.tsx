@@ -68,6 +68,14 @@ describe('CommandPalette', () => {
     expect(onClose).toHaveBeenCalled()
   })
 
+  it('claims Escape so a dialog underneath (Settings) stays open', () => {
+    const onClose = vi.fn()
+    render(<CommandPalette open mode="commands" onClose={onClose} />)
+    const notCancelled = fireEvent.keyDown(input(), { key: 'Escape' })
+    expect(notCancelled).toBe(false)
+    expect(onClose).toHaveBeenCalled()
+  })
+
   it('opens a file by reading it, never as an empty buffer', () => {
     const onClose = vi.fn()
     render(<CommandPalette open mode="files" onClose={onClose} />)

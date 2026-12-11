@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
+import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from 'react'
 import { Search, ChevronRight, FileText, Loader2, Replace, X, ChevronsUpDown, ChevronsDownUp, ListFilter, AlignJustify, FileOutput, History, Copy, FolderOpen, Undo2, Eye, ArrowDown, ArrowUp } from 'lucide-react'
 import type { FileSearchMatch } from '@shared/ipc-contract'
 import { modelPathFor, monaco } from '@/monaco/setup'
@@ -239,8 +239,10 @@ export default function SearchPanel() {
     return () => document.removeEventListener('mousedown', handler)
   }, [])
 
-  // Global keyboard shortcuts for F4 / Shift+F4 navigation
-  useEffect(() => {
+  // Global keyboard shortcuts for F4 / Shift+F4 navigation. A layout effect
+  // swaps the listener in the same commit that shows new results, so an F4
+  // pressed as soon as they appear is not handled with the old (empty) list.
+  useLayoutEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'F4' && flatMatches.length > 0) {
         e.preventDefault()
@@ -261,6 +263,12 @@ export default function SearchPanel() {
   }, [flatMatches, activeMatchIndex])
 
   const handleSearch = useCallback(async ({ remember = true }: { remember?: boolean } = {}) => {
+    // Any search supersedes one the typing pause still has scheduled, which
+    // would otherwise run again and reset the F4 position.
+    if (searchDebounceRef.current) {
+      clearTimeout(searchDebounceRef.current)
+      searchDebounceRef.current = null
+    }
     if (!query.trim() || !rootPath) return
     const seq = ++searchSeqRef.current
     const isCurrent = () => seq === searchSeqRef.current

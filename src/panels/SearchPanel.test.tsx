@@ -336,4 +336,18 @@ describe('Search while typing', () => {
       vi.useRealTimers()
     }
   })
+
+  it('does not search again after Enter when the typing pause ends', async () => {
+    vi.useFakeTimers()
+    try {
+      searchResult = { matches: [], truncated: false }
+      const input = screen.getByPlaceholderText('Search in files...')
+      fireEvent.change(input, { target: { value: 'done' } })
+      await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+      await act(async () => { vi.advanceTimersByTime(600) })
+      expect(api.searchFiles).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

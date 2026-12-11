@@ -1,6 +1,6 @@
 /**
- * CSS color values in source text: the editor's inline swatches use
- * detectColors, and registerColorProviders gives Monaco's color picker.
+ * CSS color values in source text: registerColorProviders feeds detectColors
+ * to Monaco, which draws the inline swatches and the color picker.
  */
 import type { Monaco } from '@monaco-editor/react'
 import type { IRange } from 'monaco-editor'

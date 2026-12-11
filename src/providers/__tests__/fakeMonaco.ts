@@ -33,6 +33,7 @@ export function fakeModel(path: string, text: string, languageId = 'typescript')
   let value = text
   let version = 1
   const contentListeners: Listener<{ changes: Array<{ range: { startLineNumber: number } }> }>[] = []
+  const disposeListeners: Listener<void>[] = []
   const lines = () => value.split('\n')
   const offsetAt = (p: { lineNumber: number; column: number }) =>
     lines().slice(0, p.lineNumber - 1).reduce((n, l) => n + l.length + 1, 0) + p.column - 1
@@ -67,12 +68,16 @@ export function fakeModel(path: string, text: string, languageId = 'typescript')
     isDisposed: () => false,
     onDidChangeContent: (l: (typeof contentListeners)[number]) => { contentListeners.push(l); return { dispose() {} } },
     onDidChangeLanguage: () => ({ dispose() {} }),
-    onWillDispose: () => ({ dispose() {} }),
+    onWillDispose: (l: Listener<void>) => { disposeListeners.push(l); return { dispose() {} } },
     /** Replace the text, as a user edit on `line` would. */
     edit(newText: string, line: number) {
       value = newText
       version++
       for (const l of contentListeners) l({ changes: [{ range: { startLineNumber: line } }] })
+    },
+    /** Run the model's onWillDispose listeners, as Monaco does before disposing it. */
+    dispose() {
+      for (const l of disposeListeners) l()
     },
   }
   return model

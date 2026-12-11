@@ -194,6 +194,9 @@ export async function copyItem(sourcePath: string, destPath: string): Promise<vo
   await fs.cp(sourcePath, destPath, { recursive: true, force: false, errorOnExist: true })
 }
 
+/** How many sibling entries buildFileTree reads at once. */
+const TREE_SIBLING_CONCURRENCY = 16
+
 /**
  * List a directory tree. A folder that cannot be read (permissions, a broken
  * mount, removed while listing) is shown empty instead of failing the whole
@@ -214,21 +217,24 @@ export async function buildFileTree(dirPath: string, isRoot = true, ancestors: R
   const above = new Set(ancestors).add(realDir)
   const nodes: FileNode[] = []
 
-  for (const entry of entries) {
-    if (IGNORED.has(entry.name)) continue
-
+  const toNode = async (entry: Dirent): Promise<FileNode> => {
     const fullPath = path.join(dirPath, entry.name)
     if (entry.isDirectory()) {
       const children = await buildFileTree(fullPath, false, above)
-      nodes.push({ name: entry.name, path: fullPath, type: 'directory', children })
+      return { name: entry.name, path: fullPath, type: 'directory', children }
     } else if (entry.isSymbolicLink() && (await isDirectory(fullPath))) {
       // Dirent.isDirectory() is false for a link to a folder.
       const target = await fs.realpath(fullPath).catch(() => null)
       const children = target && !above.has(target) ? await buildFileTree(fullPath, false, above) : []
-      nodes.push({ name: entry.name, path: fullPath, type: 'directory', children })
-    } else {
-      nodes.push({ name: entry.name, path: fullPath, type: 'file' })
+      return { name: entry.name, path: fullPath, type: 'directory', children }
     }
+    return { name: entry.name, path: fullPath, type: 'file' }
+  }
+
+  // Siblings are read a few at a time rather than one by one.
+  const listed = entries.filter((entry) => !IGNORED.has(entry.name))
+  for (let i = 0; i < listed.length; i += TREE_SIBLING_CONCURRENCY) {
+    nodes.push(...await Promise.all(listed.slice(i, i + TREE_SIBLING_CONCURRENCY).map(toNode)))
   }
 
   return nodes.sort((a, b) => {
