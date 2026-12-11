@@ -203,6 +203,8 @@ export default function App() {
   // ── Focus management refs ──────────────────────────────
   // Track which element had focus before a modal opened so we can return focus on close
   const modalTriggerRef = useRef<HTMLElement | null>(null)
+  /** Whether any modal is open, read by closeModal's deferred focus return. */
+  const anyModalOpenRef = useRef(false)
 
   // Screen reader live region announcement
   const [liveAnnouncement, setLiveAnnouncement] = useState('')
@@ -226,17 +228,28 @@ export default function App() {
   const [workspaceTrustDismissed, setWorkspaceTrustDismissed] = useState(true)
 
   // ── Modal open/close helpers with focus management ──────
+  // Remember where focus was before a modal opened. A modal opened from the
+  // palette sees focus on <body> (the palette has just closed), so it keeps
+  // the element the palette remembered instead.
   const openModal = useCallback((setter: React.Dispatch<React.SetStateAction<boolean>>) => {
-    modalTriggerRef.current = document.activeElement as HTMLElement | null
+    const active = document.activeElement as HTMLElement | null
+    if (active && active !== document.body) modalTriggerRef.current = active
     setter(true)
   }, [])
 
   const closeModal = useCallback((setter: React.Dispatch<React.SetStateAction<boolean>>) => {
     setter(false)
-    // Return focus to the element that triggered the modal
+    const trigger = modalTriggerRef.current
+    modalTriggerRef.current = null
+    // Return focus to the element that triggered the modal, once React has
+    // rendered: if another modal opened meanwhile, it inherits the trigger.
     requestAnimationFrame(() => {
-      modalTriggerRef.current?.focus()
-      modalTriggerRef.current = null
+      if (anyModalOpenRef.current) {
+        modalTriggerRef.current ??= trigger
+        return
+      }
+      if (trigger?.isConnected && trigger !== document.body) trigger.focus()
+      else window.dispatchEvent(new Event('orion:focus-editor'))
     })
   }, [])
 
@@ -621,7 +634,9 @@ export default function App() {
         }))
         // Opened from the palette itself, it is closing in the same tick:
         // open it again without taking it as the element to refocus.
-        if (!paletteOpen) modalTriggerRef.current = document.activeElement as HTMLElement | null
+        if (!paletteOpen && document.activeElement && document.activeElement !== document.body) {
+          modalTriggerRef.current = document.activeElement as HTMLElement
+        }
         setPaletteOpen(true)
       },
       'orion:keyboard-shortcuts': () => openModal(setShortcutsOpen),
@@ -676,8 +691,17 @@ export default function App() {
     const handleKeyDown = (e: KeyboardEvent) => {
       const ctrl = e.ctrlKey || e.metaKey
 
+      // A key a dialog already handled (Escape closing its inner form, the
+      // palette closing over Settings) is not handled again here.
+      if (e.defaultPrevented) return
+      // Behind an open dialog the app's shortcuts stay quiet: Ctrl+W typed in
+      // Settings must not close the editor tab underneath.
+      const dialogOpen = settingsOpen || shortcutsOpen || aboutOpen || taxOpen || lawOpen || draftOpen || snippetsOpen
+
       const command = appShortcutCommand(e)
       if (command) {
+        const paletteKey = command === 'view.commandPalette' || command === 'go.file'
+        if (dialogOpen && !paletteKey) return
         e.preventDefault()
         // The palette keys close an open palette instead of reopening it.
         if (paletteOpen && (command === 'view.commandPalette' || command === 'go.file')) closeModal(setPaletteOpen)
@@ -730,6 +754,8 @@ export default function App() {
   // Ctrl+K Ctrl+O open folder). The second key is theirs alone: Ctrl+K
   // Ctrl+S used to open the shortcuts and also save.
   useEffect(() => listenForChords(window, runCommand), [])
+
+  anyModalOpenRef.current = settingsOpen || shortcutsOpen || aboutOpen || taxOpen || lawOpen || draftOpen || snippetsOpen || paletteOpen
 
   return (
     <ErrorBoundary>

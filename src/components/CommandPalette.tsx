@@ -731,7 +731,8 @@ export default function CommandPalette({ open, mode = 'files', onClose }: Props)
   }, [open, themeMode, previewTheme])
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') { previewTheme(null); onClose(); return }
+    // preventDefault: a dialog under the palette (Settings) stays open.
+    if (e.key === 'Escape') { e.preventDefault(); previewTheme(null); onClose(); return }
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       setSelectedIndex(i => Math.min(i + 1, flatItems.length - 1))

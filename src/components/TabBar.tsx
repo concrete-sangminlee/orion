@@ -177,6 +177,11 @@ function CloseConfirmDialog({
     return () => window.removeEventListener('keydown', handler)
   }, [onCancel])
 
+  // Whichever button closed the dialog, typing goes back to the editor.
+  useEffect(() => () => {
+    requestAnimationFrame(() => window.dispatchEvent(new Event('orion:focus-editor')))
+  }, [])
+
   const btnBase: React.CSSProperties = {
     padding: '3px 10px',
     fontSize: 11,

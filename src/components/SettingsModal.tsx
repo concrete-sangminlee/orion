@@ -1553,7 +1553,11 @@ function ProfilesPanel({ onProfileSwitched }: { onProfileSwitched: () => void })
                       renameProfile(profile.id, renameValue.trim())
                       setRenamingId(null)
                     }
-                    if (e.key === 'Escape') setRenamingId(null)
+                    if (e.key === 'Escape') {
+                      // Cancels the rename only, not Settings.
+                      e.preventDefault()
+                      setRenamingId(null)
+                    }
                   }}
                   onBlur={() => {
                     if (renameValue.trim()) renameProfile(profile.id, renameValue.trim())

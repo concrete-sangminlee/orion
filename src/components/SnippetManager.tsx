@@ -1802,14 +1802,18 @@ export default function SnippetManager({ open, onClose }: Props) {
     const handler = (e: KeyboardEvent) => {
       // Escape to close
       if (e.key === 'Escape') {
+        // Handled here only: App's Escape would close the whole manager too.
+        e.preventDefault()
         if (showAddForm) setShowAddForm(false)
         else if (editingId) setEditingId(null)
         else onClose()
       }
     }
 
-    window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
+    // Capture phase, so it runs before App's window listener whatever order
+    // the two were registered in.
+    window.addEventListener('keydown', handler, true)
+    return () => window.removeEventListener('keydown', handler, true)
   }, [open, showAddForm, editingId, onClose])
 
   if (!open) return null

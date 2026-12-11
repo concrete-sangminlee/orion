@@ -136,6 +136,10 @@ export default function DiffEditor({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      // Only keys typed in the diff view (or with nothing focused): Escape in
+      // the terminal or a palette over the diff belongs to them.
+      const target = e.target instanceof Element ? e.target : null
+      if (target !== document.body && !(target && containerRef.current?.contains(target))) return
       // Alt+Up / Alt+Down for change navigation
       if (e.altKey && e.key === 'ArrowUp') {
         e.preventDefault()

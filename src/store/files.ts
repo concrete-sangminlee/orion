@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { FileNode } from '@shared/types'
+import { isSameOrInside } from '@/utils/pathSegments'
 import type { FileWatchEventPayload } from '@shared/ipc-contract'
 
 // ---------------------------------------------------------------------------
@@ -637,8 +638,8 @@ export const useFileStore = create<FileStore>((set, get) => ({
     // Update expanded dirs that were under the old path
     const nextExpanded = new Set<string>()
     for (const dir of state.expandedDirs) {
-      if (dir.startsWith(sourcePath)) {
-        nextExpanded.add(dir.replace(sourcePath, destPath))
+      if (isSameOrInside(dir, sourcePath)) {
+        nextExpanded.add(destPath + dir.slice(sourcePath.length))
       } else {
         nextExpanded.add(dir)
       }
@@ -712,7 +713,7 @@ export const useFileStore = create<FileStore>((set, get) => ({
     nextExpanded.delete(filePath)
     // Also remove any children from expanded dirs
     for (const dir of nextExpanded) {
-      if (dir.startsWith(filePath)) {
+      if (isSameOrInside(dir, filePath)) {
         nextExpanded.delete(dir)
       }
     }

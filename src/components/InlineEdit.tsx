@@ -364,6 +364,11 @@ export default function InlineEdit({
   useEffect(() => {
     if (!visible || (phase !== 'preview' && phase !== 'streaming')) return
     const handler = (e: KeyboardEvent) => {
+      // Only keys typed in the editor or this widget: the widget is not
+      // modal, and Tab in the chat or a palette must not accept the edit.
+      const target = e.target instanceof Element ? e.target : null
+      const ours = target === document.body || !!target?.closest('.monaco-editor') || !!(target && containerRef.current?.contains(target))
+      if (!ours) return
       if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()

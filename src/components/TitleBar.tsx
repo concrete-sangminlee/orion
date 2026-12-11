@@ -12,6 +12,7 @@ import { useEditorStore } from '@/store/editor'
 import { useRecentFilesStore } from '@/store/recentFiles'
 import { openFileInEditor } from '@/utils/openFileInEditor'
 import { requireCommand, runCommand } from '@/commands/registry'
+import { baseNameOrRoot } from '@/utils/pathSegments'
 import '@/commands/appCommands'
 
 /* ------------------------------------------------------------------ */
@@ -635,8 +636,7 @@ function DropdownMenu({
 
 function folderNameFromPath(rootPath: string | null): string {
   if (!rootPath) return ''
-  const parts = rootPath.replace(/\\/g, '/').split('/')
-  return parts[parts.length - 1] || ''
+  return baseNameOrRoot(rootPath)
 }
 
 /* ------------------------------------------------------------------ */
