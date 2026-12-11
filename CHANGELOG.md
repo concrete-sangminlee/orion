@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CodeLens reference counts read each open file once.** They copied and scanned every open model again for each definition in the file; each model's identifier counts are now computed once and kept until it changes.
 
 ### Fixed
+- Search: pressing Enter now cancels the search the typing pause had scheduled, which ran again half a second later and reset the F4 position, and F4 pressed as soon as results appear goes to the first match instead of doing nothing.
 - **Keys stay with the control that has focus.** While an AI inline-edit preview was showing, Tab or Ctrl+Enter in the chat (or Escape in the palette) accepted or discarded the edit; the inline edit and the diff view now only take keys typed in the editor or in their own widget.
 - Escape closes one dialog, not two (the Snippet Manager's form, a profile rename in Settings, or the palette over Settings took the dialog underneath with them), and the app's shortcuts stay quiet behind an open dialog (Ctrl+W in Settings closed the editor tab behind it).
 - Focus returns to the editor after closing a dialog opened from the command palette, and after the unsaved-changes dialog.
