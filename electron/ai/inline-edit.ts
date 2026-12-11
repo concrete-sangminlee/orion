@@ -155,8 +155,10 @@ export function createInlineEditor(deps: InlineEditorDeps): InlineEditor {
 export function registerInlineEditHandlers(): void {
   const editor = createInlineEditor({
     // No `history`: an edit neither sees the chat nor becomes part of it.
-    callModel: (model, message, options) =>
-      completeAI(model, message, getApiKeyStore().keys() as Record<string, string>, null, { ...options, feature: 'inline-edit' }),
+    callModel: async (model, message, options) => {
+      await getApiKeyStore().ready()
+      return completeAI(model, message, getApiKeyStore().keys() as Record<string, string>, null, { ...options, feature: 'inline-edit' })
+    },
   })
   handle('ai:edit', (event, request: unknown) => editor.edit(request, event.sender.id))
 }

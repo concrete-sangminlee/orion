@@ -284,7 +284,9 @@ export default function ActivityBar({ activeView, onViewChange, onSettingsClick 
   } | null>(null)
 
   // Badge counts from stores
-  const openFiles = useEditorStore((s: { openFiles: OpenFile[] }) => s.openFiles)
+  // A count, not openFiles itself, so typing doesn't re-render the bar.
+  const modifiedOpenCount = useEditorStore((s: { openFiles: OpenFile[] }) =>
+    s.openFiles.filter((f) => f.isModified || f.aiModified).length)
   const fileTree = useFileStore((s: { fileTree: FileNode[] }) => s.fileTree)
   const problems = useProblemsStore((s) => s.problems)
   const problemsCounts = useMemo(() => getProblemsCount(problems), [problems])
@@ -309,8 +311,8 @@ export default function ActivityBar({ activeView, onViewChange, onSettingsClick 
   const gitChangedCount = useMemo(() => {
     const treeCount = countGitFiles(fileTree)
     if (treeCount > 0) return treeCount
-    return openFiles.filter((f: OpenFile) => f.isModified || f.aiModified).length
-  }, [fileTree, openFiles])
+    return modifiedOpenCount
+  }, [fileTree, modifiedOpenCount])
 
   const getBadgeCount = useCallback((key?: string): number => {
     switch (key) {

@@ -10,6 +10,9 @@ import { scanLintHints, useProblemsStore, type Problem, type ProblemSeverity } f
 
 export const LINT_HINT_OWNER = 'orion-lint-hints'
 const HINT_LANGUAGES = new Set(['typescript', 'javascript'])
+/** Lint hints wait for typing to pause, and are not scanned at all for huge models. */
+export const LINT_HINT_DEBOUNCE_MS = 300
+export const LINT_HINT_MAX_LINES = 50_000
 
 const synced = new WeakSet<object>()
 
@@ -19,6 +22,7 @@ export function syncProblemsWithMonaco(monaco: Monaco): void {
 
   const publishHints = (model: MonacoEditor.ITextModel) => {
     const hints = model.uri.scheme === 'file' && HINT_LANGUAGES.has(model.getLanguageId())
+      && model.getLineCount() <= LINT_HINT_MAX_LINES
       ? scanLintHints(model.getValue())
       : []
     monaco.editor.setModelMarkers(model, LINT_HINT_OWNER, hints.map((h) => ({
@@ -32,10 +36,17 @@ export function syncProblemsWithMonaco(monaco: Monaco): void {
     })))
   }
   const watch = (model: MonacoEditor.ITextModel) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
     publishHints(model)
-    model.onDidChangeContent(() => publishHints(model))
+    model.onDidChangeContent(() => {
+      clearTimeout(timer)
+      timer = setTimeout(() => publishHints(model), LINT_HINT_DEBOUNCE_MS)
+    })
     model.onDidChangeLanguage(() => publishHints(model))
-    model.onWillDispose(() => monaco.editor.setModelMarkers(model, LINT_HINT_OWNER, []))
+    model.onWillDispose(() => {
+      clearTimeout(timer)
+      monaco.editor.setModelMarkers(model, LINT_HINT_OWNER, [])
+    })
   }
   monaco.editor.getModels().forEach(watch)
   monaco.editor.onDidCreateModel(watch)

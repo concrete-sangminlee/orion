@@ -41,10 +41,11 @@ import type { OpenFile } from '@shared/types'
 import { ipcErrorMessage, writeFileChecked } from '@/utils/ipcResult'
 import { confirmOverwriteIfChangedOnDisk, needsSaveLocation } from '@/utils/saveGuards'
 import { resolveMarkdownLink } from '@/utils/markdownLinks'
+import { filePathToFileUrl, parentPath, pathFromSegments } from '@/utils/pathSegments'
 import { openFileInEditor } from '@/utils/openFileInEditor'
 import TimelinePanel from '@/components/TimelinePanel'
 import FileIcon, { FolderIcon } from '@/components/FileIcon'
-import { detectColors } from '@/providers/colors'
+import { extractBreadcrumbSymbols, findSymbolChainAtLine, type BreadcrumbSymbol } from '@/utils/breadcrumbSymbols'
 import { syncProblemsWithMonaco } from '@/providers/diagnostics'
 import { registerEditorProviders } from '@/providers/editorProviders'
 import { loadEditorConfig, monacoOptionsFor, type EditorConfig } from '@/providers/editorOptions'
@@ -56,30 +57,11 @@ interface DiffHunk {
   count: number
 }
 
-/** Simple string hash for generating unique class names */
-function colorHash(color: string): string {
-  let h = 0
-  for (let i = 0; i < color.length; i++) {
-    h = ((h << 5) - h + color.charCodeAt(i)) | 0
-  }
-  return (h >>> 0).toString(36)
-}
-
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'bmp'])
 
 function isImageFile(filePath: string): boolean {
   const ext = filePath.replace(/\\/g, '/').split('/').pop()?.split('.').pop()?.toLowerCase() || ''
   return IMAGE_EXTENSIONS.has(ext)
-}
-
-function filePathToFileUrl(filePath: string): string {
-  const normalized = filePath.replace(/\\/g, '/')
-  // On Windows paths like C:/foo/bar, prepend file:///
-  // On Unix paths like /foo/bar, prepend file://
-  if (/^[a-zA-Z]:/.test(normalized)) {
-    return `file:///${normalized}`
-  }
-  return `file://${normalized}`
 }
 
 function formatFileSize(bytes: number): string {
@@ -130,12 +112,10 @@ export default function EditorPanel() {
   const inlineEditModelRef = useRef<MonacoEditor.ITextModel | null>(null)
   const [inlineEditGate] = useState(createRequestGate)
 
-  // Decoration refs for active line highlight, git gutter, and color decorators
+  // Decoration refs for active line highlight and git gutter (color swatches come
+  // from Monaco's color provider, registered in providers/colors.ts)
   const activeLineDecorationsRef = useRef<string[]>([])
   const gitGutterDecorationsRef = useRef<string[]>([])
-  const colorDecorationsRef = useRef<string[]>([])
-  const colorStyleElRef = useRef<HTMLStyleElement | null>(null)
-  const colorDecoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const errorLensDecorationsRef = useRef<string[]>([])
   const rootPath = useFileStore((s) => s.rootPath)
 
@@ -692,77 +672,8 @@ export default function EditorPanel() {
     editor.onDidChangeModelOptions(() => dispatchFileInfo())
     editor.onDidChangeModelLanguage(() => dispatchFileInfo())
 
-    // ── Color decorators: detect CSS color values and show inline color swatches ──────────────────
-    const updateColorDecorations = () => {
-      const edModel = editor.getModel()
-      if (!edModel) return
-
-      const content = edModel.getValue()
-      const matches = detectColors(content)
-
-      // Build dynamic style element with unique CSS classes per color
-      const uniqueColors = new Map<string, string>() // color -> className
-      for (const cm of matches) {
-        if (!uniqueColors.has(cm.color)) {
-          uniqueColors.set(cm.color, `orion-cdeco-${colorHash(cm.color)}`)
-        }
-      }
-
-      // Remove old style element
-      if (colorStyleElRef.current) {
-        colorStyleElRef.current.remove()
-        colorStyleElRef.current = null
-      }
-
-      // Create new style element with classes for each unique color
-      const styleEl = document.createElement('style')
-      styleEl.setAttribute('data-orion-color-decorations', 'true')
-      let css = ''
-      uniqueColors.forEach((className, color) => {
-        css += `.${className}::before {
-  content: ' ';
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  background-color: ${color};
-  border: 1px solid rgba(128,128,128,0.4);
-  border-radius: 2px;
-  margin-right: 4px;
-  vertical-align: middle;
-  font-size: 0;
-  line-height: 10px;
-}\n`
-      })
-      styleEl.textContent = css
-      document.head.appendChild(styleEl)
-      colorStyleElRef.current = styleEl
-
-      // Build decorations using beforeContentClassName
-      const decorations: MonacoEditor.IModelDeltaDecoration[] = matches.map((cm) => ({
-        range: new monaco.Range(cm.line, cm.startCol, cm.line, cm.startCol),
-        options: {
-          beforeContentClassName: uniqueColors.get(cm.color)!,
-          hoverMessage: { value: `Color: \`${cm.color}\`` },
-        },
-      }))
-
-      colorDecorationsRef.current = editor.deltaDecorations(
-        colorDecorationsRef.current,
-        decorations
-      )
-    }
-
-    // Debounced wrapper for color decorations (500ms)
-    const debouncedUpdateColorDecorations = () => {
-      if (colorDecoTimerRef.current) clearTimeout(colorDecoTimerRef.current)
-      colorDecoTimerRef.current = setTimeout(updateColorDecorations, 500)
-    }
-
-    // Run color decorators on mount and on content changes (debounced)
-    updateColorDecorations()
-    editor.onDidChangeModelContent(() => {
-      debouncedUpdateColorDecorations()
-    })
+    // Color swatches: Monaco's color decorators (colorDecorators option) draw them
+    // from the color provider registered below, for the languages it covers.
 
     // Providers, CodeLens commands and the Problems feed are global to Monaco,
     // so they are registered once, not on every mount of this editor.
@@ -2848,82 +2759,7 @@ function DiffFilePicker({
   )
 }
 
-/* ── Symbol extraction for breadcrumb ── */
-interface BreadcrumbSymbol {
-  name: string
-  kind: 'function' | 'class' | 'interface' | 'type' | 'variable' | 'const' | 'method' | 'property'
-  line: number
-  endLine: number
-  indent: number
-  children: BreadcrumbSymbol[]
-  parent: BreadcrumbSymbol | null
-}
-
-function extractBreadcrumbSymbols(content: string, language: string): BreadcrumbSymbol[] {
-  const symbols: BreadcrumbSymbol[] = []
-  const lines = content.split('\n')
-  lines.forEach((line, idx) => {
-    const trimmed = line.trim(); const lineNum = idx + 1
-    const indent = line.length - line.trimStart().length
-    let match = trimmed.match(/^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+(\w+)/)
-    if (match) { symbols.push({ name: match[1], kind: 'function', line: lineNum, endLine: lineNum, indent, children: [], parent: null }); return }
-    match = trimmed.match(/^(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s+)?(?:\(|<)/)
-    if (match) { symbols.push({ name: match[1], kind: 'function', line: lineNum, endLine: lineNum, indent, children: [], parent: null }); return }
-    match = trimmed.match(/^(?:export\s+)?(?:abstract\s+)?class\s+(\w+)/)
-    if (match) { symbols.push({ name: match[1], kind: 'class', line: lineNum, endLine: lineNum, indent, children: [], parent: null }); return }
-    match = trimmed.match(/^(?:export\s+)?interface\s+(\w+)/)
-    if (match) { symbols.push({ name: match[1], kind: 'interface', line: lineNum, endLine: lineNum, indent, children: [], parent: null }); return }
-    match = trimmed.match(/^(?:export\s+)?type\s+(\w+)\s*=/)
-    if (match) { symbols.push({ name: match[1], kind: 'type', line: lineNum, endLine: lineNum, indent, children: [], parent: null }); return }
-    match = trimmed.match(/^(?:export\s+)?enum\s+(\w+)/)
-    if (match) { symbols.push({ name: match[1], kind: 'class', line: lineNum, endLine: lineNum, indent, children: [], parent: null }); return }
-    // Methods inside classes/objects
-    match = trimmed.match(/^(?:(?:public|private|protected|static|async|readonly|override|abstract)\s+)*(\w+)\s*\(/)
-    if (match && indent > 0 && !['if', 'for', 'while', 'switch', 'catch', 'return', 'new', 'else', 'import', 'export', 'from', 'const', 'let', 'var', 'function'].includes(match[1])) {
-      symbols.push({ name: match[1], kind: 'method' as any, line: lineNum, endLine: lineNum, indent, children: [], parent: null }); return
-    }
-    // Arrow function properties
-    match = trimmed.match(/^(\w+)\s*[:=]\s*(?:async\s+)?(?:\([^)]*\)|[a-zA-Z_]\w*)\s*=>/)
-    if (match && indent > 0) {
-      symbols.push({ name: match[1], kind: 'method' as any, line: lineNum, endLine: lineNum, indent, children: [], parent: null }); return
-    }
-    if (language === 'python') {
-      match = trimmed.match(/^def\s+(\w+)/); if (match) { symbols.push({ name: match[1], kind: 'function', line: lineNum, endLine: lineNum, indent, children: [], parent: null }); return }
-      match = trimmed.match(/^class\s+(\w+)/); if (match) { symbols.push({ name: match[1], kind: 'class', line: lineNum, endLine: lineNum, indent, children: [], parent: null }); return }
-    }
-  })
-  // Compute endLine
-  for (let i = 0; i < symbols.length; i++) {
-    symbols[i].endLine = i + 1 < symbols.length ? symbols[i + 1].line - 1 : lines.length
-  }
-  // Build parent-child hierarchy based on indentation
-  for (let i = 0; i < symbols.length; i++) {
-    for (let j = i - 1; j >= 0; j--) {
-      if (symbols[j].indent < symbols[i].indent && symbols[i].line >= symbols[j].line && symbols[i].line <= symbols[j].endLine) {
-        symbols[i].parent = symbols[j]
-        symbols[j].children.push(symbols[i])
-        break
-      }
-    }
-  }
-  return symbols
-}
-
-function findSymbolChainAtLine(symbols: BreadcrumbSymbol[], line: number): BreadcrumbSymbol[] {
-  // Find deepest symbol containing the line, then walk up to build chain
-  let best: BreadcrumbSymbol | null = null
-  for (let i = symbols.length - 1; i >= 0; i--) {
-    if (line >= symbols[i].line && line <= symbols[i].endLine) {
-      if (!best || symbols[i].indent > best.indent) best = symbols[i]
-    }
-  }
-  if (!best) return []
-  const chain: BreadcrumbSymbol[] = []
-  let current: BreadcrumbSymbol | null = best
-  while (current) { chain.unshift(current); current = current.parent }
-  return chain
-}
-
+const BREADCRUMB_SYMBOL_DEBOUNCE_MS = 300
 const symbolKindIcons: Record<string, typeof Hash> = { function: Hash, class: Box, interface: Braces, type: TypeIcon, variable: Hash, const: Hash, method: Hash, property: Hash }
 const symbolKindColors: Record<string, string> = { function: '#dcdcaa', class: '#4ec9b0', interface: '#4ec9b0', type: '#4ec9b0', variable: '#9cdcfe', const: '#4fc1ff', method: '#dcdcaa', property: '#9cdcfe' }
 
@@ -2968,7 +2804,7 @@ function BreadcrumbDropdown({ dirPath, anchorRect, onClose, onNavigateFolder }: 
     if (entry.type === 'directory') { setCurrentDir(entry.path); setFilter(''); onNavigateFolder(entry.path) }
     else { try { const r = await window.api.readFile(entry.path); openFile({ path: entry.path, name: entry.name, content: r.content, language: r.language, isModified: false, aiModified: false }); onClose() } catch { onClose() } }
   }
-  const handleGoUp = () => { const p = currentDir.replace(/\\/g, '/').replace(/\/[^/]+$/, ''); if (p && p !== currentDir) { setCurrentDir(p.replace(/\//g, currentDir.includes('\\') ? '\\' : '/')); setFilter('') } }
+  const handleGoUp = () => { const p = parentPath(currentDir); if (p) { setCurrentDir(p); setFilter('') } }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') { onClose(); return }
@@ -3101,7 +2937,14 @@ function Breadcrumbs({ path, saving, content, language }: { path: string; saving
   const segmentRefs = useRef<(HTMLSpanElement | null)[]>([])
   const [symbolDropdownForChainIndex, setSymbolDropdownForChainIndex] = useState<number | null>(null)
 
-  const allSymbols = useMemo(() => content ? extractBreadcrumbSymbols(content, language || 'typescript') : [], [content, language])
+  // Re-scan symbols only once typing pauses: content changes on every keystroke.
+  const [settled, setSettled] = useState({ path, content })
+  useEffect(() => {
+    const t = setTimeout(() => setSettled({ path, content }), BREADCRUMB_SYMBOL_DEBOUNCE_MS)
+    return () => clearTimeout(t)
+  }, [path, content])
+  const symbolContent = settled.path === path ? settled.content : content
+  const allSymbols = useMemo(() => symbolContent ? extractBreadcrumbSymbols(symbolContent, language || 'typescript') : [], [symbolContent, language])
   const symbolChain = useMemo(() => findSymbolChainAtLine(allSymbols, cursorLine), [allSymbols, cursorLine])
   const currentSymbol = symbolChain.length > 0 ? symbolChain[symbolChain.length - 1] : null
 
@@ -3140,17 +2983,14 @@ function Breadcrumbs({ path, saving, content, language }: { path: string; saving
   const handleSegmentClick = (segmentIndex: number, e: React.MouseEvent) => {
     const rect = e.currentTarget.getBoundingClientRect()
     const fullIndex = truncatedCount + segmentIndex
-    const pathParts = segments.slice(0, fullIndex + 1)
-    let dirPath = normalizedPath.startsWith('/') ? '/' + pathParts.join('/') : pathParts.join('/')
-    if (path.includes('\\')) dirPath = dirPath.replace(/\//g, '\\')
+    const dirPath = pathFromSegments(path, fullIndex + 1)
     if (openDropdownIndex === segmentIndex) { closeAllDropdowns() }
     else { closeAllDropdowns(); setOpenDropdownIndex(segmentIndex); setDropdownRect({ left: rect.left, top: rect.top, bottom: rect.bottom }); setDropdownDirPath(dirPath) }
   }
 
   const handleFileNameClick = (e: React.MouseEvent) => {
     const rect = e.currentTarget.getBoundingClientRect()
-    let dirPath = normalizedPath.startsWith('/') ? '/' + segments.join('/') : segments.join('/')
-    if (path.includes('\\')) dirPath = dirPath.replace(/\//g, '\\')
+    const dirPath = pathFromSegments(path, segments.length)
     if (openDropdownIndex === -1) { closeAllDropdowns() }
     else { closeAllDropdowns(); setOpenDropdownIndex(-1); setDropdownRect({ left: rect.left, top: rect.top, bottom: rect.bottom }); setDropdownDirPath(dirPath) }
   }

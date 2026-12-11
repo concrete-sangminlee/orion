@@ -46,6 +46,11 @@ const CACHE_MAX_SIZE = 64
 const CACHE_TTL_MS = 60_000 // 1 minute
 const CONTEXT_WINDOW_BEFORE = 80
 const CONTEXT_WINDOW_AFTER = 20
+// Character caps on the same windows, so a minified one-line file doesn't copy
+// megabytes per keystroke (the main process cuts prefix/suffix to these too).
+const CURRENT_LINE_MAX_CHARS = 2_000
+const PREFIX_MAX_CHARS = 12_000
+const SUFFIX_MAX_CHARS = 4_000
 
 // CSS variable-based styles injected once
 const GHOST_STYLE_ID = 'orion-ghost-text-styles'
@@ -401,8 +406,12 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
     abortRef.current = controller
     const versionAtRequest = model.getVersionId()
 
-    const currentLine = model.getLineContent(position.lineNumber)
-    const textBeforeCursor = currentLine.substring(0, position.column - 1)
+    const textBeforeCursor = model.getValueInRange({
+      startLineNumber: position.lineNumber,
+      startColumn: Math.max(1, position.column - CURRENT_LINE_MAX_CHARS),
+      endLineNumber: position.lineNumber,
+      endColumn: position.column,
+    })
 
     // ---- Suppress checks ----
     // Don't trigger on empty lines at the start
@@ -423,9 +432,19 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
     const startLine = Math.max(1, position.lineNumber - CONTEXT_WINDOW_BEFORE)
     const endLine = Math.min(lineCount, position.lineNumber + CONTEXT_WINDOW_AFTER)
 
+    const caretOffset = model.getOffsetAt(position)
+    const prefixStart = model.getPositionAt(Math.max(
+      model.getOffsetAt({ lineNumber: startLine, column: 1 }),
+      caretOffset - PREFIX_MAX_CHARS,
+    ))
+    const suffixEnd = model.getPositionAt(Math.min(
+      model.getOffsetAt({ lineNumber: endLine, column: model.getLineMaxColumn(endLine) }),
+      caretOffset + SUFFIX_MAX_CHARS,
+    ))
+
     const prefix = model.getValueInRange({
-      startLineNumber: startLine,
-      startColumn: 1,
+      startLineNumber: prefixStart.lineNumber,
+      startColumn: prefixStart.column,
       endLineNumber: position.lineNumber,
       endColumn: position.column,
     })
@@ -433,8 +452,8 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
     const suffix = model.getValueInRange({
       startLineNumber: position.lineNumber,
       startColumn: position.column,
-      endLineNumber: endLine,
-      endColumn: model.getLineMaxColumn(endLine),
+      endLineNumber: suffixEnd.lineNumber,
+      endColumn: suffixEnd.column,
     })
 
     // ---- Check cache ----

@@ -802,10 +802,11 @@ if (!gotSingleInstanceLock) {
     }
   })
 
-  app.whenReady().then(async () => {
+  app.whenReady().then(() => {
     initGrantedRoots(path.join(app.getPath('userData'), 'granted-roots.json'))
-    // Decrypt the stored API keys before any handler can read them.
-    await getApiKeyStore().ready()
+    // Start decrypting the stored API keys without holding up the window (the
+    // OS keyring can take a while); handlers that read keys await ready().
+    void getApiKeyStore().ready()
     registerIpcHandlers()
 
     // Build and set application menu

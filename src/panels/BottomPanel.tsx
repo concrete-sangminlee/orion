@@ -1,6 +1,8 @@
-import { useState, useCallback, useEffect, useRef } from 'react'
-import TerminalPanel from './TerminalPanel'
+import { lazy, Suspense, useState, useCallback, useEffect, useRef } from 'react'
 import ProblemsPanel from './ProblemsPanel'
+// xterm is a large chunk: load it after the first paint. Once loaded, terminals
+// stay mounted as before (the chunk resolves once, so nothing remounts).
+const TerminalPanel = lazy(() => import('./TerminalPanel'))
 import OutputPanel from './OutputPanel'
 import { useProblemsStore } from '@/store/problems'
 import { useOutputStore } from '@/store/output'
@@ -1033,112 +1035,114 @@ export default function BottomPanel() {
         {/* Terminals stay mounted (display:none) while another tab is shown:
             unmounting a terminal kills its shell. */}
         <div style={{ height: '100%', display: activeTab === 'terminal' ? 'block' : 'none' }}>
-          {terminalGroups.map(group => {
-            const parentId = group[0].splitParentId || group[0].id
-            const isGroupVisible = parentId === activeGroupParentId
-            // Hidden groups keep the visible element shape so that showing
-            // another group does not remount (and kill) these terminals.
-            return (
-              <div
-                key={parentId}
-                style={{
-                  display: isGroupVisible ? 'flex' : 'none',
-                  height: '100%',
-                  gap: 0,
-                }}
-              >
-                {group.map((t, idx) => (
-                  <div
-                    key={t.id}
-                    style={{
-                      flex: 1,
-                      height: '100%',
-                      position: 'relative',
-                      borderLeft: idx > 0 ? '1px solid var(--border)' : 'none',
-                      animation: group.length > 1 ? 'bp-split-slide 0.2s ease' : undefined,
-                    }}
-                    onClick={() => setActiveTerminal(t.id)}
-                  >
-                    {/* Split pane header */}
-                    {group.length > 1 && (
-                      <div
-                        style={{
-                          height: 24,
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 4,
-                          padding: '0 8px',
-                          background: activeTerminal === t.id
-                            ? 'rgba(88,166,255,0.06)'
-                            : 'rgba(255,255,255,0.01)',
-                          borderBottom: `1px solid ${activeTerminal === t.id ? 'rgba(88,166,255,0.2)' : 'var(--border)'}`,
-                          fontSize: 10,
-                          color: activeTerminal === t.id ? 'var(--text-primary)' : 'var(--text-muted)',
-                          transition: 'background 0.15s, border-color 0.15s',
-                          cursor: 'pointer',
-                          userSelect: 'none',
-                        }}
-                      >
-                        <Terminal size={10} style={{ opacity: 0.6 }} />
-                        {renamingId === t.id ? (
-                          <input
-                            ref={renameInputRef}
-                            className="bp-rename-input"
-                            value={renameValue}
-                            onChange={e => setRenameValue(e.target.value)}
-                            onBlur={commitRename}
-                            onKeyDown={e => {
-                              if (e.key === 'Enter') commitRename()
-                              if (e.key === 'Escape') cancelRename()
-                            }}
-                            onClick={e => e.stopPropagation()}
-                          />
-                        ) : (
-                          <span
-                            onDoubleClick={() => startRename(t.id, t.name)}
-                            style={{
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            {t.name}
-                          </span>
-                        )}
-                        <span style={{ flex: 1 }} />
-                        <span
-                          onClick={e => { e.stopPropagation(); closeTerminal(t.id) }}
-                          className="bp-toolbar-btn"
+          <Suspense fallback={null}>
+            {terminalGroups.map(group => {
+              const parentId = group[0].splitParentId || group[0].id
+              const isGroupVisible = parentId === activeGroupParentId
+              // Hidden groups keep the visible element shape so that showing
+              // another group does not remount (and kill) these terminals.
+              return (
+                <div
+                  key={parentId}
+                  style={{
+                    display: isGroupVisible ? 'flex' : 'none',
+                    height: '100%',
+                    gap: 0,
+                  }}
+                >
+                  {group.map((t, idx) => (
+                    <div
+                      key={t.id}
+                      style={{
+                        flex: 1,
+                        height: '100%',
+                        position: 'relative',
+                        borderLeft: idx > 0 ? '1px solid var(--border)' : 'none',
+                        animation: group.length > 1 ? 'bp-split-slide 0.2s ease' : undefined,
+                      }}
+                      onClick={() => setActiveTerminal(t.id)}
+                    >
+                      {/* Split pane header */}
+                      {group.length > 1 && (
+                        <div
                           style={{
-                            display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            width: 18, height: 18,
-                            borderRadius: 3,
+                            height: 24,
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            padding: '0 8px',
+                            background: activeTerminal === t.id
+                              ? 'rgba(88,166,255,0.06)'
+                              : 'rgba(255,255,255,0.01)',
+                            borderBottom: `1px solid ${activeTerminal === t.id ? 'rgba(88,166,255,0.2)' : 'var(--border)'}`,
+                            fontSize: 10,
+                            color: activeTerminal === t.id ? 'var(--text-primary)' : 'var(--text-muted)',
+                            transition: 'background 0.15s, border-color 0.15s',
                             cursor: 'pointer',
-                            color: 'var(--text-muted)',
-                            background: 'transparent',
-                            border: 'none',
+                            userSelect: 'none',
                           }}
-                          title="Close split"
                         >
-                          <X size={10} />
-                        </span>
+                          <Terminal size={10} style={{ opacity: 0.6 }} />
+                          {renamingId === t.id ? (
+                            <input
+                              ref={renameInputRef}
+                              className="bp-rename-input"
+                              value={renameValue}
+                              onChange={e => setRenameValue(e.target.value)}
+                              onBlur={commitRename}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter') commitRename()
+                                if (e.key === 'Escape') cancelRename()
+                              }}
+                              onClick={e => e.stopPropagation()}
+                            />
+                          ) : (
+                            <span
+                              onDoubleClick={() => startRename(t.id, t.name)}
+                              style={{
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {t.name}
+                            </span>
+                          )}
+                          <span style={{ flex: 1 }} />
+                          <span
+                            onClick={e => { e.stopPropagation(); closeTerminal(t.id) }}
+                            className="bp-toolbar-btn"
+                            style={{
+                              display: 'flex', alignItems: 'center', justifyContent: 'center',
+                              width: 18, height: 18,
+                              borderRadius: 3,
+                              cursor: 'pointer',
+                              color: 'var(--text-muted)',
+                              background: 'transparent',
+                              border: 'none',
+                            }}
+                            title="Close split"
+                          >
+                            <X size={10} />
+                          </span>
+                        </div>
+                      )}
+                      <div style={{ height: group.length > 1 ? 'calc(100% - 24px)' : '100%' }}>
+                        <TerminalPanel
+                          key={t.id}
+                          sessionId={t.id}
+                          shellPath={t.shellPath}
+                          shellArgs={t.shellArgs}
+                          initialCommand={t.initialCommand}
+                          onTitleChange={handleTitleChange}
+                        />
                       </div>
-                    )}
-                    <div style={{ height: group.length > 1 ? 'calc(100% - 24px)' : '100%' }}>
-                      <TerminalPanel
-                        key={t.id}
-                        sessionId={t.id}
-                        shellPath={t.shellPath}
-                        shellArgs={t.shellArgs}
-                        initialCommand={t.initialCommand}
-                        onTitleChange={handleTitleChange}
-                      />
                     </div>
-                  </div>
-                ))}
-              </div>
-            )
-          })}
+                  ))}
+                </div>
+              )
+            })}
+          </Suspense>
         </div>
 
         {activeTab === 'problems' && <ProblemsPanel />}

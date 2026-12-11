@@ -614,7 +614,6 @@ function CleanupDropdown({
 
 export default function TimelinePanel() {
   const activeFilePath = useEditorStore((s) => s.activeFilePath)
-  const openFiles = useEditorStore((s) => s.openFiles)
   const updateFileContent = useEditorStore((s) => s.updateFileContent)
   const addToast = useToastStore((s) => s.addToast)
   const rootPath = useFileStore((s) => s.rootPath)
@@ -653,7 +652,10 @@ export default function TimelinePanel() {
     return () => { cancelled = true }
   }, [rootPath, activeFilePath, addGitCommits])
 
-  const activeFile = openFiles.find((f) => f.path === activeFilePath)
+  // The active file's text only matters for a diff preview; selecting openFiles
+  // re-rendered the panel on every keystroke.
+  const activeFileContent = useEditorStore((s) =>
+    previewId ? s.openFiles.find((f) => f.path === activeFilePath)?.content : undefined)
   // The getters read the store; its snapshot and commit lists are listed as
   // dependencies so the memos recompute when they change.
   const storedSnapshots = useFileHistoryStore((s) => s.snapshots)
@@ -711,11 +713,11 @@ export default function TimelinePanel() {
 
   // Diff computation for preview (snapshot vs current)
   const diffLines = useMemo(() => {
-    if (!previewId || !activeFile) return null
+    if (!previewId || activeFileContent === undefined) return null
     const snapshot = snapshots.find((s) => s.id === previewId)
     if (!snapshot) return null
-    return computeSimpleDiff(snapshot.content, activeFile.content)
-  }, [previewId, activeFile, snapshots])
+    return computeSimpleDiff(snapshot.content, activeFileContent)
+  }, [previewId, activeFileContent, snapshots])
 
   // Compare mode diff
   const compareDiff = useMemo(() => {

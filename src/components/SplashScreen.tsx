@@ -161,7 +161,7 @@ const cssText = `
   }
 
   .orion-splash-root.orion-exiting {
-    animation: orion-fade-out 0.6s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+    animation: orion-fade-out 0.2s cubic-bezier(0.4, 0, 0.2, 1) forwards;
     pointer-events: none;
   }
 
@@ -337,18 +337,33 @@ const cssText = `
   }
 `
 
+/** The splash stays up at least this long, so it doesn't just flash. */
+const SPLASH_MIN_MS = 300
+/** Matches the .orion-exiting animation. */
+const SPLASH_FADE_MS = 200
+/** Pace of the stage-text animations (cut short when the app is ready sooner). */
+const SPLASH_STAGE_MS = 2400
+
 export default function SplashScreen({ onComplete }: { onComplete: () => void }) {
   const [exiting, setExiting] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
-  const SPLASH_DURATION_MS = 2400
   const particles = useMemo(() => generateParticles(60), [])
+  // App passes a new callback on each render; a re-render mid-fade must not restart it.
+  const onCompleteRef = useRef(onComplete)
+  onCompleteRef.current = onComplete
 
+  // The app mounts alongside the splash: leave once it has painted (two
+  // frames after this commit) and the short minimum has passed.
   useEffect(() => {
-    const exitTimer = setTimeout(() => {
-      setExiting(true)
-    }, SPLASH_DURATION_MS)
-
+    const start = performance.now()
+    let exitTimer: ReturnType<typeof setTimeout> | undefined
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        exitTimer = setTimeout(() => setExiting(true), Math.max(0, SPLASH_MIN_MS - (performance.now() - start)))
+      })
+    })
     return () => {
+      cancelAnimationFrame(frame)
       clearTimeout(exitTimer)
     }
   }, [])
@@ -356,9 +371,9 @@ export default function SplashScreen({ onComplete }: { onComplete: () => void })
   useEffect(() => {
     if (!exiting) return
     // Wait for fade-out animation to finish before calling onComplete
-    const finishTimer = setTimeout(onComplete, 600)
+    const finishTimer = setTimeout(() => onCompleteRef.current(), SPLASH_FADE_MS)
     return () => clearTimeout(finishTimer)
-  }, [exiting, onComplete])
+  }, [exiting])
 
   return (
     <>
@@ -366,7 +381,7 @@ export default function SplashScreen({ onComplete }: { onComplete: () => void })
       <div
         ref={rootRef}
         className={`orion-splash-root${exiting ? ' orion-exiting' : ''}`}
-        style={{ '--splash-duration': `${SPLASH_DURATION_MS}ms` } as React.CSSProperties}
+        style={{ '--splash-duration': `${SPLASH_STAGE_MS}ms` } as React.CSSProperties}
       >
         {/* Particle star field background */}
         <div className="orion-particle-field">

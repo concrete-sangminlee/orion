@@ -22,6 +22,23 @@ import { grantWorkspaceRoot, isGrantedWorkspaceRoot } from '../workspace/granted
 import { isSafeRevealPath } from '../../shared/path-safety'
 import { handle, listen } from './typed-ipc'
 
+/** Workspace search skips files larger than this, and binaries (a NUL byte in the first 8 KB). */
+export const SEARCH_MAX_FILE_BYTES = 2 * 1024 * 1024
+const SEARCH_BINARY_SNIFF_BYTES = 8 * 1024
+
+/** A file's text for workspace search, or null when it is too large or binary. */
+async function readSearchableText(filePath: string): Promise<string | null> {
+  const file = await fs.open(filePath, 'r')
+  try {
+    if ((await file.stat()).size > SEARCH_MAX_FILE_BYTES) return null
+    const bytes = await file.readFile()
+    if (bytes.subarray(0, SEARCH_BINARY_SNIFF_BYTES).includes(0)) return null
+    return bytes.toString('utf-8')
+  } finally {
+    await file.close()
+  }
+}
+
 /**
  * Resolve a path the editor may read or save: anything inside the active
  * workspace, or a single file the user explicitly opened from the OS.
@@ -189,7 +206,9 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
           if (include.length > 0 && !include.some((matches) => matches(relPath))) continue
           if (opts.extensions.length > 0 && !opts.extensions.some((ext) => entry.name.endsWith(ext))) continue
           try {
-            const lines = (await fs.readFile(fullPath, 'utf-8')).split(/\r?\n/)
+            const text = await readSearchableText(fullPath)
+            if (text === null) continue
+            const lines = text.split(/\r?\n/)
             for (let i = 0; i < lines.length; i++) {
               if (!pattern.test(lines[i])) continue
               if (matches.length >= maxResults) {

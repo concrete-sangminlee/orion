@@ -12,7 +12,7 @@ vi.mock('./typed-ipc', () => ({
 }))
 vi.mock('../filesystem/watcher', () => ({ startWatching: () => {}, stopWatching: () => {}, recordKnownContent: () => {} }))
 
-const { registerFilesystemHandlers } = await import('./filesystem')
+const { registerFilesystemHandlers, SEARCH_MAX_FILE_BYTES } = await import('./filesystem')
 const { setProjectPath } = await import('../workspace/project-path')
 
 type SearchResult = { matches: { file: string; line: number; content: string }[]; truncated: boolean }
@@ -37,6 +37,11 @@ beforeAll(async () => {
   await fs.writeFile(path.join(root, 'src', 'words.txt'), 'needles\nneedle here\r\nneedle\r\n')
   await fs.mkdir(path.join(root, 'exact'))
   await fs.writeFile(path.join(root, 'exact', 'limit.md'), Array.from({ length: 200 }, () => 'haystack').join('\n'))
+  // Skipped: a NUL byte early on marks a binary, and anything over the size cap.
+  await fs.mkdir(path.join(root, 'skip'))
+  await fs.writeFile(path.join(root, 'skip', 'blob.bin'), Buffer.concat([Buffer.from([0x89, 0x00, 0x01]), Buffer.from('\ngoldfish\n')]))
+  await fs.writeFile(path.join(root, 'skip', 'huge.log'), `goldfish\n${'x'.repeat(SEARCH_MAX_FILE_BYTES)}`)
+  await fs.writeFile(path.join(root, 'skip', 'small.txt'), 'goldfish\n')
   setProjectPath(root)
   registerFilesystemHandlers(() => null)
 })
@@ -75,6 +80,10 @@ describe('fs:search', () => {
     expect(rel(await search('^needle$', { include: ['*.txt'], regex: true }))).toEqual(['src/words.txt:3'])
     // Whole word applies to the whole alternation, as in src/utils/searchReplace.ts: \bneed|xyz\b would match "needle".
     expect(rel(await search('need|xyz', { include: ['*.txt'], regex: true, wholeWord: true }))).toEqual([])
+  })
+
+  it('skips binary files and files over the size cap', async () => {
+    expect(rel(await search('goldfish'))).toEqual(['skip/small.txt:1'])
   })
 
   it('lists each line trimmed', async () => {
