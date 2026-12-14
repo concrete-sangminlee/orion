@@ -100,7 +100,7 @@
     "eslint": "^10.15.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.14.0",
-    "inquirer": "^14.3.1",
+    "inquirer": "^15.0.0",
     "jsdom": "^31.0.1",
     "lucide-react": "^1.89.0",
     "marked": "^18.3.0",
