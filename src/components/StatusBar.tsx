@@ -12,6 +12,7 @@ import { runCommand } from '@/commands/registry'
 import { checkoutTargetFor } from '@/commands/gitCheckout'
 import type { GitBranch as BranchInfo } from '@shared/ipc-contract'
 import { startVisiblePoll } from '@/utils/visiblePoll'
+import { useScmStore } from '@/store/scm'
 import {
   GitBranch,
   AlertTriangle,
@@ -318,6 +319,8 @@ interface GitInfo {
   files: { path: string; state: string }[]
   ahead: number
   behind: number
+  detached?: boolean
+  head?: string
 }
 
 export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
@@ -514,16 +517,31 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
     if (!rootPath || !picked) return
     // Same as the Source Control panel: a remote ref gets a local branch.
     const { branch, track } = checkoutTargetFor(picked, branches)
+    // Same warning as the Source Control panel: commits made on a detached
+    // HEAD are left behind (reachable only through the reflog) by a switch.
+    let current: GitInfo | null = gitInfo
+    try {
+      current = await window.api.gitStatus(rootPath)
+    } catch {}
+    if (
+      current?.detached &&
+      !window.confirm(
+        `HEAD is detached at ${current.head}. Commits made here that are not on a branch become hard to find once you switch. Switch to ${branch} anyway?`,
+      )
+    ) {
+      return
+    }
     try {
       await window.api.gitCheckout(rootPath, branch, track)
       addToast({ type: 'success', message: track ? `Created branch ${branch} tracking ${track}` : `Switched to branch: ${branch}` })
     } catch (err) {
       addToast({ type: 'error', message: `Could not switch to ${branch}: ${ipcErrorMessage(err)}` })
     }
+    useScmStore.getState().notifyChanged()
     try {
       setGitInfo(await window.api.gitStatus(rootPath))
     } catch {}
-  }, [rootPath, branches, addToast])
+  }, [rootPath, branches, addToast, gitInfo])
 
   // ── Language mode action ──────────────────
   const handleLanguageSelect = useCallback((languageId: string) => {

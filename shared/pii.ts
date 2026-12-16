@@ -3,8 +3,8 @@
  *
  * Used before text leaves the machine for a cloud AI provider. Each distinct
  * value becomes a numbered placeholder such as `[주민등록번호-1]`; the same
- * value always gets the same placeholder, so the model can still tell two
- * people apart. The mapping stays in memory on this machine, and
+ * value, spelled the same way, always gets the same placeholder, so the model
+ * can still tell two people apart. The mapping stays in memory on this machine, and
  * `restorePii` puts the original values back into the reply.
  *
  * The detectors lean toward masking: a missed identifier is a disclosure,
@@ -171,7 +171,12 @@ const DETECTORS: readonly Detector[] = [
     pattern: new RegExp(`${B}(?:\\d{3}[-.\\s]\\d{2}[-.\\s]\\d{5}|\\d{10})${E}`, 'g'),
     accept: (value) => /\D/.test(value) || isBusinessRegistrationNumber(value),
   },
-  { kind: 'card', pattern: new RegExp(`${B}\\d{4}(?:[-\\s]?\\d{4}){2}[-\\s]?\\d{1,7}${E}`, 'g'), accept: (value) => luhnValid(digitsOf(value)) },
+  // 4-4-4-x (Visa, Mastercard, local cards), or 4-6-5 / 4-6-4 (Amex, Diners).
+  {
+    kind: 'card',
+    pattern: new RegExp(`${B}(?:\\d{4}(?:[-\\s]?\\d{4}){2}[-\\s]?\\d{1,7}|\\d{4}[-\\s]?\\d{6}[-\\s]?\\d{4,5})${E}`, 'g'),
+    accept: (value) => luhnValid(digitsOf(value)),
+  },
   { kind: 'phone', pattern: new RegExp(`${B}(?:\\+82[-\\s]?1[016789]|01[016789])[-.\\s]?\\d{3,4}[-.\\s]?\\d{4}${E}`, 'g') },
   { kind: 'phone', pattern: new RegExp(`${B}(?:\\+82[-\\s]?|0)(?:2|[3-6][1-5]|70|50\\d)[-.)\\s]\\s?\\d{3,4}[-.\\s]\\d{4}${E}`, 'g') },
   // Bank accounts have no common format: 10–16 digits in hyphenated groups,
@@ -225,22 +230,41 @@ export function findPii(text: string, customTerms: readonly string[] = []): PiiM
 
 // ─── Masking ─────────────────────────────────────────────────────────────────
 
+const PLACEHOLDER = new RegExp(`\\[(?:${Object.values(PII_LABELS).join('|')})-\\d+\\]`, 'g')
+const LONGEST_PLACEHOLDER = Math.max(...Object.values(PII_LABELS).map((label) => label.length)) + 8
+
 /**
  * Placeholder ↔ original value for one request (or one conversation). Kept
  * in memory only; never logged or sent.
+ *
+ * Keyed by the exact text matched: two values that share their digits
+ * (`kim2024@naver.com`, `lee2024@daum.net`) or two spellings of one number
+ * (`010-1234-5678`, `01012345678`) each get their own placeholder, so the
+ * reply is restored to exactly what was written.
  */
 export class PiiVault {
   private readonly byValue = new Map<string, string>()
   private readonly byPlaceholder = new Map<string, string>()
   private readonly counters = new Map<PiiKind, number>()
+  /** Placeholder-shaped text already in the input; never issued, so never restored. */
+  private readonly reserved = new Set<string>()
+
+  /** Skip every placeholder already written in `text` (call before masking it). */
+  reserve(text: string): void {
+    for (const match of text.matchAll(PLACEHOLDER)) this.reserved.add(match[0])
+  }
 
   placeholderFor(kind: PiiKind, value: string): string {
-    const key = `${kind}\u0000${kind === 'custom' ? value : digitsOf(value) || value.toLowerCase()}`
+    const key = `${kind}\u0000${value}`
     const existing = this.byValue.get(key)
     if (existing) return existing
-    const n = (this.counters.get(kind) ?? 0) + 1
+    let n = this.counters.get(kind) ?? 0
+    let placeholder: string
+    do {
+      n += 1
+      placeholder = `[${PII_LABELS[kind]}-${n}]`
+    } while (this.reserved.has(placeholder))
     this.counters.set(kind, n)
-    const placeholder = `[${PII_LABELS[kind]}-${n}]`
     this.byValue.set(key, placeholder)
     this.byPlaceholder.set(placeholder, value)
     return placeholder
@@ -268,7 +292,13 @@ export interface MaskOptions {
   customTerms?: readonly string[]
 }
 
+/**
+ * Mask one text. When several texts share a vault, use `maskTexts` (or call
+ * `vault.reserve` on each first) so a placeholder written in a later text is
+ * not also issued for an earlier one.
+ */
 export function maskPii(text: string, vault: PiiVault, options: MaskOptions = {}): MaskResult {
+  vault.reserve(text)
   const counts: PiiCounts = {}
   let out = ''
   let last = 0
@@ -286,8 +316,78 @@ export function addCounts(into: PiiCounts, more: PiiCounts): PiiCounts {
   return into
 }
 
-const PLACEHOLDER = new RegExp(`\\[(?:${Object.values(PII_LABELS).join('|')})-\\d+\\]`, 'g')
-const LONGEST_PLACEHOLDER = Math.max(...Object.values(PII_LABELS).map((label) => label.length)) + 8
+/** Mask several texts with one vault; placeholders already in any of them are never issued. */
+export function maskTexts(texts: readonly string[], vault: PiiVault, options: MaskOptions = {}): { texts: string[]; counts: PiiCounts } {
+  for (const text of texts) vault.reserve(text)
+  const counts: PiiCounts = {}
+  const out = texts.map((text) => {
+    const result = maskPii(text, vault, options)
+    addCounts(counts, result.counts)
+    return result.text
+  })
+  return { texts: out, counts }
+}
+
+/**
+ * Mask the text on both sides of a caret as one text, so an identifier the
+ * caret splits (`900101-12|34567`) is still found. A match that spans the
+ * caret is replaced whole and the caret is put after its placeholder.
+ */
+export function maskAroundCaret(prefix: string, suffix: string, vault: PiiVault, options: MaskOptions = {}): { prefix: string; suffix: string; counts: PiiCounts } {
+  const text = prefix + suffix
+  const caret = prefix.length
+  vault.reserve(text)
+  const counts: PiiCounts = {}
+  let before = ''
+  let after = ''
+  let last = 0
+  const plain = (start: number, end: number) => {
+    before += text.slice(start, Math.max(start, Math.min(end, caret)))
+    after += text.slice(Math.max(start, caret), end)
+  }
+  for (const match of findPii(text, options.customTerms)) {
+    if (options.kinds && !options.kinds.has(match.kind)) continue
+    plain(last, match.start)
+    // A match that starts before the caret (spanning it or not) goes before it whole.
+    const placeholder = vault.placeholderFor(match.kind, match.value)
+    if (match.start < caret) before += placeholder
+    else after += placeholder
+    last = match.end
+    counts[match.kind] = (counts[match.kind] ?? 0) + 1
+  }
+  plain(last, text.length)
+  return { prefix: before, suffix: after, counts }
+}
+
+/**
+ * The last `max` characters of `text`, starting at a line break (or, on one
+ * long line, a whitespace) so the cut never leaves the tail end of an
+ * identifier, which no detector would recognize, at the start of the window.
+ * Identifiers can contain spaces (`3782 822463 10005`), so a line break is
+ * preferred.
+ */
+export function tailAtBoundary(text: string, max: number): string {
+  if (text.length <= max) return text
+  const window = text.slice(-max)
+  if (text[text.length - max - 1] === '\n') return window
+  const line = window.indexOf('\n')
+  if (line !== -1) return window.slice(line)
+  if (/\s/.test(text[text.length - max - 1])) return window
+  const space = window.search(/\s/)
+  return space === -1 ? '' : window.slice(space)
+}
+
+/** The first `max` characters of `text`, ending at a line break or whitespace (see `tailAtBoundary`). */
+export function headAtBoundary(text: string, max: number): string {
+  if (text.length <= max) return text
+  const window = text.slice(0, max)
+  if (text[max] === '\n') return window
+  const line = window.lastIndexOf('\n')
+  if (line !== -1) return window.slice(0, line + 1)
+  if (/\s/.test(text[max])) return window
+  const space = window.search(/\s\S*$/)
+  return space === -1 ? '' : window.slice(0, space + 1)
+}
 
 /** Put the original values back; placeholders the vault does not know stay as they are. */
 export function restorePii(text: string, vault: PiiVault): string {

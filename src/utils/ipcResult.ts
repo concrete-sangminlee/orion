@@ -77,16 +77,20 @@ export async function writeFileChecked(
   filePath: string,
   content: string,
   operation = 'Save file',
+  /** Save As: write in the encoding of this file (UTF-16, BOM) rather than UTF-8. */
+  encodingFrom?: string,
 ): Promise<void> {
   const queueKey = normalizeQueueKey(filePath)
 
   const runWrite = async () => {
-    const api = (globalThis as { api?: { writeFile?: (filePath: string, content: string) => Promise<IpcResult> } }).api
+    const api = (globalThis as { api?: { writeFile?: (filePath: string, content: string, encodingFrom?: string) => Promise<IpcResult> } }).api
     if (!api?.writeFile) {
       throw new IpcOperationError(operation, 'IPC API is unavailable')
     }
 
-    const result = await api.writeFile(filePath, content)
+    const result = encodingFrom === undefined
+      ? await api.writeFile(filePath, content)
+      : await api.writeFile(filePath, content, encodingFrom)
     assertIpcSuccess(result, operation)
   }
 

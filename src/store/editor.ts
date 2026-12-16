@@ -131,6 +131,10 @@ function loadSessions(): WorkspaceSession[] {
   return []
 }
 
+function unique<T>(items: T[]): T[] {
+  return [...new Set(items)]
+}
+
 /** `path` rewritten if it is `oldPath` itself or lies inside it; otherwise unchanged. */
 export function retargetPath(path: string, oldPath: string, newPath: string): string {
   if (path === oldPath) return newPath
@@ -359,11 +363,18 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       // If the file is already open
       const exists = state.openFiles.find((f) => f.path === file.path)
       if (exists) {
+        // Callers pass what they just read from disk. A tab without unsaved
+        // edits takes it, like reloadFileContent: otherwise an external change
+        // read here (which the watcher then treats as known) never shows.
+        const refresh = !exists.isModified && !file.isModified && file.content !== exists.content
+        const refreshed = (f: OpenFile): OpenFile => (refresh
+          ? { ...f, content: file.content, hasExternalChange: false, isDeletedOnDisk: false }
+          : f)
         // If opening as pinned (double-click) and currently a preview, pin it
         if (!isPreview && !exists.isPinned) {
           return {
             openFiles: state.openFiles.map((f) =>
-              f.path === file.path ? { ...f, isPinned: true } : f
+              f.path === file.path ? { ...refreshed(f), isPinned: true } : f
             ),
             activeFilePath: file.path,
             previewPath: state.previewPath === file.path ? null : state.previewPath,
@@ -372,6 +383,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
           }
         }
         return {
+          ...(refresh ? { openFiles: state.openFiles.map((f) => (f.path === file.path ? refreshed(f) : f)) } : {}),
           activeFilePath: file.path,
           ...pushTabHistory(state.tabHistory, state.tabHistoryIndex, file.path),
         }
@@ -637,7 +649,20 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   renamePath: (oldPath, newPath, language) =>
     set((state) => {
       const retarget = (path: string): string => retargetPath(path, oldPath, newPath)
+      // A tab that stays where it is but whose path a moved tab now takes (a
+      // stale "deleted on disk" tab of the new name) is closed: two tabs must
+      // never share a path, or saving the stale one overwrites the renamed file.
+      const movedTo = new Set(
+        [...state.openFiles, ...state.editorGroups.flatMap((group) => group.openFiles)]
+          .map((f) => f.path)
+          .filter((path) => retarget(path) !== path)
+          .map(retarget),
+      )
+      const displaced = (path: string | null) => path !== null && retarget(path) === path && movedTo.has(path)
+      const keep = (file: OpenFile) => !displaced(file.path)
       const retargetOrNull = (path: string | null) => (path === null ? null : retarget(path))
+      // The moved tab now at a displaced preview's path is not that preview.
+      const retargetPreview = (path: string | null) => (displaced(path) ? null : retargetOrNull(path))
       const retargetFile = (file: OpenFile): OpenFile => {
         const path = retarget(file.path)
         if (path === file.path) return file
@@ -652,6 +677,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       const retargetKeys = <T,>(record: Record<string, T>, withPath?: (value: T, path: string) => T): Record<string, T> => {
         const next: Record<string, T> = {}
         for (const [key, value] of Object.entries(record)) {
+          if (displaced(key)) continue
           const path = retarget(key)
           next[path] = withPath && path !== key ? withPath(value, path) : value
         }
@@ -662,19 +688,21 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       persistRecoverySnapshots(unsavedSnapshots)
       debouncedPersist(fileStates)
       return {
-        openFiles: state.openFiles.map(retargetFile),
+        openFiles: state.openFiles.filter(keep).map(retargetFile),
         activeFilePath: retargetOrNull(state.activeFilePath),
-        previewPath: retargetOrNull(state.previewPath),
-        pinnedTabs: state.pinnedTabs.map(retarget),
+        previewPath: retargetPreview(state.previewPath),
+        pinnedTabs: unique(state.pinnedTabs.map(retarget)),
         tabHistory: state.tabHistory.map(retarget),
         editorGroups: state.editorGroups.map((group) => ({
           ...group,
-          openFiles: group.openFiles.map(retargetFile),
+          openFiles: group.openFiles.filter(keep).map(retargetFile),
           activeFilePath: retargetOrNull(group.activeFilePath),
-          previewPath: retargetOrNull(group.previewPath),
-          pinnedTabs: group.pinnedTabs.map(retarget),
+          previewPath: retargetPreview(group.previewPath),
+          pinnedTabs: unique(group.pinnedTabs.map(retarget)),
         })),
-        recoveryNotifications: state.recoveryNotifications.map((n) => ({ ...n, path: retarget(n.path) })),
+        recoveryNotifications: state.recoveryNotifications
+          .filter((n) => !displaced(n.path))
+          .map((n) => ({ ...n, path: retarget(n.path) })),
         unsavedSnapshots,
         fileStates,
         lastRename: { oldPath, newPath },

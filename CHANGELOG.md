@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- Inline edit refuses a selection that starts or ends inside a personal identifier (e.g. half of a resident registration number before the selection, half inside it): the `<selection>` tag between the halves hid both from masking, so both were sent as written.
+- Client-data masking: two different values that share their digits (for example `kim2024@naver.com` and `lee2024@daum.net`, or passports `M12345678` and `S12345678`) got the same placeholder, so the AI's reply could put one person's value where the other's belonged. Each value now gets its own placeholder.
+- Client-data masking: the same number written two ways (`010-1234-5678` and `01012345678`, a card number with spaces and with dashes) shared one placeholder and the reply restored both as the first spelling. Each spelling is now restored exactly as written.
+- Client-data masking: text in a request that already looked like a placeholder (for example a template containing `[이메일-1]`) could be replaced by a real e-mail address in the reply. Placeholders already present in a request are no longer issued, and only placeholders the app issued are restored.
+- Inline completion: an identifier split by the caret (such as a resident registration number with the cursor in the middle) was sent unmasked, and the context window sent to the model, in inline completion and inline edit, could start or end partway through an identifier, sending the half the masking could not recognize. The text around the caret is now masked as one, and the windows are cut at a line break.
+- The `orion` CLI now applies the app's client-data protection policy (Settings › 개인정보 보호) to Anthropic, OpenAI and remote Ollama requests: identifiers are masked and restored in the reply, "block" stops the request, and each request is recorded in the app's transmission log. Without the app's settings file the CLI masks by default.
+- Client-data masking now recognizes American Express (4-6-5) and Diners Club (4-6-4) card numbers.
+- Markdown preview: a URL inside a link or image target, title or alt text no longer gets wrapped in a second link, which let a crafted README add event handlers to the preview (and to "Export as HTML").
+- The app now denies web permissions it does not use (camera, microphone, location, notifications and others); only clipboard access is granted, and only to the app's own pages.
 - Removed the unused `task:run`, `task:kill`, `task:output` and `task:complete` IPC channels, which ran any command line in a hidden shell (only reachable from page code: tasks run in a terminal). `task:list-scripts` stays.
 - Workspace files: a dangling symlink inside the workspace (one whose target does not exist yet) passed the path guard, so a write through it created its target outside the workspace; a symlinked `.orion` folder sent workspace settings reads and writes outside it too. Both are refused now.
 - Removed the unused `shell:open-path` IPC channel, which opened any absolute path behind an incomplete list of blocked file types.
@@ -72,6 +81,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CodeLens reference counts read each open file once.** They copied and scanned every open model again for each definition in the file; each model's identifier counts are now computed once and kept until it changes.
 
 ### Fixed
+- Renaming a folder no longer shows a false "changed on disk" banner on the modified tabs inside it, and their auto-save keeps working.
+- Renaming a file to the name of a file that is still open in a tab is refused with a message, instead of leaving two tabs on one path where saving the old one overwrote the renamed file.
+- Renaming a file with unsaved edits no longer recreates the old file when an auto-save lands during the rename.
+- Clicking a file that is already open (without unsaved edits) now shows its current contents if it changed on disk, instead of sometimes keeping the old text.
+- Save As keeps the file's encoding (UTF-16, UTF-8 with BOM) instead of writing the new file as plain UTF-8.
+- Markdown preview: images with relative paths (`./docs/logo.png`) now load from the Markdown file's folder, and an image that fails to load shows a placeholder.
+- Markdown preview: `mailto:` and `tel:` links now open in the mail client or dialer instead of doing nothing.
+- CSV viewer and JSON tree no longer freeze on large files: the CSV viewer shows 1,000 rows at a time with "Show more", the JSON tree shows 100 children at a time, and the JSON filter no longer re-serialises every subtree per keystroke.
+- CSV viewer: rows with more fields than the header now show the extra columns, and files with classic Mac (`\r`) line endings split into rows.
+- Push, pull and fetch no longer hang on a credential or ssh host-key prompt shown in the terminal Orion was started from (or nowhere): git runs with terminal prompts off and ssh in batch mode (unless you configured your own ssh command), so they fail at once with git's message. They also get the same 10-minute limit as commits, so a slow pre-push hook is no longer killed at 2 minutes.
+- Discarding an untracked folder that is a separate git repository said it was discarded while nothing was deleted; it now says Orion does not delete repositories.
+- Switching branch from the status bar now warns before leaving commits on a detached HEAD behind, as the Source Control panel does.
+- A second click (or Ctrl+Enter) on Commit while a commit's hooks were running started another commit that failed on `index.lock`; one commit runs at a time, and text typed meanwhile is kept.
+- Stage Selected said nothing when some files failed to stage; it now shows an error and keeps those files selected.
+- The editor's git gutter now refreshes after a commit, a save, or returning to the window, and no longer jumps to the disk's line numbers while the buffer has unsaved edits.
+- The rebase banner in Source Control follows rebases started or finished elsewhere (a terminal, a pull).
 - AI ghost text is dismissed when you click or arrow the caret away from it, is cleared on a file switch, and no longer leaves the loading indicator on when a reply arrives too late; Ctrl+Right only accepts a word while the caret is at the suggestion in the same file.
 - Ctrl+Right word-by-word accept of a ghost-text suggestion now works repeatedly instead of only for the first word.
 - Tab no longer gets taken over by ghost text when none is shown: it accepts the suggest-widget item, jumps to the next snippet tab stop or indents as usual.

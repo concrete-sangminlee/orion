@@ -7,9 +7,13 @@ import {
   hasRegistrationCheckDigit,
   isBusinessRegistrationNumber,
   isCorporateRegistrationNumber,
+  headAtBoundary,
   luhnValid,
+  maskAroundCaret,
   maskPii,
+  maskTexts,
   restorePii,
+  tailAtBoundary,
 } from './pii'
 
 const kinds = (text: string, terms: string[] = []) => findPii(text, terms).map((m) => `${m.kind}:${m.value}`)
@@ -87,6 +91,11 @@ describe('findPii', () => {
     ])
   })
 
+  it('finds Amex (4-6-5) and Diners (4-6-4) card numbers, Luhn-checked', () => {
+    expect(kinds('Amex 3782 822463 10005, Diners 3056-930902-5904')).toEqual(['card:3782 822463 10005', 'card:3056-930902-5904'])
+    expect(kinds('3782 822463 10006')).toEqual([])
+  })
+
   it('leaves ordinary numbers alone', () => {
     const text = '2024-01-15 신고, 금액 12,345,678원, 버전 1.2.3, 주문 1234567890, 세율 0.022%, 2024. 5. 31.'
     expect(findPii(text)).toEqual([])
@@ -112,7 +121,7 @@ describe('findPii', () => {
 describe('maskPii / restorePii', () => {
   it('gives the same value the same placeholder and restores the reply', () => {
     const vault = new PiiVault()
-    const { text, counts } = maskPii('A 900101-1234561, B 900101 1234561, C 010-1111-2222', vault)
+    const { text, counts } = maskPii('A 900101-1234561, B 900101-1234561, C 010-1111-2222', vault)
     expect(text).toBe('A [주민등록번호-1], B [주민등록번호-1], C [전화번호-1]')
     expect(counts).toEqual({ rrn: 2, phone: 1 })
     expect(restorePii('[주민등록번호-1]님의 연락처는 [전화번호-1]입니다. [전화번호-9]', vault))
@@ -122,12 +131,80 @@ describe('maskPii / restorePii', () => {
   it('keeps numbering across texts that share a vault', () => {
     const vault = new PiiVault()
     expect(maskPii('a@b.io', vault).text).toBe('[이메일-1]')
-    expect(maskPii('c@d.io A@B.IO', vault).text).toBe('[이메일-2] [이메일-1]')
+    expect(maskPii('c@d.io a@b.io', vault).text).toBe('[이메일-2] [이메일-1]')
+  })
+
+  it('keeps values that share their digits apart', () => {
+    const vault = new PiiVault()
+    const { text } = maskPii('kim2024@naver.com, lee2024@daum.net, 여권 M12345678, 여권 S12345678', vault)
+    expect(text).toBe('[이메일-1], [이메일-2], 여권 [여권번호-1], 여권 [여권번호-2]')
+    expect(restorePii('[이메일-1] [이메일-2] [여권번호-1] [여권번호-2]', vault))
+      .toBe('kim2024@naver.com lee2024@daum.net M12345678 S12345678')
+  })
+
+  it('restores each spelling of a number as it was written', () => {
+    const spellings = [
+      ['010-1234-5678', '01012345678'],
+      ['900101-1234568', '9001011234568'],
+      ['4111 1111 1111 1111', '4111-1111-1111-1111'],
+      ['(02)123-4567', '02-123-4567'],
+      ['Kim@Example.com', 'kim@example.com'],
+    ]
+    for (const [a, b] of spellings) {
+      const vault = new PiiVault()
+      const { text } = maskPii(`${a} / ${b}`, vault)
+      expect(text).not.toContain(a)
+      expect(text).not.toContain(b)
+      expect(restorePii(text, vault)).toBe(`${a} / ${b}`)
+    }
+  })
+
+  it('never issues or restores a placeholder that was already in the input', () => {
+    const vault = new PiiVault()
+    const { texts } = maskTexts(['a@b.io 메모', '템플릿: [이메일-1], [전화번호-2]'], vault)
+    expect(texts).toEqual(['[이메일-2] 메모', '템플릿: [이메일-1], [전화번호-2]'])
+    expect(restorePii('[이메일-1] [이메일-2] [전화번호-2]', vault)).toBe('[이메일-1] a@b.io [전화번호-2]')
+    // Within one text too.
+    const single = new PiiVault()
+    expect(maskPii('[이메일-1] c@d.io', single).text).toBe('[이메일-1] [이메일-2]')
+    expect(restorePii('[이메일-1]', single)).toBe('[이메일-1]')
   })
 
   it('masks only the selected kinds', () => {
     const vault = new PiiVault()
     expect(maskPii('a@b.io 010-1111-2222', vault, { kinds: new Set(['phone']) }).text).toBe('a@b.io [전화번호-1]')
+  })
+})
+
+describe('maskAroundCaret', () => {
+  it('masks an identifier the caret splits and puts the caret after its placeholder', () => {
+    const vault = new PiiVault()
+    const out = maskAroundCaret('rrn = "900101-12', '34568"\nphone = 010-1111-2222', vault)
+    expect(out).toEqual({ prefix: 'rrn = "[주민등록번호-1]', suffix: '"\nphone = [전화번호-1]', counts: { rrn: 1, phone: 1 } })
+    expect(restorePii('[주민등록번호-1]', vault)).toBe('900101-1234568')
+  })
+
+  it('splits unmasked text at the caret', () => {
+    const out = maskAroundCaret('a@b.io x', 'yz', new PiiVault())
+    expect(out).toEqual({ prefix: '[이메일-1] x', suffix: 'yz', counts: { email: 1 } })
+  })
+})
+
+describe('window trimming', () => {
+  it('starts a tail window at a line break so no tail of an identifier is kept', () => {
+    const text = 'id 900101-1234568\nnext line'
+    // A plain slice(-12) would start inside the number.
+    expect(tailAtBoundary(text, 12)).toBe('\nnext line')
+    expect(tailAtBoundary(text, 100)).toBe(text)
+    expect(tailAtBoundary('a 900101-1234568 b', 9)).toBe(' b')
+    expect(tailAtBoundary('9001011234568', 6)).toBe('')
+  })
+
+  it('ends a head window at a line break', () => {
+    const text = 'first line\n010-1111-2222 x'
+    expect(headAtBoundary(text, 16)).toBe('first line\n')
+    expect(headAtBoundary('a 900101-1234568 b', 9)).toBe('a ')
+    expect(headAtBoundary(text, 100)).toBe(text)
   })
 })
 

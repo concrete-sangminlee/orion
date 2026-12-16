@@ -70,6 +70,21 @@ describe('StatusBar branch picker', () => {
   })
 })
 
+describe('StatusBar branch picker on a detached HEAD', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('asks before leaving commits on a detached HEAD behind, and stays put on Cancel', async () => {
+    api.gitBranches.mockResolvedValue([{ name: 'main', current: false }, { name: 'dev', current: false }])
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await openBranchPicker()
+    api.gitStatus.mockResolvedValue({ isRepo: true, branch: 'HEAD', detached: true, head: 'abc1234', files: [], ahead: 0, behind: 0 })
+    fireEvent.click(await screen.findByText('dev'))
+
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.stringContaining('HEAD is detached at abc1234')))
+    expect(api.gitCheckout).not.toHaveBeenCalled()
+  })
+})
+
 describe('StatusBar notification bell', () => {
   const badge = () => screen.queryByTitle(/notification/)?.textContent ?? ''
 

@@ -322,6 +322,18 @@ describe.runIf(hasGit())('git IPC handlers against a real repository', () => {
       expect(git(['status', '--porcelain'])).toBe('M pkg/p.txt')
     })
 
+    it('says so instead of reporting success when an untracked folder is a separate repository', async () => {
+      const nested = path.join(work, 'nested')
+      git(['init', '-q', nested], root)
+      fs.writeFileSync(path.join(nested, 'n.txt'), 'n\n')
+      try {
+        await expect(call('git:discard', 'nested/')).rejects.toThrow(/separate git repository/)
+        expect(fs.existsSync(path.join(nested, 'n.txt'))).toBe(true)
+      } finally {
+        fs.rmSync(nested, { recursive: true, force: true })
+      }
+    })
+
     it('unstages both sides of a staged rename', async () => {
       git(['mv', 'a.txt', 'b.txt'])
       const status = await call<GitStatusResult>('git:status')

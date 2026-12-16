@@ -3,6 +3,7 @@ import { disposeModelsExcept, modelPathFor } from '@/monaco/setup' // bundled Mo
 import Editor, { DiffEditor as MonacoDiffEditorComponent, type Monaco } from '@monaco-editor/react'
 import type { editor as MonacoEditor } from 'monaco-editor'
 import { retargetPath, useEditorStore } from '@/store/editor'
+import { useScmStore } from '@/store/scm'
 import { useToastStore } from '@/store/toast'
 import { useProblemsStore } from '@/store/problems'
 import { useThemeStore } from '@/store/theme'
@@ -122,6 +123,8 @@ export default function EditorPanel() {
   const gitGutterDecorationsRef = useRef<string[]>([])
   const errorLensDecorationsRef = useRef<string[]>([])
   const rootPath = useFileStore((s) => s.rootPath)
+  // Bumped after commits, stages and checkouts made in Orion: refreshes the git gutter.
+  const scmRevision = useScmStore((s) => s.revision)
 
   // Markdown preview state
   const [markdownPreview, setMarkdownPreview] = useState(false)
@@ -1049,19 +1052,40 @@ export default function EditorPanel() {
 
     fetchAndApplyGitGutter()
 
-    // Re-fetch git gutter on content changes (debounced)
+    // The markers come from the file on disk. While the buffer has unsaved
+    // edits a refetch would place them by the disk's line numbers, off from
+    // what is shown; the existing ones move with the edits instead, and the
+    // markers are refetched once the buffer matches the disk again (a save,
+    // or undoing back to it).
     let debounceTimer: ReturnType<typeof setTimeout> | null = null
-    const disposable = editor.onDidChangeModelContent(() => {
+    const refetchSoon = (delay: number) => {
       if (debounceTimer) clearTimeout(debounceTimer)
-      debounceTimer = setTimeout(fetchAndApplyGitGutter, 1500)
+      debounceTimer = setTimeout(fetchAndApplyGitGutter, delay)
+    }
+    const isModified = () =>
+      useEditorStore.getState().openFiles.find((f) => f.path === activeFilePath)?.isModified ?? false
+    const disposable = editor.onDidChangeModelContent(() => {
+      if (!isModified()) refetchSoon(1500)
     })
+    let wasModified = isModified()
+    const unsubscribeSaves = useEditorStore.subscribe(() => {
+      const modified = isModified()
+      if (wasModified && !modified) refetchSoon(300)
+      wasModified = modified
+    })
+    // A commit, stage or checkout moves HEAD without touching the file, and
+    // one made in a terminal does not go through Orion at all.
+    const onFocus = () => { if (!isModified()) refetchSoon(300) }
+    window.addEventListener('focus', onFocus)
 
     return () => {
       cancelled = true
       disposable.dispose()
+      unsubscribeSaves()
+      window.removeEventListener('focus', onFocus)
       if (debounceTimer) clearTimeout(debounceTimer)
     }
-  }, [activeFilePath, rootPath])
+  }, [activeFilePath, rootPath, scmRevision])
 
   // ── Error Lens - inline diagnostic decorations ──────────────────
   // The editor it draws in. Monaco mounts <Editor> asynchronously, after this
@@ -1176,7 +1200,10 @@ export default function EditorPanel() {
       // The buffer this write saves, the save's own trim and format included.
       const writtenBuffer = bufferOf(file.path)
       useFileHistoryStore.getState().addSnapshot(targetPath, content, 'Saved')
-      await writeFileChecked(targetPath, content, `Save ${name}`)
+      // Save As writes the new file in the encoding of the buffer's own file
+      // (UTF-16, BOM): unknown to the main process under the new name.
+      const encodingFrom = targetPath !== file.path && !needsSaveLocation(file.path) ? file.path : undefined
+      await writeFileChecked(targetPath, content, `Save ${name}`, encodingFrom)
       if (targetPath !== file.path) {
         renamePath(file.path, targetPath, language)
         setSplitFilePath((current) => (current === file.path ? targetPath : current))
@@ -2363,6 +2390,7 @@ export default function EditorPanel() {
                           <div style={{ flex: 1, overflow: 'hidden' }}>
                             <MarkdownPreview
                               content={activeFile.content || ''}
+                              filePath={needsSaveLocation(activeFile.path) ? undefined : activeFile.path}
                               onNavigate={(href) => {
                                 // Relative links open the file they name; untitled buffers have no folder.
                                 const target = needsSaveLocation(activeFile.path) ? null : resolveMarkdownLink(activeFile.path, href)

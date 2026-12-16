@@ -400,3 +400,31 @@ describe('requests from the command palette', () => {
     expect(api.gitStatus.mock.calls.length).toBe(calls + 1)
   })
 })
+
+describe('committing and staging', () => {
+  it('runs one commit at a time: a second click while the first is running does nothing', async () => {
+    status = statusWith({ staged: [{ path: 'a.ts', state: 'modified' }] })
+    let finish!: () => void
+    api.gitCommit.mockImplementationOnce(() => new Promise<boolean>((resolve) => { finish = () => resolve(true) }))
+    await renderPanel()
+    fireEvent.change(screen.getByPlaceholderText('Message (Ctrl+Enter to commit)'), { target: { value: 'msg' } })
+    await act(async () => { fireEvent.click(screen.getByText('Commit')) })
+    await act(async () => { fireEvent.click(screen.getByText('Commit')) })
+    expect(api.gitCommit).toHaveBeenCalledTimes(1)
+    await act(async () => { finish() })
+    expect((screen.getByPlaceholderText('Message (Ctrl+Enter to commit)') as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('says which selected files did not stage and keeps them selected', async () => {
+    status = statusWith({ unstaged: [{ path: 'a.ts', state: 'modified' }, { path: 'b.ts', state: 'modified' }] })
+    api.gitStage.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('index.lock exists'))
+    await renderPanel()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select a.ts' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select b.ts' }))
+    await act(async () => { fireEvent.click(screen.getByTitle('Stage 2 selected')) })
+
+    expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error', message: 'Could not stage b.ts: index.lock exists' }))
+    expect(screen.getByRole('checkbox', { name: 'Select b.ts' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('checkbox', { name: 'Select a.ts' }).getAttribute('aria-checked')).toBe('false')
+  })
+})

@@ -81,9 +81,23 @@ export async function readFileForEditor(filePath: string): Promise<{ content: st
   return { content: text, binary: false, bytes }
 }
 
-/** The bytes a save of `content` to `filePath` writes (same encoding the file was opened in). */
-export function encodeFileContent(filePath: string, content: string): Buffer {
-  const encoding = fileEncodings.get(encodingKey(filePath)) ?? 'utf8'
+/**
+ * The bytes a save of `content` to `filePath` writes (same encoding the file
+ * was opened in). For a file the editor has not read (Save As to a new name),
+ * `encodingFrom` lends its encoding (the buffer's original file), which is
+ * then remembered for `filePath`; otherwise UTF-8.
+ */
+export function encodeFileContent(filePath: string, content: string, encodingFrom?: string): Buffer {
+  const key = encodingKey(filePath)
+  let encoding = fileEncodings.get(key)
+  if (encoding === undefined && encodingFrom !== undefined) {
+    const borrowed = fileEncodings.get(encodingKey(encodingFrom))
+    if (borrowed !== undefined && borrowed !== 'binary') {
+      encoding = borrowed
+      fileEncodings.set(key, borrowed)
+    }
+  }
+  encoding ??= 'utf8'
   if (encoding === 'binary') {
     throw new UnsupportedTextFileError('binary', `Refusing to overwrite "${path.basename(filePath)}": it is not a text file`)
   }

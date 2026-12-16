@@ -127,6 +127,34 @@ export function editedLiteral(previous: unknown, text: string): string | null {
   return JSON.stringify(text)
 }
 
+// ── Filtering ───────────────────────────────────────────
+/** Children rendered at first under one node; "Show N more" adds this many again. */
+export const JSON_CHILD_PAGE = 100
+
+// Last answer per object, so one keystroke walks each subtree at most once
+// instead of every ancestor re-serialising it.
+const subtreeMatchCache = new WeakMap<object, { filter: string; result: boolean }>()
+
+/** True when any key or primitive value in `val` contains `filter` (lowercase). */
+export function subtreeMatches(val: unknown, filter: string): boolean {
+  if (val === null || typeof val !== 'object') return JSON.stringify(val).toLowerCase().includes(filter)
+  const cached = subtreeMatchCache.get(val)
+  if (cached && cached.filter === filter) return cached.result
+  let result = false
+  if (Array.isArray(val)) {
+    result = val.some(child => subtreeMatches(child, filter))
+  } else {
+    for (const [k, child] of Object.entries(val as Record<string, unknown>)) {
+      if (k.toLowerCase().includes(filter) || subtreeMatches(child, filter)) {
+        result = true
+        break
+      }
+    }
+  }
+  subtreeMatchCache.set(val, { filter, result })
+  return result
+}
+
 // ── JsonNode (recursive) ────────────────────────────────
 function JsonNode({
   name,
@@ -154,6 +182,7 @@ function JsonNode({
   const editEndedRef = useRef(false)
   const [copied, setCopied] = useState(false)
   const [hovered, setHovered] = useState(false)
+  const [visibleCount, setVisibleCount] = useState(JSON_CHILD_PAGE)
 
   const type = getType(value)
   const isExpandable = type === 'object' || type === 'array'
@@ -166,11 +195,7 @@ function JsonNode({
 
   const filteredEntries = useMemo(() => {
     if (!filter) return entries
-    return entries.filter(({ key, val }) => {
-      const keyStr = String(key).toLowerCase()
-      const valStr = JSON.stringify(val).toLowerCase()
-      return keyStr.includes(filter) || valStr.includes(filter)
-    })
+    return entries.filter(({ key, val }) => String(key).toLowerCase().includes(filter) || subtreeMatches(val, filter))
   }, [entries, filter])
 
   const matchesFilter = !filter ||
@@ -311,7 +336,7 @@ function JsonNode({
 
       {isExpandable && expanded && (
         <div>
-          {filteredEntries.map(({ key, val }) => {
+          {filteredEntries.slice(0, visibleCount).map(({ key, val }) => {
             const childPath = typeof key === 'number'
               ? `${path}[${key}]`
               : path ? `${path}.${key}` : String(key)
@@ -329,6 +354,14 @@ function JsonNode({
               />
             )
           })}
+          {filteredEntries.length > visibleCount && (
+            <button
+              onClick={(e) => { e.stopPropagation(); setVisibleCount(count => count + JSON_CHILD_PAGE) }}
+              style={{ marginLeft: 16, background: 'none', border: 'none', color: 'var(--accent-blue, #58a6ff)', cursor: 'pointer', fontSize: 11, padding: '2px 0', fontFamily: 'var(--font-mono, monospace)' }}
+            >
+              Show {Math.min(JSON_CHILD_PAGE, filteredEntries.length - visibleCount)} more ({filteredEntries.length - visibleCount} hidden)
+            </button>
+          )}
           {filter && filteredEntries.length === 0 && (
             <div style={{ marginLeft: 16, fontSize: 11, color: 'var(--text-muted)', fontStyle: 'italic', padding: '2px 0' }}>
               No matches

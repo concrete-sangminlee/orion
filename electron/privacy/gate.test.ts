@@ -73,6 +73,25 @@ describe('privacy gate', () => {
     expect(gate.prepare(request([`${RRN} a@b.io 오리온상사`])).texts).toEqual([`${RRN} [이메일-1] [지정어-1]`])
   })
 
+  it('does not issue a placeholder that is already written in any text of the request', () => {
+    const { gate } = gateWith()
+    const out = gate.prepare(request([`${RRN} a@b.io`, '참고: [이메일-1]은 예시']))
+    expect(out.texts).toEqual(['[주민등록번호-1] [이메일-2]', '참고: [이메일-1]은 예시'])
+    expect(out.restore('[이메일-1] / [이메일-2]')).toBe('[이메일-1] / a@b.io')
+  })
+
+  it('masks the text around a caret as one, so an identifier split by the caret is still found', () => {
+    const { gate, log } = gateWith()
+    const out = gate.prepare({ ...request(['header']), caret: { prefix: 'id: 900101-12', suffix: '34568\nnext' } })
+    expect(out.caret).toEqual({ prefix: 'id: [주민등록번호-1]', suffix: '\nnext' })
+    expect(out.restore('[주민등록번호-1]')).toBe(RRN)
+    expect(log[0].masked).toEqual({ rrn: 1 })
+    expect(log[0].chars).toBe('header'.length + out.caret!.prefix.length + out.caret!.suffix.length)
+    // Local requests get the caret back unchanged.
+    const local = gate.prepare({ ...request([], 'http://localhost:11434'), caret: { prefix: 'a', suffix: 'b' } })
+    expect(local.caret).toEqual({ prefix: 'a', suffix: 'b' })
+  })
+
   it('still sends when the log cannot be written', () => {
     const gate = createPrivacyGate({ getSettings: () => DEFAULT_PRIVACY_SETTINGS, record: () => { throw new Error('disk full') } })
     expect(gate.prepare(request([RRN])).texts).toEqual(['[주민등록번호-1]'])

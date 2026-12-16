@@ -66,13 +66,25 @@ describe('normalizeInlineEditRequest', () => {
 
   it('keeps the context nearest the selection and sanitises the rest', () => {
     const normalized = normalizeInlineEditRequest(
-      request({ before: 'A'.repeat(10) + 'b'.repeat(MAX_CONTEXT_CHARS), after: 'c'.repeat(MAX_CONTEXT_CHARS) + 'Z', fileName: 'a\nb.ts', model: undefined, language: 7 }),
+      request({ before: 'A'.repeat(10) + '\n' + 'b'.repeat(MAX_CONTEXT_CHARS), after: 'c'.repeat(MAX_CONTEXT_CHARS) + '\nZ', fileName: 'a\nb.ts', model: undefined, language: 7 }),
     )
     expect(normalized.before).toBe('b'.repeat(MAX_CONTEXT_CHARS))
     expect(normalized.after).toBe('c'.repeat(MAX_CONTEXT_CHARS))
     expect(normalized.fileName).toBe('a b.ts')
     expect(normalized.model).toBe('Ollama')
     expect(normalized.language).toBe('plaintext')
+  })
+
+  it('cuts the context at a line break so no part of a cut-off identifier is sent', () => {
+    const line = (n: number) => `row ${n}\n`
+    const filler = 'x'.repeat(MAX_CONTEXT_CHARS - 20) + '\n'
+    // A plain slice would keep the tail of the number before and the head of the one after.
+    const normalized = normalizeInlineEditRequest(request({ before: `rrn 900101-1234568 ${filler}${line(1)}`, after: `${line(2)}${filler}rrn 900101-1234568` }))
+    expect(normalized.before.length).toBeLessThanOrEqual(MAX_CONTEXT_CHARS)
+    expect(normalized.after.length).toBeLessThanOrEqual(MAX_CONTEXT_CHARS)
+    expect(normalized.before.startsWith('\n')).toBe(true)
+    expect(normalized.after.endsWith('\n')).toBe(true)
+    expect(normalized.before + normalized.after).not.toMatch(/\d{2}/)
   })
 })
 
@@ -116,6 +128,20 @@ describe('createInlineEditor', () => {
     expect(model).toBe('Claude Opus 5.5')
     expect(message).toContain('<selection>let x = 1\n</selection>')
     expect(options.systemPrompt).toBe(INLINE_EDIT_SYSTEM_PROMPT)
+  })
+
+  it('refuses a selection that cuts a resident number in half, so neither half leaves unmasked', async () => {
+    const callModel = replying('x')
+    const result = await createInlineEditor({ callModel }).edit(request({ before: 'const id = "900101-12', code: '34568"\n', after: '' }))
+
+    expect(result).toEqual({ error: expect.stringContaining('starts or ends inside a 주민등록번호') })
+    expect(callModel).not.toHaveBeenCalled()
+  })
+
+  it('accepts a selection that holds a whole identifier (the gate masks it)', async () => {
+    const callModel = replying('x')
+    await createInlineEditor({ callModel }).edit(request({ before: 'const id = ', code: '"900101-1234568"\n', after: '' }))
+    expect(callModel).toHaveBeenCalledTimes(1)
   })
 
   it('returns validation errors without calling a model', async () => {

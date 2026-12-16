@@ -5,6 +5,7 @@ import { IPC } from '../../shared/ipc-channels'
 import { resolveActiveWorkspacePath, WorkspacePathAccessError } from './workspace-path-guard'
 import { handle, emit } from './typed-ipc'
 import { copyItem, renameItem } from '../filesystem/operations'
+import { moveKnownContent } from '../filesystem/watcher'
 
 // Track per-path watchers for file:watch
 const fileWatchers = new Map<string, FSWatcher>()
@@ -24,6 +25,7 @@ export function registerFileOperationHandlers(getWindow: () => BrowserWindow | n
       const safeOldPath = await resolveActiveWorkspacePath(oldPath, 'old path')
       const safeNewPath = await resolveActiveWorkspacePath(newPath, 'new path')
       await renameItem(safeOldPath, safeNewPath)
+      await moveKnownContent(safeOldPath, safeNewPath)
       return { success: true }
     } catch (err: any) {
       return { success: false, error: err.message }
@@ -49,6 +51,7 @@ export function registerFileOperationHandlers(getWindow: () => BrowserWindow | n
       const safeSourcePath = await resolveActiveWorkspacePath(sourcePath, 'source path')
       const safeDestPath = await resolveActiveWorkspacePath(destPath, 'destination path')
       await renameItem(safeSourcePath, safeDestPath)
+      await moveKnownContent(safeSourcePath, safeDestPath)
       return { success: true }
     } catch (err: any) {
       return { success: false, error: err.message }

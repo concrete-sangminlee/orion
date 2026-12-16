@@ -483,9 +483,11 @@ export interface OmoPrompts {
 export interface IpcInvokeContract {
   // Filesystem
   'fs:read-file': (filePath: string) => ReadFileResult
-  'fs:write-file': (filePath: string, content: string) => OperationResult
+  /** `encodingFrom`: Save As writes a new file in the encoding of the buffer's original file. */
+  'fs:write-file': (filePath: string, content: string, encodingFrom?: string) => OperationResult
   'fs:delete': (itemPath: string) => OperationResult
-  'fs:rename': (oldPath: string, newPath: string) => OperationResult
+  /** `language`: the Monaco language of the renamed item's new name. */
+  'fs:rename': (oldPath: string, newPath: string) => OperationResult & { language?: string }
   /** Rejects when `rootPath` is not a folder that can be listed. */
   'fs:open-workspace': (rootPath: string) => FileNode[]
   /** Rejects when `dirPath` is not a listable folder inside the workspace. */

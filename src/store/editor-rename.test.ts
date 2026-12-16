@@ -64,6 +64,23 @@ describe('renamePath', () => {
     expect(state.activeFilePath).toBe('/w/lib/a.ts')
   })
 
+  it('never leaves two tabs with the same path: a stale tab at the new name is closed', () => {
+    useEditorStore.setState({
+      openFiles: [file('/w/src/a.ts', { content: 'renamed', isModified: true }), file('/w/src/b.ts', { content: 'stale', isDeletedOnDisk: true })],
+      activeFilePath: '/w/src/b.ts',
+      previewPath: '/w/src/b.ts',
+      pinnedTabs: ['/w/src/a.ts', '/w/src/b.ts'],
+      unsavedSnapshots: { '/w/src/b.ts': { path: '/w/src/b.ts', content: 'stale', originalContent: '', timestamp: 1 } },
+    })
+    useEditorStore.getState().renamePath('/w/src/a.ts', '/w/src/b.ts')
+    const state = useEditorStore.getState()
+    expect(state.openFiles.map((f) => [f.path, f.content])).toEqual([['/w/src/b.ts', 'renamed']])
+    expect(state.activeFilePath).toBe('/w/src/b.ts')
+    expect(state.previewPath).toBeNull()
+    expect(state.pinnedTabs).toEqual(['/w/src/b.ts'])
+    expect(state.unsavedSnapshots['/w/src/b.ts']).toBeUndefined()
+  })
+
   it('announces the rename for views that keep a path of their own, like the split pane', () => {
     useEditorStore.getState().renamePath('/w/src', '/w/lib')
     expect(useEditorStore.getState().lastRename).toEqual({ oldPath: '/w/src', newPath: '/w/lib' })
