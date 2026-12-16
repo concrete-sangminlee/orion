@@ -241,7 +241,8 @@ export default function BottomPanel() {
   /* ── Output unread tracking ─────────────────────────── */
   const [outputUnread, setOutputUnread] = useState(0)
   const outputActiveChannel = useOutputStore((s) => s.activeChannel)
-  const outputLineCount = useOutputStore((s) => s.channels.get(s.activeChannel)?.length ?? 0)
+  // Lines ever appended: a full channel keeps the same length as lines arrive.
+  const outputLineCount = useOutputStore((s) => s.appendedCounts.get(s.activeChannel) ?? 0)
   const prevOutputLineCountRef = useRef(outputLineCount)
 
   useEffect(() => {
@@ -277,21 +278,22 @@ export default function BottomPanel() {
   }, [addTerminal])
 
   const closeTerminal = useCallback((id: string) => {
-    setTerminals(prev => {
-      const next = prev.filter(t => t.id !== id && t.splitParentId !== id)
-      const closing = prev.find(t => t.id === id)
-      const finalNext = closing?.splitParentId
-        ? prev.filter(t => t.id !== id)
-        : next
-      if (finalNext.length === 0) {
-        const t: TermInstance = { id: crypto.randomUUID(), name: 'Terminal 1' }
-        setActiveTerminal(t.id)
-        return [t]
-      }
-      if (activeTerminal === id) setActiveTerminal(finalNext[0].id)
-      return finalNext
-    })
-  }, [activeTerminal])
+    const closing = terminals.find(t => t.id === id)
+    // Closing a split child removes just it; closing a parent also removes its splits
+    let next = closing?.splitParentId
+      ? terminals.filter(t => t.id !== id)
+      : terminals.filter(t => t.id !== id && t.splitParentId !== id)
+    if (next.length === 0) {
+      next = [{ id: crypto.randomUUID(), name: 'Terminal 1' }]
+    }
+    setTerminals(next)
+    // The active terminal may be gone (it was closed, or it was a split of the closed
+    // parent): prefer the closed split's parent, else the first remaining terminal.
+    if (!next.some(t => t.id === activeTerminal)) {
+      const parent = closing?.splitParentId && next.find(t => t.id === closing.splitParentId)
+      setActiveTerminal(parent ? parent.id : next[0].id)
+    }
+  }, [terminals, activeTerminal])
 
   /* ── Split terminal ──────────────────────────────────── */
   const splitTerminal = useCallback((targetId: string = activeTerminal) => {

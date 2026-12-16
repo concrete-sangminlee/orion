@@ -76,9 +76,11 @@ function estimateTokens(text: string): number {
 
 // ── Diff computation ───────────────────────────────────────
 
-function computeInlineDiff(original: string, suggested: string): DiffLine[] {
-  const oldLines = original.split('\n')
-  const newLines = suggested.split('\n')
+/** Line diff of the selection against the reply; CRLF and LF lines compare equal. */
+export function computeInlineDiff(original: string, suggested: string): DiffLine[] {
+  // A CRLF file's selection against an LF reply would otherwise differ on every line.
+  const oldLines = original.replace(/\r\n/g, '\n').split('\n')
+  const newLines = suggested.replace(/\r\n/g, '\n').split('\n')
   const m = oldLines.length
   const n = newLines.length
 

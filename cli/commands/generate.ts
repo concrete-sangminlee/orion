@@ -22,19 +22,20 @@ import {
   printInfo,
   printSuccess,
   printError,
-  printWarning,
   startSpinner,
   stopSpinner,
   writeFileContent,
   getCurrentDirectoryContext,
   loadProjectContext,
   detectLanguage,
+  cleanAIFileOutput,
 } from '../utils.js';
 import {
   createSilentStreamHandler,
   readAndValidateFile,
   type ValidatedFile,
 } from '../shared.js';
+import { createBackup } from '../backup.js';
 import { getPipelineOptions, jsonOutput } from '../pipeline.js';
 import {
   commandHeader,
@@ -516,26 +517,30 @@ export async function generateCommand(type: string, name: string, options?: { fo
     ['Output', colors.file(relativePath)],
   ]));
 
-  // Check if file already exists
-  if (fs.existsSync(outputPath)) {
+  // Check if file already exists. Only --force (or answering the prompt)
+  // overwrites: --yes answers prompts, it is not permission to replace a file.
+  const existedBefore = fs.existsSync(outputPath);
+  if (existedBefore && !options?.force) {
     const pipelineOpts = getPipelineOptions();
 
-    if (!options?.force && !pipelineOpts.yes) {
-      const answer = await inquirer.prompt([{
-        type: 'confirm',
-        name: 'overwrite',
-        message: `File already exists at ${relativePath}. Overwrite?`,
-        default: false,
-      }]);
+    if (pipelineOpts.yes) {
+      printError(`File already exists at ${relativePath}. Use --force to overwrite it (a backup is kept).`);
+      console.log();
+      process.exitCode = 1;
+      return;
+    }
 
-      if (!answer.overwrite) {
-        printInfo('Aborted. Existing file unchanged.');
-        console.log();
-        return;
-      }
-    } else if (!options?.force) {
-      // --yes mode but no --force: warn and proceed
-      printWarning(`Overwriting existing file: ${relativePath}`);
+    const answer = await inquirer.prompt([{
+      type: 'confirm',
+      name: 'overwrite',
+      message: `File already exists at ${relativePath}. Overwrite?`,
+      default: false,
+    }]);
+
+    if (!answer.overwrite) {
+      printInfo('Aborted. Existing file unchanged.');
+      console.log();
+      return;
     }
   }
 
@@ -570,18 +575,12 @@ export async function generateCommand(type: string, name: string, options?: { fo
       : systemPrompt;
 
     const { callbacks, getResponse } = createSilentStreamHandler(generateSpinner, 'Code generated');
-    await askAI(fullPrompt, userMessage, callbacks);
+    // The reply becomes a whole file, so a truncated one must not be used.
+    await askAI(fullPrompt, userMessage, callbacks, { requireComplete: true });
 
-    let generatedCode = getResponse().trim();
-
-    // Clean up potential code fences from AI response
-    if (generatedCode.startsWith('```')) {
-      const lines = generatedCode.split('\n');
-      lines.shift(); // Remove opening fence
-      if (lines[lines.length - 1]?.trim() === '```') {
-        lines.pop(); // Remove closing fence
-      }
-      generatedCode = lines.join('\n');
+    const generatedCode = cleanAIFileOutput(getResponse(), null);
+    if (!generatedCode) {
+      throw new Error('The AI returned an empty file. Nothing was written.');
     }
 
     // Preview the generated code
@@ -656,10 +655,20 @@ export async function generateCommand(type: string, name: string, options?: { fo
         fs.mkdirSync(targetDir, { recursive: true });
       }
 
+      if (fs.existsSync(outputPath)) {
+        try {
+          const backupPath = createBackup(outputPath);
+          printInfo(`Backup of the existing file saved: ${palette.dim(backupPath)}`);
+        } catch (backupErr: any) {
+          // Replacing a file the user may have edited needs a way back.
+          throw new Error(`Could not back up the existing ${relativePath} (${backupErr.message}). Nothing was written.`, { cause: backupErr });
+        }
+      }
+
       writeFileContent(outputPath, generatedCode);
 
       console.log();
-      printSuccess(`Created: ${colors.file(relativePath)}`);
+      printSuccess(`${existedBefore ? 'Replaced' : 'Created'}: ${colors.file(relativePath)}`);
       console.log();
 
       // Show helpful next steps

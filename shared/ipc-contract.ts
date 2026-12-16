@@ -30,10 +30,6 @@ import type {
   FileNode,
   FileStat,
   FileWatchEvent,
-  TaskCompleteData,
-  TaskOutputData,
-  TaskRunArgs,
-  TaskRunResult,
   TaskScript,
   WorkspaceSettings,
 } from './types'
@@ -47,10 +43,6 @@ export type {
   FileNode,
   FileStat,
   FileWatchEvent,
-  TaskCompleteData,
-  TaskOutputData,
-  TaskRunArgs,
-  TaskRunResult,
   TaskScript,
   WorkspaceSettings,
 }
@@ -629,8 +621,6 @@ export interface IpcInvokeContract {
   'law:article': (request: LawArticleRequest) => LawLookupResult<LawArticle>
 
   // Tasks
-  'task:run': (args: TaskRunArgs) => TaskRunResult
-  'task:kill': (taskId: string) => OperationResult
   'task:list-scripts': (cwd: string) => TaskScript[]
 
   // App
@@ -649,6 +639,8 @@ export interface IpcSendContract {
   'term:write': (id: string, data: string) => void
   'term:resize': (id: string, cols: number, rows: number) => void
   'term:kill': (id: string) => void
+  /** The view has written this many characters of the shell's output (flow control). */
+  'term:ack': (id: string, charCount: number) => void
   'omo:send': (message: OmoBridgeMessage) => void
   'win:minimize': () => void
   'win:maximize': () => void
@@ -666,8 +658,6 @@ export interface IpcEventContract {
   /** The shell behind a terminal exited on its own (not sent for term:kill). */
   'term:exit': (id: string, exitCode: number) => void
   'omo:message': (event: OmoEvent) => void
-  'task:output': (data: TaskOutputData) => void
-  'task:complete': (data: TaskCompleteData) => void
 
   // Menu / OS integration. Each native menu item's event runs the renderer
   // command of the same name (src/commands/nativeMenu.ts).

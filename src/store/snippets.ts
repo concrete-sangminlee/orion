@@ -1482,10 +1482,15 @@ function parseVSCodeFormat(data: VSCodeSnippetFormat, defaultLanguage: string = 
 /**
  * Convert Orion snippets to VS Code snippet JSON format.
  */
-function toVSCodeFormat(snippets: Snippet[]): VSCodeSnippetFormat {
+export function toVSCodeFormat(snippets: Snippet[]): VSCodeSnippetFormat {
   const result: VSCodeSnippetFormat = {}
   for (const s of snippets) {
-    result[s.name] = {
+    // Names are the object's keys: two snippets with the same name (a "log"
+    // for JavaScript and one for Python) must not overwrite each other.
+    let key = s.name
+    if (key in result) key = s.language !== 'global' ? `${s.name} (${s.language})` : s.name
+    for (let n = 2; key in result; n++) key = `${s.name} #${n}`
+    result[key] = {
       prefix: s.prefix,
       body: s.body.split('\n'),
       description: s.description,

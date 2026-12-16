@@ -16,8 +16,25 @@ const SIDEBAR_VIEW_COMMANDS: Record<string, string> = {
   git: 'view.sourceControl',
 }
 
+/** The palette keys still work over a dialog, as they do from the keyboard (App.tsx). */
+const ALLOWED_OVER_DIALOG = new Set(['view.commandPalette', 'go.file'])
+
+/**
+ * Behind an open modal dialog the app's commands stay quiet. A menu
+ * accelerator arrives here even when the page swallowed the key on some
+ * platforms, and Ctrl+W typed in Settings must not close the tab underneath.
+ */
+function modalDialogOpen(): boolean {
+  return document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]') !== null
+}
+
+function runMenuCommand(id: string) {
+  if (!ALLOWED_OVER_DIALOG.has(id) && modalDialogOpen()) return
+  runCommand(id)
+}
+
 export function subscribeNativeMenu(api: ElectronAPI): () => void {
-  const run = (id: string) => () => runCommand(id)
+  const run = (id: string) => () => runMenuCommand(id)
   const unsubscribers = [
     api.onAppOpenAbout(run('help.about')),
     api.onAppNewFile(run('file.newFile')),
@@ -31,7 +48,7 @@ export function subscribeNativeMenu(api: ElectronAPI): () => void {
     api.onAppFindInFiles(run('view.search')),
     api.onAppCommandPalette(run('view.commandPalette')),
     api.onAppToggleSidebar((view) => {
-      runCommand((typeof view === 'string' && SIDEBAR_VIEW_COMMANDS[view]) || 'view.toggleSidebar')
+      runMenuCommand((typeof view === 'string' && SIDEBAR_VIEW_COMMANDS[view]) || 'view.toggleSidebar')
     }),
     api.onAppTogglePanel(run('view.togglePanel')),
     api.onAppQuickOpen(run('go.file')),

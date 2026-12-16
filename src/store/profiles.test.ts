@@ -69,3 +69,24 @@ describe('createProfile', () => {
     })
   })
 })
+
+describe('loading stored profiles', () => {
+  it('backs up profiles it cannot read before replacing them with a default', () => {
+    localStorage.setItem('orion-profiles', '{"not": "a list"')
+
+    useProfileStore.getState()._load()
+
+    expect(localStorage.getItem('orion-profiles.bak')).toBe('{"not": "a list"')
+    expect(useProfileStore.getState().profiles).toHaveLength(1)
+    expect(useProfileStore.getState().profiles[0].isDefault).toBe(true)
+  })
+
+  it('ignores a remembered active profile that no longer exists', () => {
+    localStorage.setItem('orion-profiles', JSON.stringify([profile('default', {}), profile('work', {})]))
+    localStorage.setItem('orion-active-profile', 'gone')
+
+    useProfileStore.getState()._load()
+
+    expect(useProfileStore.getState().activeProfileId).toBe('default')
+  })
+})

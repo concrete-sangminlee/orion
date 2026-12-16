@@ -59,16 +59,45 @@ vi.mock('@monaco-editor/react', async () => {
     let text = initial
     const offsetAt = ({ lineNumber, column }: Pos) =>
       text.split('\n').slice(0, lineNumber - 1).reduce((sum, line) => sum + line.length + 1, 0) + column - 1
+    const positionAt = (offset: number): Pos => {
+      const before = text.slice(0, offset).split('\n')
+      return { lineNumber: before.length, column: before[before.length - 1].length + 1 }
+    }
     const start = (r: IRange) => offsetAt({ lineNumber: r.startLineNumber, column: r.startColumn })
     const end = (r: IRange) => offsetAt({ lineNumber: r.endLineNumber, column: r.endColumn })
+    // Decorations as offsets that edits before them shift, like Monaco's tracked ranges.
+    const decorations = new Map<string, { start: number; end: number }>()
+    let nextDecoration = 0
     const model = withFallback({
       uri: { path: uri.replace(/^file:\/\//, ''), toString: () => uri },
       getValue: () => text,
-      setValue: (v: string) => { text = v },
+      // Like Monaco, replacing the whole text drops the decorations.
+      setValue: (v: string) => { text = v; decorations.clear() },
       getOffsetAt: offsetAt,
       getLanguageId: () => 'typescript',
       getValueInRange: (r: IRange) => text.slice(start(r), end(r)),
-      applyEdit: (r: IRange, t: string) => { text = text.slice(0, start(r)) + t + text.slice(end(r)) },
+      applyEdit: (r: IRange, t: string) => {
+        const s = start(r), e = end(r), delta = t.length - (e - s)
+        text = text.slice(0, s) + t + text.slice(e)
+        for (const d of decorations.values()) {
+          if (d.start >= e && !(d.start === s && d.end === s)) { d.start += delta; d.end += delta }
+          else if (d.end > s) d.end = Math.max(d.start, d.end + delta)
+        }
+      },
+      deltaDecorations: (old: string[], added: Array<{ range: IRange }>) => {
+        for (const id of old) decorations.delete(id)
+        return added.map(({ range }) => {
+          const id = `d${nextDecoration++}`
+          decorations.set(id, { start: start(range), end: end(range) })
+          return id
+        })
+      },
+      getDecorationRange: (id: string) => {
+        const d = decorations.get(id)
+        if (!d) return null
+        const a = positionAt(d.start), b = positionAt(d.end)
+        return { startLineNumber: a.lineNumber, startColumn: a.column, endLineNumber: b.lineNumber, endColumn: b.column }
+      },
       getFullModelRange: () => ({}),
     })
     fake.models.set(uri, model)
@@ -240,6 +269,31 @@ describe('EditorPanel inline AI edits', () => {
 
     expect(modelText('/w/a.ts')).toBe('let z = 9\n')
     expect(toastMessages()).toContain('The code changed after the edit was requested, so it was not applied')
+  })
+
+  it('inserts an empty-selection edit where the code at the caret moved to, not at the old line', async () => {
+    openFiles([file('/w/a.ts', 'function f() {\n}\n')])
+    await renderPanel()
+    // Ctrl+I with the caret at the start of line 2 (the closing brace).
+    fake.selection = { startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 1 }
+    aiEdit.mockResolvedValue({ text: '  return 1\n' })
+    await runAction('orion-inline-edit')
+    await act(async () => {
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'return 1' } })
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    })
+
+    // Two lines are added above while the preview is shown.
+    const model = fake.models.get('file:///w/a.ts') as { applyEdit(r: IRange, t: string): void }
+    model.applyEdit({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }, '// a\n// b\n')
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
+    })
+
+    expect(modelText('/w/a.ts')).toBe('// a\n// b\nfunction f() {\n  return 1\n}\n')
+    expect(toastMessages()).toContain('AI edit applied')
   })
 
   it('closes the widget on a tab switch and drops the reply that arrives afterwards', async () => {

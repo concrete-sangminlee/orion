@@ -7,7 +7,10 @@ interface FakePty {
   write: ReturnType<typeof vi.fn>
   resize: ReturnType<typeof vi.fn>
   kill: ReturnType<typeof vi.fn>
+  pause: ReturnType<typeof vi.fn>
+  resume: ReturnType<typeof vi.fn>
   onData: (cb: (data: string) => void) => void
+  emitData: (data: string) => void
   onExit: (cb: (event: { exitCode: number }) => void) => void
   emitExit: (exitCode: number) => void
 }
@@ -16,6 +19,7 @@ const spawned: FakePty[] = []
 
 function spawn(file: string, args: string[], options: { cols: number; rows: number }): FakePty {
   let exitListener: ((event: { exitCode: number }) => void) | undefined
+  let dataListener: ((data: string) => void) | undefined
   const pty: FakePty = {
     file,
     args,
@@ -23,7 +27,10 @@ function spawn(file: string, args: string[], options: { cols: number; rows: numb
     write: vi.fn(),
     resize: vi.fn(),
     kill: vi.fn(),
-    onData: () => {},
+    pause: vi.fn(),
+    resume: vi.fn(),
+    onData: (cb) => { dataListener = cb },
+    emitData: (data) => dataListener?.(data),
     onExit: (cb) => { exitListener = cb },
     emitExit: (exitCode) => exitListener?.({ exitCode }),
   }
@@ -109,5 +116,60 @@ describe('terminal manager', () => {
     await manager.createTerminal('t1', callbacks(), { shellPath: '/bin/bash' })
     spawned[0].resize.mockImplementation(() => { throw new Error('ioctl(2) failed, EBADF') })
     expect(() => manager.resizeTerminal('t1', 100, 30)).not.toThrow()
+  })
+
+  it('sends output in batches rather than one message per chunk', async () => {
+    vi.useFakeTimers()
+    try {
+      const cb = callbacks()
+      await manager.createTerminal('t1', cb, { shellPath: '/bin/bash' })
+      spawned[0].emitData('a')
+      spawned[0].emitData('b')
+      expect(cb.onData).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(manager.OUTPUT_BATCH_MS)
+      expect(cb.onData).toHaveBeenCalledTimes(1)
+      expect(cb.onData).toHaveBeenCalledWith('ab')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('sends buffered output before reporting that the shell exited', async () => {
+    const cb = callbacks()
+    await manager.createTerminal('t1', cb, { shellPath: '/bin/bash' })
+    spawned[0].emitData('bye')
+    spawned[0].emitExit(0)
+    expect(cb.onData).toHaveBeenCalledWith('bye')
+    expect(cb.onData.mock.invocationCallOrder[0]).toBeLessThan(cb.onExit.mock.invocationCallOrder[0])
+  })
+
+  it('drops late output from a shell that was replaced under the same id', async () => {
+    vi.useFakeTimers()
+    try {
+      const first = callbacks()
+      const second = callbacks()
+      await manager.createTerminal('t1', first, { shellPath: '/bin/bash' })
+      await manager.createTerminal('t1', second, { shellPath: '/bin/bash' })
+      spawned[0].emitData('old prompt$ ')
+      vi.advanceTimersByTime(manager.OUTPUT_BATCH_MS)
+      expect(first.onData).not.toHaveBeenCalled()
+      expect(second.onData).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('pauses a shell that runs ahead of the view and resumes once the view catches up', async () => {
+    const cb = callbacks()
+    await manager.createTerminal('t1', cb, { shellPath: '/bin/bash' })
+    const big = 'x'.repeat(64 * 1024)
+    spawned[0].emitData(big)
+    spawned[0].emitData(big)
+    expect(spawned[0].pause).toHaveBeenCalledTimes(1)
+
+    manager.acknowledgeTerminalData('t1', big.length)
+    expect(spawned[0].resume).not.toHaveBeenCalled()
+    manager.acknowledgeTerminalData('t1', big.length)
+    expect(spawned[0].resume).toHaveBeenCalledTimes(1)
   })
 })

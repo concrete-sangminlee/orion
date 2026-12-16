@@ -7,7 +7,7 @@ vi.mock('@monaco-editor/react', () => ({
   loader: { __getMonacoInstance: () => monacoState.instance },
 }))
 
-import { registerSnippetCompletionProvider, useSnippetStore, type Snippet } from './snippets'
+import { registerSnippetCompletionProvider, toVSCodeFormat, useSnippetStore, type Snippet } from './snippets'
 import { useEditorStore } from './editor'
 
 const READ_ONLY_OPTION = 91
@@ -189,5 +189,20 @@ describe('registerSnippetCompletionProvider', () => {
     const { labelsFor } = register()
     expect(labelsFor('scss')).toContain(css.prefix)
     expect(labelsFor('less')).toContain(css.prefix)
+  })
+})
+
+describe('toVSCodeFormat', () => {
+  const snip = (name: string, language: string, body: string): Snippet =>
+    ({ id: `${name}-${language}-${body}`, name, prefix: name, body, description: '', language, isBuiltin: false }) as Snippet
+
+  it('keeps snippets that share a name instead of letting the last one win', () => {
+    const out = toVSCodeFormat([
+      snip('log', 'javascript', 'console.log($1)'),
+      snip('log', 'python', 'print($1)'),
+      snip('log', 'python', 'logging.info($1)'),
+    ])
+    expect(Object.keys(out)).toEqual(['log', 'log (python)', 'log #2'])
+    expect(Object.values(out).map((v) => v.body[0])).toEqual(['console.log($1)', 'print($1)', 'logging.info($1)'])
   })
 })

@@ -75,6 +75,7 @@ export const IPC = {
   TERM_WRITE: 'term:write',
   TERM_RESIZE: 'term:resize',
   TERM_KILL: 'term:kill',
+  TERM_ACK: 'term:ack',
   TERM_DATA: 'term:data',
   TERM_EXIT: 'term:exit',
 
@@ -101,11 +102,7 @@ export const IPC = {
   SHELL_SHOW_ITEM_IN_FOLDER: 'shell:show-item-in-folder',
 
   // Tasks
-  TASK_RUN: 'task:run',
-  TASK_KILL: 'task:kill',
   TASK_LIST_SCRIPTS: 'task:list-scripts',
-  TASK_OUTPUT: 'task:output',
-  TASK_COMPLETE: 'task:complete',
 
   // Window
   WIN_MINIMIZE: 'win:minimize',
@@ -265,8 +262,6 @@ export const IPC_INVOKE_CHANNELS = channelList({
   'law:set-key': true,
   'law:search': true,
   'law:article': true,
-  'task:run': true,
-  'task:kill': true,
   'task:list-scripts': true,
   'app:get-info': true,
 } satisfies Record<IpcInvokeChannel, true>)
@@ -278,6 +273,7 @@ export const IPC_SEND_CHANNELS = channelList({
   'term:write': true,
   'term:resize': true,
   'term:kill': true,
+  'term:ack': true,
   'omo:send': true,
   'win:minimize': true,
   'win:maximize': true,
@@ -292,8 +288,6 @@ export const IPC_EVENT_CHANNELS = channelList({
   'term:data': true,
   'term:exit': true,
   'omo:message': true,
-  'task:output': true,
-  'task:complete': true,
   'app:open-file': true,
   'app:open-folder': true,
   'app:open-about': true,

@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { ChatMessage } from '@shared/types'
+import { useToastStore } from './toast'
 
 /* ── Types ─────────────────────────────────────────────── */
 
@@ -141,15 +142,62 @@ function loadFromStorage(): { conversations: Conversation[]; activeConversationI
   return { conversations: [], activeConversationId: null }
 }
 
+function isQuotaError(err: unknown): boolean {
+  if (!(err instanceof Error) && !(typeof DOMException !== 'undefined' && err instanceof DOMException)) return false
+  const e = err as { name?: string; code?: number }
+  return e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED' || e.code === 22 || e.code === 1014
+}
+
+/** Pruning rounds before giving up; each drops about a quarter of what is prunable. */
+const MAX_QUOTA_PRUNE_ROUNDS = 8
+
+/** Last failure reported, so a full disk doesn't toast on every message. */
+let lastStorageWarning = ''
+
+function warnStorage(message: string) {
+  if (message === lastStorageWarning) return
+  lastStorageWarning = message
+  useToastStore.getState().addToast({ type: 'warning', message })
+}
+
+/**
+ * Persist the history. When localStorage is full, the oldest non-favorite
+ * conversations (never the active one) are left out of what is stored, a few
+ * at a time, until it fits; if even that fails the user is told, instead of
+ * every later chat silently vanishing on restart.
+ */
 function saveToStorage(conversations: Conversation[], activeConversationId: string | null) {
+  const write = (convos: Conversation[]) =>
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ conversations: convos, activeConversationId }))
   try {
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({ conversations, activeConversationId }),
-    )
-  } catch {
-    // quota exceeded — silently fail
+    write(conversations)
+    lastStorageWarning = ''
+    return
+  } catch (err) {
+    if (!isQuotaError(err)) {
+      warnStorage('Chat history could not be saved')
+      return
+    }
   }
+
+  // Oldest first among the ones that may go.
+  const prunable = conversations
+    .filter((c) => !c.favorite && c.id !== activeConversationId)
+    .sort((a, b) => a.updatedAt - b.updatedAt)
+  const dropped = new Set<string>()
+  for (let round = 0; round < MAX_QUOTA_PRUNE_ROUNDS && dropped.size < prunable.length; round++) {
+    const remaining = prunable.length - dropped.size
+    const batch = round === MAX_QUOTA_PRUNE_ROUNDS - 1 ? remaining : Math.max(1, Math.ceil(remaining / 4))
+    for (const c of prunable.filter((p) => !dropped.has(p.id)).slice(0, batch)) dropped.add(c.id)
+    try {
+      write(conversations.filter((c) => !dropped.has(c.id)))
+      warnStorage(`Chat storage is full: the ${dropped.size} oldest conversation(s) will not be kept after restart`)
+      return
+    } catch (err) {
+      if (!isQuotaError(err)) break
+    }
+  }
+  warnStorage('Chat storage is full: recent chats could not be saved and will be lost on restart')
 }
 
 /* ── Auto-title helper ─────────────────────────────────── */

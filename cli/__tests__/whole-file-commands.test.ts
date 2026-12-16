@@ -23,6 +23,8 @@ import { fixCommand } from '../commands/fix.js';
 import { migrateCommand } from '../commands/migrate.js';
 import { setPipelineOptions } from '../pipeline.js';
 
+// The original ends with a newline, and so must every rewrite of it: the
+// model's reply is trimmed of surrounding blank lines only.
 const ORIGINAL = 'const a = 1\n';
 
 let tmp: string;
@@ -69,7 +71,7 @@ describe('orion edit', () => {
     await editCommand('a.js', { noCommit: true });
 
     expect(mocks.askAI.mock.calls[0][3]).toEqual({ requireComplete: true });
-    expect(fs.readFileSync(file, 'utf-8')).toBe('const a = 1;');
+    expect(fs.readFileSync(file, 'utf-8')).toBe('const a = 1;\n');
   });
 
   it('does not overwrite the file with an empty reply', async () => {
@@ -89,7 +91,7 @@ describe('orion migrate', () => {
     await migrateCommand('a.js', { to: 'esm' });
 
     expect(mocks.askAI.mock.calls[0][3]).toEqual({ requireComplete: true });
-    expect(fs.readFileSync(file, 'utf-8')).toBe('export const a = 1;');
+    expect(fs.readFileSync(file, 'utf-8')).toBe('export const a = 1;\n');
   });
 
   it('does not overwrite the file with an empty reply', async () => {
@@ -111,7 +113,7 @@ describe('orion fix', () => {
     await fixCommand('a.js', { noCommit: true });
 
     expect(mocks.askAI.mock.calls[0][3]).toEqual({ requireComplete: true });
-    expect(fs.readFileSync(file, 'utf-8')).toBe('const a = 1;');
+    expect(fs.readFileSync(file, 'utf-8')).toBe('const a = 1;\n');
   });
 
   it('does not empty the file when the fix is only a code fence', async () => {
@@ -135,7 +137,7 @@ describe('orion fix', () => {
 
       expect(mocks.askAI).toHaveBeenCalledTimes(2);
       expect(mocks.askAI.mock.calls[1][3]).toEqual({ requireComplete: true });
-      expect(fs.readFileSync(file, 'utf-8')).toBe('const a = 1;');
+      expect(fs.readFileSync(file, 'utf-8')).toBe('const a = 1;\n');
     });
 
     it('asks before applying a retry when --yes is not given', async () => {
@@ -148,7 +150,7 @@ describe('orion fix', () => {
       await fixCommand('a.js', { auto: true, maxIterations: 2, noCommit: true });
 
       expect(mocks.prompt).toHaveBeenCalledTimes(2);
-      expect(fs.readFileSync(file, 'utf-8')).toBe('const a = 1;');
+      expect(fs.readFileSync(file, 'utf-8')).toBe('const a = 1;\n');
     });
 
     it('applies a confirmed retry', async () => {
@@ -160,7 +162,7 @@ describe('orion fix', () => {
 
       await fixCommand('a.js', { auto: true, maxIterations: 2, noCommit: true });
 
-      expect(fs.readFileSync(file, 'utf-8')).toBe('const a = 2;');
+      expect(fs.readFileSync(file, 'utf-8')).toBe('const a = 2;\n');
     });
   });
 });

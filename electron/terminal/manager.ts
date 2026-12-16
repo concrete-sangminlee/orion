@@ -10,6 +10,8 @@ interface PtyProcess {
   write: (data: string) => void
   resize: (cols: number, rows: number) => void
   kill: () => void
+  pause?: () => void
+  resume?: () => void
 }
 
 export interface ShellOptions {
@@ -27,7 +29,27 @@ interface TerminalEntry {
   pty: PtyProcess
   /** webContents id of the window that created the terminal. */
   ownerId?: number
+  /** Output not yet sent to the renderer (sent in batches, not per chunk). */
+  pending: string
+  flushTimer?: ReturnType<typeof setTimeout>
+  /** Characters sent to the renderer that it has not yet written to xterm. */
+  unacked: number
+  paused: boolean
+  flush: () => void
 }
+
+/** Collect a shell's output this long before sending it as one message. */
+export const OUTPUT_BATCH_MS = 5
+/** Send at once when this much output is waiting. */
+const OUTPUT_BATCH_MAX = 64 * 1024
+/**
+ * Flow control: stop reading from a shell that is this many characters ahead of
+ * the view, and read again once the view has caught up to the low mark. Without
+ * it a command like `yes` floods the IPC queue and xterm's write buffer until
+ * the window freezes and xterm starts discarding output.
+ */
+export const FLOW_HIGH_WATERMARK = 100_000
+export const FLOW_LOW_WATERMARK = 5_000
 
 const terminals = new Map<string, TerminalEntry>()
 
@@ -78,15 +100,43 @@ export async function createTerminal(
     // Re-creating an id (a remounted view) must not orphan the old shell.
     killTerminal(id)
 
-    term.onData(callbacks.onData)
+    const entry: TerminalEntry = {
+      pty: term,
+      ownerId,
+      pending: '',
+      unacked: 0,
+      paused: false,
+      flush: () => {
+        if (entry.flushTimer) clearTimeout(entry.flushTimer)
+        entry.flushTimer = undefined
+        if (!entry.pending) return
+        const data = entry.pending
+        entry.pending = ''
+        entry.unacked += data.length
+        callbacks.onData(data)
+        if (!entry.paused && entry.unacked > FLOW_HIGH_WATERMARK && term.pause) {
+          entry.paused = true
+          term.pause()
+        }
+      },
+    }
+    term.onData((data) => {
+      // A killed or replaced pty's last output must not reach the view that
+      // now uses this id.
+      if (terminals.get(id) !== entry) return
+      entry.pending += data
+      if (entry.pending.length >= OUTPUT_BATCH_MAX) entry.flush()
+      else entry.flushTimer ??= setTimeout(entry.flush, OUTPUT_BATCH_MS)
+    })
     term.onExit(({ exitCode }) => {
       // A killed or replaced pty is no longer in the map: stay silent so the
       // view now using this id is not told its shell died.
-      if (terminals.get(id)?.pty !== term) return
+      if (terminals.get(id) !== entry) return
+      entry.flush()
       terminals.delete(id)
       callbacks.onExit(exitCode)
     })
-    terminals.set(id, { pty: term, ownerId })
+    terminals.set(id, entry)
     return { success: true }
   } catch (err: any) {
     console.error('Failed to create terminal:', err.message)
@@ -96,6 +146,17 @@ export async function createTerminal(
 
 export function writeToTerminal(id: string, data: string) {
   terminals.get(id)?.pty.write(data)
+}
+
+/** The view has written `charCount` characters of this shell's output. */
+export function acknowledgeTerminalData(id: string, charCount: number) {
+  const entry = terminals.get(id)
+  if (!entry) return
+  entry.unacked = Math.max(0, entry.unacked - charCount)
+  if (entry.paused && entry.unacked < FLOW_LOW_WATERMARK) {
+    entry.paused = false
+    entry.pty.resume?.()
+  }
 }
 
 export function resizeTerminal(id: string, cols: number, rows: number) {
@@ -112,6 +173,7 @@ export function killTerminal(id: string) {
   if (!entry) return
   // Remove first so the pty's exit callback sees it was killed on purpose.
   terminals.delete(id)
+  if (entry.flushTimer) clearTimeout(entry.flushTimer)
   entry.pty.kill()
 }
 

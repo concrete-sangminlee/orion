@@ -13,6 +13,8 @@ const sdk = vi.hoisted(() => ({
 // The local Ollama probe (GET /api/tags)
 const httpGet = vi.hoisted(() => vi.fn())
 vi.mock('http', () => ({ default: { get: httpGet }, get: httpGet }))
+const httpsGet = vi.hoisted(() => vi.fn())
+vi.mock('https', () => ({ default: { get: httpsGet }, get: httpsGet }))
 
 /** Make the Ollama probe answer with these installed models, or fail like a stopped server. */
 function ollamaServes(models: string[] | null) {
@@ -168,6 +170,33 @@ describe('resolveModel', () => {
     vi.stubEnv('OLLAMA_HOST', '127.0.0.1:11500')
     try {
       expect(resolveModel('Ollama', {})).toMatchObject({ baseURL: 'http://127.0.0.1:11500/v1' })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('probes an https OLLAMA_HOST over https, and a probe that throws reports Ollama unavailable', async () => {
+    vi.stubEnv('OLLAMA_HOST', 'https://ollama.example.com')
+    try {
+      httpsGet.mockImplementationOnce((url: string, _opts: unknown, onResponse: (res: EventEmitter) => void) => {
+        const req = new EventEmitter()
+        queueMicrotask(() => {
+          const res = new EventEmitter()
+          onResponse(res)
+          res.emit('data', JSON.stringify({ models: [{ name: 'remote:1b' }] }))
+          res.emit('end')
+        })
+        expect(url).toBe('https://ollama.example.com/api/tags')
+        return Object.assign(req, { destroy() {} })
+      })
+      httpGet.mockClear()
+      await expect(checkOllama()).resolves.toEqual({ available: true, models: ['remote:1b'] })
+      expect(httpGet).not.toHaveBeenCalled()
+
+      httpsGet.mockImplementationOnce(() => {
+        throw Object.assign(new TypeError('Protocol "https:" not supported'), { code: 'ERR_INVALID_PROTOCOL' })
+      })
+      await expect(checkOllama()).resolves.toEqual({ available: false, models: [] })
     } finally {
       vi.unstubAllEnvs()
     }

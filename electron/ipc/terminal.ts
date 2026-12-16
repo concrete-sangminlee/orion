@@ -6,6 +6,7 @@ import {
   resizeTerminal,
   killTerminal,
   killTerminalsOwnedBy,
+  acknowledgeTerminalData,
 } from '../terminal/manager'
 import { isTerminalId, parseTerminalSize, validateShellOptions, validateTerminalSize } from './terminal-options-guard'
 import { handle, listen, emit } from './typed-ipc'
@@ -62,6 +63,12 @@ export function registerTerminalHandlers() {
   listen(IPC.TERM_RESIZE, (_event, id: unknown, cols: unknown, rows: unknown) => {
     const size = parseTerminalSize(cols, rows)
     if (isTerminalId(id) && size) resizeTerminal(id, size.cols, size.rows)
+  })
+
+  listen(IPC.TERM_ACK, (_event, id: unknown, charCount: unknown) => {
+    if (isTerminalId(id) && typeof charCount === 'number' && Number.isFinite(charCount) && charCount > 0) {
+      acknowledgeTerminalData(id, charCount)
+    }
   })
 
   listen(IPC.TERM_KILL, (_event, id: unknown) => {

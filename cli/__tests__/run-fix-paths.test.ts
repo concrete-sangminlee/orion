@@ -80,6 +80,17 @@ describe('isWithinProjectRoot', () => {
     expect(isWithinProjectRoot('', ROOT)).toBe(false);
   });
 
+  it('rejects paths inside .git', async () => {
+    const { isWithinProjectRoot } = await import('../commands/run.js');
+    expect(isWithinProjectRoot('.git/hooks/pre-commit', ROOT)).toBe(false);
+    expect(isWithinProjectRoot('.git/config', ROOT)).toBe(false);
+    expect(isWithinProjectRoot('.GIT/hooks/post-checkout', ROOT)).toBe(false);
+    expect(isWithinProjectRoot('sub/.git/config', ROOT)).toBe(false);
+    expect(isWithinProjectRoot('src/../.git/config', ROOT)).toBe(false);
+    expect(isWithinProjectRoot('.github/workflows/ci.yml', ROOT)).toBe(true);
+    expect(isWithinProjectRoot('.gitignore', ROOT)).toBe(true);
+  });
+
   it('handles paths that normalize back inside the root', async () => {
     const { isWithinProjectRoot } = await import('../commands/run.js');
     expect(isWithinProjectRoot('src/../README.md', ROOT)).toBe(true);

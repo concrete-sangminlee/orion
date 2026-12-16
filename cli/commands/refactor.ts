@@ -16,6 +16,8 @@ import {
   startSpinner,
   writeFileContent,
   loadProjectContext,
+  cleanAIFileOutput,
+  decodeUtf8Strict,
 } from '../utils.js';
 import {
   createSilentStreamHandler,
@@ -101,10 +103,17 @@ Do NOT suggest fixes or output modified code. Only report findings.`;
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
+/** Most files a directory scan visits before it stops (and says so). */
+export const MAX_SCANNED_FILES = 5000;
+/** Most files one rename request sends to the AI. */
+export const MAX_RENAME_FILES = 100;
+
 /**
  * Recursively collect source files from a directory (non-binary, reasonable size).
+ * `truncated` is true when the scan stopped at `maxFiles`: callers must not
+ * treat the list as complete then.
  */
-function collectSourceFiles(dirPath: string, maxFiles = 200): string[] {
+export function collectSourceFiles(dirPath: string, maxFiles = MAX_SCANNED_FILES): { files: string[]; truncated: boolean } {
   const sourceExtensions = new Set([
     '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs',
     '.py', '.rs', '.go', '.java', '.c', '.cpp', '.h', '.hpp',
@@ -114,9 +123,10 @@ function collectSourceFiles(dirPath: string, maxFiles = 200): string[] {
 
   const ignoreDirs = new Set(['node_modules', 'dist', 'build', '.git', '.orion', '__pycache__', '.next', 'coverage']);
   const files: string[] = [];
+  let truncated = false;
 
   function walk(dir: string) {
-    if (files.length >= maxFiles) return;
+    if (truncated) return;
 
     let entries: fs.Dirent[];
     try {
@@ -126,7 +136,7 @@ function collectSourceFiles(dirPath: string, maxFiles = 200): string[] {
     }
 
     for (const entry of entries) {
-      if (files.length >= maxFiles) break;
+      if (truncated) break;
 
       if (entry.isDirectory()) {
         if (!ignoreDirs.has(entry.name)) {
@@ -139,6 +149,10 @@ function collectSourceFiles(dirPath: string, maxFiles = 200): string[] {
           try {
             const stat = fs.statSync(fullPath);
             if (stat.size <= 512 * 1024) { // Skip files > 512KB
+              if (files.length >= maxFiles) {
+                truncated = true;
+                break;
+              }
               files.push(fullPath);
             }
           } catch { /* skip */ }
@@ -148,18 +162,23 @@ function collectSourceFiles(dirPath: string, maxFiles = 200): string[] {
   }
 
   walk(dirPath);
-  return files;
+  return { files, truncated };
 }
 
 /**
- * Search for files containing a specific string.
+ * Search for files containing a specific string. Every match is returned (no
+ * cap), so the caller can refuse a rename it cannot do completely.
+ * `scanTruncated` means the directory had more source files than were scanned.
  */
-function findFilesContaining(searchDir: string, searchStr: string, maxFiles = 100): string[] {
-  const allFiles = collectSourceFiles(searchDir);
+export function findFilesContaining(
+  searchDir: string,
+  searchStr: string,
+  maxScanned = MAX_SCANNED_FILES,
+): { matches: string[]; scanTruncated: boolean } {
+  const { files, truncated } = collectSourceFiles(searchDir, maxScanned);
   const matches: string[] = [];
 
-  for (const filePath of allFiles) {
-    if (matches.length >= maxFiles) break;
+  for (const filePath of files) {
     try {
       const content = fs.readFileSync(filePath, 'utf-8');
       if (content.includes(searchStr)) {
@@ -168,7 +187,7 @@ function findFilesContaining(searchDir: string, searchStr: string, maxFiles = 10
     } catch { /* skip unreadable files */ }
   }
 
-  return matches;
+  return { matches, scanTruncated: truncated };
 }
 
 /**
@@ -244,7 +263,29 @@ async function handleRename(
 
   const spinner = startSpinner(`Searching for "${oldName}" across codebase...`);
 
-  const matchingFiles = findFilesContaining(searchDir, oldName);
+  const { matches: matchingFiles, scanTruncated } = findFilesContaining(searchDir, oldName);
+
+  // A rename that silently covers only some of the files leaves the code
+  // broken, so a search that hit a limit refuses instead.
+  if (scanTruncated) {
+    spinner.stop();
+    console.log();
+    printError(`${searchDir} has more than ${MAX_SCANNED_FILES} source files; only part of it was searched, so the rename would be incomplete.`);
+    printInfo('Nothing was changed. Run the rename on a smaller directory.');
+    console.log();
+    process.exitCode = 1;
+    return;
+  }
+
+  if (matchingFiles.length > MAX_RENAME_FILES) {
+    spinner.stop();
+    console.log();
+    printError(`"${oldName}" appears in ${matchingFiles.length} files; one rename handles at most ${MAX_RENAME_FILES}, so it would be incomplete.`);
+    printInfo('Nothing was changed. Run the rename on a smaller directory, one part at a time.');
+    console.log();
+    process.exitCode = 1;
+    return;
+  }
 
   if (matchingFiles.length === 0) {
     spinner.stop();
@@ -254,13 +295,29 @@ async function handleRename(
     return;
   }
 
+  // Every matching file is rewritten, so each must be text that survives a
+  // round trip (see decodeUtf8Strict).
+  const originals = new Map<string, string>();
+  for (const f of matchingFiles) {
+    try {
+      originals.set(f, decodeUtf8Strict(fs.readFileSync(f), path.relative(searchDir, f)));
+    } catch (err: any) {
+      spinner.stop();
+      console.log();
+      printError(err.message);
+      printInfo('Nothing was changed.');
+      console.log();
+      process.exitCode = 1;
+      return;
+    }
+  }
+
   spinner.text = `Found ${matchingFiles.length} file(s). Generating renames...`;
 
   // Build context for AI
   const fileContents = matchingFiles.map(f => {
-    const content = fs.readFileSync(f, 'utf-8');
     const relative = path.relative(searchDir, f);
-    return `===FILE: ${relative}===\n${content}\n===END FILE===`;
+    return `===FILE: ${relative}===\n${originals.get(f)}\n===END FILE===`;
   }).join('\n\n');
 
   const userMessage =
@@ -362,7 +419,7 @@ async function handleRename(
 // ─── Extract Refactor ────────────────────────────────────────────────────────
 
 async function handleExtract(filePath: string, functionName: string): Promise<void> {
-  const file = readAndValidateFile(filePath);
+  const file = readAndValidateFile(filePath, { strict: true });
   if (!file) {
     process.exit(1);
   }
@@ -388,17 +445,7 @@ async function handleExtract(filePath: string, functionName: string): Promise<vo
 
   await askAI(fullPrompt, userMessage, callbacks, { requireComplete: true });
 
-  let modifiedContent = getResponse().trim();
-
-  // Clean up potential code fences
-  if (modifiedContent.startsWith('```')) {
-    const lines = modifiedContent.split('\n');
-    lines.shift();
-    if (lines[lines.length - 1]?.trim() === '```') {
-      lines.pop();
-    }
-    modifiedContent = lines.join('\n');
-  }
+  const modifiedContent = cleanAIFileOutput(getResponse(), file.content);
 
   if (!modifiedContent.trim()) {
     throw new Error('The AI returned an empty file. Nothing was written.');
@@ -461,7 +508,7 @@ async function handleExtract(filePath: string, functionName: string): Promise<vo
 // ─── Simplify Refactor ───────────────────────────────────────────────────────
 
 async function handleSimplify(filePath: string): Promise<void> {
-  const file = readAndValidateFile(filePath);
+  const file = readAndValidateFile(filePath, { strict: true });
   if (!file) {
     process.exit(1);
   }
@@ -489,7 +536,7 @@ async function handleSimplify(filePath: string): Promise<void> {
   const fullResponse = getResponse();
   const parts = fullResponse.split('---REFACTORED---');
   const analysis = parts[0]?.trim() || '';
-  let simplifiedContent = parts[1]?.trim() || '';
+  const simplifiedContent = cleanAIFileOutput(parts[1] ?? '', file.content);
 
   // Show simplifications found
   console.log();
@@ -511,16 +558,6 @@ async function handleSimplify(filePath: string): Promise<void> {
 
   if (simplifyCount === 0) {
     console.log(statusLine('i' as any, 'No significant simplifications found.'));
-  }
-
-  // Clean up potential code fences
-  if (simplifiedContent.startsWith('```')) {
-    const lines = simplifiedContent.split('\n');
-    lines.shift();
-    if (lines[lines.length - 1]?.trim() === '```') {
-      lines.pop();
-    }
-    simplifiedContent = lines.join('\n');
   }
 
   // Checked after removing fences: a reply of only a fence is an empty file.
@@ -605,7 +642,7 @@ async function handleUnused(targetPath: string): Promise<void> {
 
   const spinner = startSpinner('Collecting source files...');
 
-  const sourceFiles = collectSourceFiles(scanDir, 100);
+  const { files: sourceFiles, truncated: scanTruncated } = collectSourceFiles(scanDir, 100);
 
   if (sourceFiles.length === 0) {
     spinner.stop();
@@ -613,6 +650,14 @@ async function handleUnused(targetPath: string): Promise<void> {
     printWarning('No source files found in the specified path.');
     console.log();
     return;
+  }
+
+  if (scanTruncated) {
+    // Report-only, so it still runs, but an export used only by a file left
+    // out of the scan would be reported as unused.
+    spinner.stop();
+    printWarning(`More than 100 source files under ${scanDir}: only the first 100 are analyzed, so some "unused" results may be wrong. Run on a smaller directory for a complete check.`);
+    spinner.start();
   }
 
   spinner.text = `Analyzing ${sourceFiles.length} file(s) for unused exports/imports...`;

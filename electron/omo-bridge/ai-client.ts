@@ -203,9 +203,13 @@ let ollamaModels: string[] = []
 
 export async function checkOllama(): Promise<{ available: boolean; models: string[] }> {
   try {
-    const http = await import('http')
-    return new Promise((resolve) => {
-      const req = http.get(`${ollamaRoot()}/api/tags`, { timeout: 2000 }, (res) => {
+    // OLLAMA_HOST may be an https URL; http.get throws ERR_INVALID_PROTOCOL on one.
+    const url = `${ollamaRoot()}/api/tags`
+    const client = /^https:/i.test(url) ? await import('https') : await import('http')
+    // Awaited: a throw from get() rejects this promise, and un-awaited that
+    // rejection skipped the catch below and failed the caller's startOmo.
+    return await new Promise((resolve) => {
+      const req = client.get(url, { timeout: 2000 }, (res) => {
         let data = ''
         res.on('data', (chunk: string) => { data += chunk })
         res.on('end', () => {

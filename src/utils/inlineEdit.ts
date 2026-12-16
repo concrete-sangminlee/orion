@@ -119,6 +119,51 @@ export function createRequestGate() {
   }
 }
 
+/** Monaco's TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges (a const enum, not importable at runtime). */
+const NEVER_GROWS_WHEN_TYPING_AT_EDGES = 1
+
+export interface TrackedInlineEditRange {
+  /** Where the edited text is now, after any edits around it; null once disposed or gone. */
+  range: () => IRange | null
+  dispose: () => void
+}
+
+/**
+ * Follow the range the widget was opened on through later edits, with a model
+ * decoration, so the reply is applied where that code is now. A captured range
+ * goes stale as soon as lines are added or removed above it, and an empty
+ * selection (insert at the caret) has no text to check, so it was inserted at
+ * the old line and column, into whatever code had moved there.
+ */
+export function trackInlineEditRange(
+  model: Pick<MonacoEditor.ITextModel, 'deltaDecorations' | 'getDecorationRange'>,
+  range: IRange,
+): TrackedInlineEditRange {
+  let ids = model.deltaDecorations([], [{
+    range,
+    options: { stickiness: NEVER_GROWS_WHEN_TYPING_AT_EDGES },
+  }])
+  return {
+    range: () => {
+      if (!ids[0]) return null
+      const r = model.getDecorationRange(ids[0])
+      return r
+        ? { startLineNumber: r.startLineNumber, startColumn: r.startColumn, endLineNumber: r.endLineNumber, endColumn: r.endColumn }
+        : null
+    },
+    dispose: () => {
+      const old = ids
+      ids = []
+      if (!old.length) return
+      try {
+        model.deltaDecorations(old, [])
+      } catch {
+        // The model was disposed (its file closed), taking the decoration with it.
+      }
+    },
+  }
+}
+
 /**
  * Whether an edit may still replace the text it was made from: the editor
  * still shows that model and the selected text is unchanged. Otherwise

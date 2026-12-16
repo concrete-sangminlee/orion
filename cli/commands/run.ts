@@ -113,7 +113,20 @@ export function isWithinProjectRoot(filepath: string, projectRoot: string): bool
   const resolvedRoot = path.resolve(projectRoot);
   const resolvedTarget = path.resolve(projectRoot, filepath);
   if (!isStrictlyInside(resolvedRoot, resolvedTarget)) return false;
-  return isStrictlyInside(realWriteTarget(resolvedRoot), realWriteTarget(resolvedTarget));
+  if (isInsideGitDir(path.relative(resolvedRoot, resolvedTarget))) return false;
+  const realRoot = realWriteTarget(resolvedRoot);
+  const realTarget = realWriteTarget(resolvedTarget);
+  return isStrictlyInside(realRoot, realTarget) && !isInsideGitDir(path.relative(realRoot, realTarget));
+}
+
+/**
+ * True when a project-relative path is in (or is) a `.git` directory. A write
+ * there (hooks, config) runs code on the next git command, so AI fixes never
+ * go there. Compared case-insensitively and without trailing dots or spaces,
+ * which Windows and macOS ignore in names.
+ */
+function isInsideGitDir(relPath: string): boolean {
+  return relPath.split(/[\\/]/).some(segment => segment.replace(/[. ]+$/, '').toLowerCase() === '.git');
 }
 
 interface CommandFix {
@@ -345,7 +358,7 @@ export async function runCommand(command: string, options: { fix?: boolean } = {
         const safeFiles = files.filter(f => !f.outsideProject);
 
         for (const u of unsafe) {
-          printError(`Refusing to write outside project root: ${u.filepath}`);
+          printError(`Refusing to write outside the project root or inside .git: ${u.filepath}`);
         }
 
         const pipelineOpts = getPipelineOptions();

@@ -166,4 +166,33 @@ describe('askAI truncation guard', () => {
 
     await expect(askAI('sys', 'rewrite', {}, { requireComplete: true })).resolves.toBe('partial');
   });
+
+  it('throws on an {"error": ...} line in an Ollama stream', async () => {
+    mocks.config = { provider: 'ollama' };
+    const body = [
+      JSON.stringify({ message: { content: 'half' }, done: false }),
+      JSON.stringify({ error: 'model runner has unexpectedly stopped' }),
+    ].join('\n');
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/api/tags')) return new Response('{"models":[]}', { status: 200 });
+      return new Response(body, { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(askAI('sys', 'chat')).rejects.toThrow(/model runner has unexpectedly stopped/);
+    // No retry once tokens were streamed: it would repeat them.
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/api/chat'))).toHaveLength(1);
+  });
+
+  it('treats an Ollama stream that ends without done: true as incomplete', async () => {
+    mocks.config = { provider: 'ollama' };
+    const body = JSON.stringify({ message: { content: 'const a' }, done: false });
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/api/tags')) return new Response('{"models":[]}', { status: 200 });
+      return new Response(body, { status: 200 });
+    }));
+
+    await expect(askAI('sys', 'chat')).resolves.toBe('const a');
+    await expect(askAI('sys', 'rewrite', {}, { requireComplete: true })).rejects.toThrow(/before the provider marked it complete/);
+  });
 });

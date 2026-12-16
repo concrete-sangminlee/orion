@@ -104,3 +104,26 @@ describe('OutputPanel file links', () => {
     expect(useEditorStore.getState().openFiles).toEqual([])
   })
 })
+
+describe('OutputPanel word wrap', () => {
+  beforeEach(() => {
+    globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
+    ;(window as unknown as { api: unknown }).api = { readFile: vi.fn() }
+    useOutputStore.getState().clearChannel('Git')
+    useOutputStore.getState().setActiveChannel('Git')
+  })
+
+  afterEach(() => cleanup())
+
+  it('lets wrapped lines take their own height instead of a fixed row', () => {
+    act(() => useOutputStore.getState().appendOutput('Git', `long ${'x'.repeat(500)}`))
+    const { container } = render(<OutputPanel />)
+    const row = container.querySelector<HTMLElement>('[data-line-idx="0"]')!
+    expect(row.style.height).toBe('')
+    expect(row.style.minHeight).toBe('20px')
+
+    fireEvent.click(screen.getByTitle('Disable word wrap'))
+    const fixed = container.querySelector<HTMLElement>('[data-line-idx="0"]')!
+    expect(fixed.style.height).toBe('20px')
+  })
+})

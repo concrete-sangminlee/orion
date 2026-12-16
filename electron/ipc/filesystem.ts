@@ -19,6 +19,7 @@ import { setProjectPath } from '../workspace/project-path'
 import { resolveActiveWorkspacePath, resolveWorkspaceRootPath, WorkspacePathAccessError } from './workspace-path-guard'
 import { grantFileAccess, isGrantedFile, isMissingGrantedFile } from '../workspace/granted-files'
 import { grantWorkspaceRoot, isGrantedWorkspaceRoot } from '../workspace/granted-roots'
+import { rememberSessionFile, resolveSessionFile } from '../workspace/session-files'
 import { isSafeRevealPath } from '../../shared/path-safety'
 import { handle, listen } from './typed-ipc'
 
@@ -68,15 +69,21 @@ function startSearchFor(sender: WebContents | undefined): AbortSignal {
 
 /**
  * Resolve a path the editor may read or save: anything inside the active
- * workspace, or a single file the user explicitly opened from the OS.
+ * workspace, a single file the user explicitly opened from the OS, or a file
+ * the editor had open from a workspace earlier in this session.
  */
 async function resolveEditableFilePath(filePath: unknown): Promise<string> {
   try {
-    return await resolveActiveWorkspacePath(filePath, 'file path')
+    const safe = await resolveActiveWorkspacePath(filePath, 'file path')
+    rememberSessionFile(filePath as string, safe)
+    return safe
   } catch (err) {
     if (err instanceof WorkspacePathAccessError && isGrantedFile(filePath)) {
       return path.resolve(filePath)
     }
+    // A tab from a folder the user had open before switching to this one.
+    const fromEarlierWorkspace = err instanceof WorkspacePathAccessError ? resolveSessionFile(filePath) : null
+    if (fromEarlierWorkspace) return fromEarlierWorkspace
     // A file opened from outside the workspace that has since been deleted:
     // say so, so the recent-files list can drop it, rather than "refused".
     if (err instanceof WorkspacePathAccessError && isMissingGrantedFile(filePath)) {

@@ -261,8 +261,14 @@ describe.runIf(fs.existsSync(CLI))('built CLI', () => {
     [['regex', '--test', '/(/', 'abc']],
     [['examples', 'bogus']],
     [['blame', 'untracked.ts']],
+    [['undo']],
+    [['boilerplate', 'bogus']],
+    [['config-export', '--import', 'bad.json']],
+    [['config-export', '--import', 'null.json']],
   ])('exits 1 on error: orion %j', (args) => {
     fs.writeFileSync(path.join(work, 'untracked.ts'), 'x\n');
+    fs.writeFileSync(path.join(work, 'bad.json'), '{ not json');
+    fs.writeFileSync(path.join(work, 'null.json'), 'null');
     expect(orion(args).code).toBe(1);
   });
 

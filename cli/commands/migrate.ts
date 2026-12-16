@@ -4,6 +4,7 @@
  * Supports: JS->TS, Python2->3, Class->Hooks, Callbacks->Async/Await, and more.
  */
 
+import * as fs from 'fs';
 import * as path from 'path';
 import inquirer from 'inquirer';
 import { askAI } from '../ai-client.js';
@@ -16,6 +17,7 @@ import {
   startSpinner,
   writeFileContent,
   loadProjectContext,
+  cleanAIFileOutput,
 } from '../utils.js';
 import {
   createSilentStreamHandler,
@@ -150,6 +152,8 @@ function suggestOutputFilename(inputPath: string, target: string): string {
 
 export interface MigrateCommandOptions {
   to: string;
+  /** Replace an existing output file other than the source (a backup is kept). */
+  force?: boolean;
 }
 
 export async function migrateCommand(filePath: string, options: MigrateCommandOptions): Promise<void> {
@@ -172,7 +176,7 @@ export async function migrateCommand(filePath: string, options: MigrateCommandOp
   }
 
   // Read and validate source file
-  const file = readAndValidateFile(filePath);
+  const file = readAndValidateFile(filePath, { strict: true });
   if (!file) {
     process.exit(1);
   }
@@ -180,13 +184,37 @@ export async function migrateCommand(filePath: string, options: MigrateCommandOp
   const targetInfo = MIGRATION_TARGETS[target];
   const outputPath = suggestOutputFilename(file.resolvedPath, target);
   const isSameFile = path.resolve(outputPath) === file.resolvedPath;
+  // index.js -> index.ts when index.ts already exists: that file is not the
+  // one being migrated, so replacing it needs --force or an explicit yes.
+  const replacesOtherFile = !isSameFile && fs.existsSync(outputPath);
 
   console.log(commandHeader('Orion Migrate', [
     ['Source', colors.file(file.resolvedPath)],
     ['Target', palette.green(targetInfo.label)],
     ['Language', `${file.language} \u00B7 ${file.lineCount} lines`],
-    ['Output', colors.file(outputPath) + (isSameFile ? palette.dim(' (in-place)') : palette.dim(' (new file)'))],
+    ['Output', colors.file(outputPath) + palette.dim(isSameFile ? ' (in-place)' : replacesOtherFile ? ' (exists, will be replaced)' : ' (new file)')],
   ]));
+
+  if (replacesOtherFile && !options.force) {
+    const existing = path.relative(process.cwd(), outputPath) || outputPath;
+    if (pipelineOpts.yes || !process.stdin.isTTY) {
+      printError(`${existing} already exists. Use --force to replace it (a backup is kept).`);
+      console.log();
+      process.exitCode = 1;
+      return;
+    }
+    const answer = await inquirer.prompt([{
+      type: 'confirm',
+      name: 'overwrite',
+      message: `${existing} already exists and is not the file being migrated. Replace it (a backup is kept)?`,
+      default: false,
+    }]);
+    if (!answer.overwrite) {
+      printInfo('Migration cancelled. No files changed.');
+      console.log();
+      return;
+    }
+  }
 
   // Run migration through AI
   const spinner = startSpinner(`Migrating to ${targetInfo.label}...`);
@@ -216,7 +244,7 @@ export async function migrateCommand(filePath: string, options: MigrateCommandOp
     if (fullResponse.includes('---MIGRATED---')) {
       const parts = fullResponse.split('---MIGRATED---');
       const notesPart = parts[0]?.trim() || '';
-      migratedContent = parts[1]?.trim() || '';
+      migratedContent = cleanAIFileOutput(parts[1] ?? '', file.content);
 
       // Extract migration notes
       const noteLines = notesPart.split('\n');
@@ -227,17 +255,7 @@ export async function migrateCommand(filePath: string, options: MigrateCommandOp
         }
       }
     } else {
-      migratedContent = fullResponse.trim();
-    }
-
-    // Clean up potential code fences
-    if (migratedContent.startsWith('```')) {
-      const lines = migratedContent.split('\n');
-      lines.shift();
-      if (lines[lines.length - 1]?.trim() === '```') {
-        lines.pop();
-      }
-      migratedContent = lines.join('\n');
+      migratedContent = cleanAIFileOutput(fullResponse, file.content);
     }
 
     if (!migratedContent.trim()) {
@@ -292,12 +310,22 @@ export async function migrateCommand(filePath: string, options: MigrateCommandOp
         return;
       }
 
-      // Create backup of the original file
-      try {
-        createBackup(file.resolvedPath);
-        printInfo('Backup of original file saved.');
-      } catch (backupErr: any) {
-        printWarning(`Backup skipped: ${backupErr.message}`);
+      if (isSameFile) {
+        // Create backup of the original file
+        try {
+          createBackup(file.resolvedPath);
+          printInfo('Backup of original file saved.');
+        } catch (backupErr: any) {
+          printWarning(`Backup skipped: ${backupErr.message}`);
+        }
+      } else if (fs.existsSync(outputPath)) {
+        // The existing output file is replaced: without a backup there is no way back.
+        try {
+          const backupPath = createBackup(outputPath);
+          printInfo(`Backup of the existing ${path.basename(outputPath)} saved: ${palette.dim(backupPath)}`);
+        } catch (backupErr: any) {
+          throw new Error(`Could not back up ${outputPath} (${backupErr.message}). Nothing was written.`, { cause: backupErr });
+        }
       }
 
       // Write migrated content

@@ -309,29 +309,6 @@ export interface FileStat {
 // Task types
 // ---------------------------------------------------------------------------
 
-export interface TaskRunArgs {
-  command: string
-  cwd: string
-  label: string
-}
-
-export interface TaskRunResult {
-  taskId: string
-  label: string
-  command: string
-}
-
-export interface TaskOutputData {
-  taskId: string
-  data: string
-  stream: 'stdout' | 'stderr'
-}
-
-export interface TaskCompleteData {
-  taskId: string
-  code: number
-}
-
 export interface TaskScript {
   name: string
   command: string

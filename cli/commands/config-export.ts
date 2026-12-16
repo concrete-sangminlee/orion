@@ -204,13 +204,15 @@ function importConfig(inputFile: string): void {
   } catch (err) {
     printError('Failed to parse config file. Ensure it is valid JSON.');
     console.log();
+    process.exitCode = 1;
     return;
   }
 
   // Validate structure
-  if (!bundle.version || !bundle.config) {
+  if (!bundle || typeof bundle !== 'object' || !bundle.version || !bundle.config || typeof bundle.config !== 'object') {
     printError('Invalid config bundle. Missing required fields (version, config).');
     console.log();
+    process.exitCode = 1;
     return;
   }
 

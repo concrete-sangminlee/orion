@@ -555,10 +555,11 @@ program
   .command('migrate <file>')
   .description('AI-powered code migration (JS->TS, Python2->3, class->hooks, callbacks->async)')
   .requiredOption('--to <target>', 'Migration target: typescript, python3, hooks, async, esm, composition')
-  .action(async (file: string, options: { to: string }) => {
+  .option('--force', 'Replace an existing output file (e.g. index.ts for index.js); a backup is kept')
+  .action(async (file: string, options: { to: string; force?: boolean }) => {
     try {
       const { migrateCommand } = await import('./commands/migrate.js');
-      await migrateCommand(file, { to: options.to });
+      await migrateCommand(file, { to: options.to, force: options.force });
     } catch (err: any) {
       handleCommandError(err, 'migrate', 'Check that the file exists and your AI provider is configured.');
     }
