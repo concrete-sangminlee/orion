@@ -18,8 +18,10 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      # macOS minutes cost about 10x Linux, so pull requests test on Linux
+      # and Windows only; every push to main still runs all three.
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest", "windows-latest"]') || fromJSON('["ubuntu-latest", "windows-latest", "macos-latest"]') }}
         node: [22]
     steps:
       - uses: actions/checkout@v7
