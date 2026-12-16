@@ -3,7 +3,9 @@ import path from 'path'
 
 // Dependencies, VCS internals, build output, caches and virtualenvs: large
 // trees that rebuilds rewrite wholesale, so watching them costs inotify
-// watches and a full tree re-read per build. Only the watcher skips them; the
+// watches and a full tree re-read per build. (Not `build` or `out`: some
+// projects keep sources or scripts there, and their edits must show.)
+// Only the watcher skips them; the
 // file tree still lists these folders.
 const IGNORED_SEGMENTS = new Set([
   'node_modules',
@@ -11,8 +13,6 @@ const IGNORED_SEGMENTS = new Set([
   'dist',
   'dist-electron',
   '.superpowers',
-  'build',
-  'out',
   'target',
   '.next',
   'coverage',

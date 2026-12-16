@@ -14,11 +14,14 @@ describe('isIgnoredWatchPath', () => {
   })
 
   it('ignores other build output, caches and virtualenvs by whole segment', () => {
-    for (const dir of ['build', 'out', 'target', '.next', 'coverage', '.venv', 'venv', '__pycache__']) {
+    for (const dir of ['target', '.next', 'coverage', '.venv', 'venv', '__pycache__']) {
       expect(isIgnoredWatchPath(root, at(dir))).toBe(true)
       expect(isIgnoredWatchPath(root, at('packages', 'app', dir, 'x.js'))).toBe(true)
     }
     expect(isIgnoredWatchPath(root, at('src', 'build.ts'))).toBe(false)
+    // Some projects keep sources or scripts in these.
+    expect(isIgnoredWatchPath(root, at('build', 'gen.js'))).toBe(false)
+    expect(isIgnoredWatchPath(root, at('out', 'a.ts'))).toBe(false)
     expect(isIgnoredWatchPath(root, at('src', 'output', 'a.ts'))).toBe(false)
     expect(isIgnoredWatchPath(root, at('targets', 'a.ts'))).toBe(false)
     expect(isIgnoredWatchPath(root, at('src', 'coverage-report.ts'))).toBe(false)
