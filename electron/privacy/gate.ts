@@ -12,7 +12,7 @@
  * Every cloud request, sent or blocked, is recorded without its content.
  * Pure module: settings and the log are injected.
  */
-import { PII_KINDS, PiiStreamRestorer, PiiVault, addCounts, maskPii, restorePii, type PiiCounts, type PiiKind } from '../../shared/pii'
+import { PII_KINDS, PiiStreamRestorer, PiiVault, addCounts, maskAroundCaret, maskTexts, restorePii, type PiiCounts, type PiiKind } from '../../shared/pii'
 import type { AiFeature, AiTransmissionRecord, CloudAiPolicy, PrivacySettings } from '../../shared/privacy'
 
 export class PrivacyBlockedError extends Error {
@@ -29,10 +29,17 @@ export interface OutboundRequest {
   /** Where the request goes; loopback hosts count as this machine. */
   endpoint?: string
   texts: readonly string[]
+  /**
+   * Text before and after an editor caret. Masked as one text, so an
+   * identifier the caret splits is still found; returned in `caret`.
+   */
+  caret?: { prefix: string; suffix: string }
 }
 
 export interface PreparedOutbound {
   texts: string[]
+  /** The request's `caret`, masked; a masked identifier that spanned the caret ends before it. */
+  caret?: { prefix: string; suffix: string }
   /** Puts original values back into a whole reply. */
   restore(text: string): string
   /** Restores a streamed reply; call `flush` after the last chunk. */
@@ -70,12 +77,15 @@ export function isLocalEndpoint(endpoint: string | undefined): boolean {
   }
 }
 
-const passthrough = (texts: readonly string[]): PreparedOutbound => ({
-  texts: [...texts],
+const passthrough = (request: OutboundRequest): PreparedOutbound => ({
+  texts: [...request.texts],
+  ...(request.caret ? { caret: { ...request.caret } } : {}),
   restore: (text) => text,
   streamRestorer: () => ({ push: (chunk) => chunk, flush: () => '' }),
   masked: {},
 })
+
+const sentTexts = (texts: readonly string[], caret?: { prefix: string; suffix: string }) => (caret ? [...texts, caret.prefix, caret.suffix] : texts)
 
 export function createPrivacyGate(deps: PrivacyGateDeps): PrivacyGate {
   const now = deps.now ?? (() => new Date())
@@ -98,28 +108,34 @@ export function createPrivacyGate(deps: PrivacyGateDeps): PrivacyGate {
 
   return {
     prepare(request) {
-      if (isLocalEndpoint(request.endpoint)) return passthrough(request.texts)
+      if (isLocalEndpoint(request.endpoint)) return passthrough(request)
       const settings = deps.getSettings()
       if (settings.cloudAi === 'block') {
         record(request, 'block', 'blocked', [], {})
         throw new PrivacyBlockedError(request.model)
       }
       if (settings.cloudAi === 'allow') {
-        record(request, 'allow', 'sent', request.texts, {})
-        return passthrough(request.texts)
+        record(request, 'allow', 'sent', sentTexts(request.texts, request.caret), {})
+        return passthrough(request)
       }
       const vault = new PiiVault()
       const kinds = new Set<PiiKind>(settings.kinds)
       kinds.add('custom')
-      const masked: PiiCounts = {}
-      const texts = request.texts.map((text) => {
-        const result = maskPii(text, vault, { kinds, customTerms: settings.customTerms })
+      const options = { kinds, customTerms: settings.customTerms }
+      // Placeholder-shaped text anywhere in the request is never issued, so the
+      // reply's copy of it is not "restored" to someone's identifier.
+      if (request.caret) vault.reserve(request.caret.prefix + request.caret.suffix)
+      const { texts, counts: masked } = maskTexts(request.texts, vault, options)
+      let caret: PreparedOutbound['caret']
+      if (request.caret) {
+        const result = maskAroundCaret(request.caret.prefix, request.caret.suffix, vault, options)
+        caret = { prefix: result.prefix, suffix: result.suffix }
         addCounts(masked, result.counts)
-        return result.text
-      })
-      record(request, 'mask', 'sent', texts, masked)
+      }
+      record(request, 'mask', 'sent', sentTexts(texts, caret), masked)
       return {
         texts,
+        ...(caret ? { caret } : {}),
         restore: (text) => restorePii(text, vault),
         streamRestorer: () => new PiiStreamRestorer(vault),
         masked,

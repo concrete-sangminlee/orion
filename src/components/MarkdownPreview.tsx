@@ -1,5 +1,6 @@
 import { useState, useMemo, useCallback, useRef, useEffect } from 'react'
-import { anchorTargetId, headingId } from '@/utils/markdownLinks'
+import { anchorTargetId, headingId, resolveMarkdownLink } from '@/utils/markdownLinks'
+import { filePathToFileUrl } from '@/utils/pathSegments'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -8,6 +9,13 @@ interface MarkdownPreviewProps {
   style?: React.CSSProperties
   customCSS?: string
   onNavigate?: (path: string) => void
+  /** Path of the Markdown file, so relative image paths load from its folder. */
+  filePath?: string
+}
+
+export interface ParseMarkdownOptions {
+  /** Path of the Markdown file; relative image srcs are resolved against it. */
+  filePath?: string
 }
 
 interface TocEntry {
@@ -45,6 +53,42 @@ const DISALLOWED_MARKDOWN_URL_CHARS = /[\x00-\x1F\x7F<>"'`\\]/
 const ALLOWED_MARKDOWN_LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:'])
 const ALLOWED_MARKDOWN_IMAGE_PROTOCOLS = new Set(['http:', 'https:'])
 const SAFE_DATA_IMAGE_URL = /^data:image\/(?:png|gif|jpe?g|webp);base64,[a-z0-9+/=]+$/i
+/** Links the preview hands to the OS (browser, mail client, dialer) rather than the workspace. */
+const EXTERNAL_LINK = /^(?:https?|mailto|tel):/i
+// Generated HTML is swapped for these markers until the end of parsing, so
+// later passes never see its tags or attribute values. Private-use
+// characters: stripped from the input, and never part of a bare URL.
+const PROTECT_OPEN = '\uE000'
+const PROTECT_CLOSE = '\uE001'
+const PROTECT_CHARS = /[\uE000\uE001]/g
+const BARE_URL = /https?:\/\/[^\s<>)"'\uE000\uE001]+/g
+
+/**
+ * Turn bare http(s) URLs into links, but only in text: never inside a tag
+ * (where a URL is part of an attribute value) and never inside an <a>.
+ */
+function linkifyBareUrls(html: string): string {
+  let anchorDepth = 0
+  return html.split(/(<[^>]*>)/).map((part, i) => {
+    if (i % 2 === 1) {
+      if (/^<a[\s>]/i.test(part)) anchorDepth++
+      else if (/^<\/a\s*>/i.test(part)) anchorDepth = Math.max(0, anchorDepth - 1)
+      return part
+    }
+    if (anchorDepth > 0) return part
+    return part.replace(BARE_URL, (href) => {
+      const escapedHref = escapeHtml(safeMarkdownUrl(href, ALLOWED_MARKDOWN_LINK_PROTOCOLS))
+      return `<a href="${escapedHref}" class="md-link" data-link-type="external">${escapedHref}</a>`
+    })
+  }).join('')
+}
+
+/** A file:// URL for an image path relative to the Markdown file, or null to keep `src` as is. */
+function resolveImageSrc(src: string, filePath: string | undefined): string | null {
+  if (!filePath || src === '#' || src.startsWith('#') || src.startsWith('?')) return null
+  const resolved = resolveMarkdownLink(filePath, src)
+  return resolved ? filePathToFileUrl(resolved) : null
+}
 
 function decodeEscapedAttribute(value: string): string {
   return value
@@ -357,15 +401,15 @@ function renderPieSvg(code: string): string {
 
 // ─── Markdown Parser ─────────────────────────────────────────────────────────
 
-export function parseMarkdown(content: string): string {
+export function parseMarkdown(content: string, options: ParseMarkdownOptions = {}): string {
   const protectedHtml: string[] = []
   const protectHtml = (value: string) => {
-    const marker = `__MD_PROTECTED_HTML_${protectedHtml.length}__`
+    const marker = `${PROTECT_OPEN}${protectedHtml.length}${PROTECT_CLOSE}`
     protectedHtml.push(value)
     return marker
   }
 
-  let html = content
+  let html = content.replace(PROTECT_CHARS, '')
 
   // Fenced code blocks (with mermaid handling)
   html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
@@ -419,32 +463,33 @@ export function parseMarkdown(content: string): string {
   html = html.replace(/==(.+?)==/g, '<mark class="md-mark">$1</mark>')
 
   // Images with lazy loading
-  html = html.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, src) => {
-    const safeSrc = escapeHtml(safeMarkdownUrl(src, ALLOWED_MARKDOWN_IMAGE_PROTOCOLS, true))
-    return `<div class="md-image-container"><img src="${safeSrc}" alt="${alt}" class="md-image" loading="lazy" /><div class="md-image-placeholder" style="display:none"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg><span>${alt || 'Image'}</span></div></div>`
+  // Images with lazy loading. Generated tags are protected: later passes
+  // (links, bare URLs) must not rewrite their attribute values.
+  html = html.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt: string, src: string) => {
+    const safeSrc = safeMarkdownUrl(src, ALLOWED_MARKDOWN_IMAGE_PROTOCOLS, true)
+    const resolvedSrc = resolveImageSrc(safeSrc, options.filePath) ?? safeSrc
+    // alt is already escaped text, but may hold tags from emphasis passes.
+    const altText = alt.replace(/<[^>]*>/g, '')
+    return protectHtml(`<div class="md-image-container"><img src="${escapeHtml(resolvedSrc)}" alt="${altText}" class="md-image" loading="lazy" /><div class="md-image-placeholder" hidden><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg><span>${altText || 'Image'}</span></div></div>`)
   })
 
   // Links with data attribute for click handling
   html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, text, href) => {
     const safeHref = safeMarkdownUrl(href, ALLOWED_MARKDOWN_LINK_PROTOCOLS)
     const escapedHref = escapeHtml(safeHref)
-    const isExternal = /^https?:\/\//i.test(safeHref)
-    return `<a href="${escapedHref}" class="md-link" data-link-type="${isExternal ? 'external' : 'internal'}" title="${escapedHref}">${text}</a>`
+    const isExternal = EXTERNAL_LINK.test(safeHref)
+    return protectHtml(`<a href="${escapedHref}" class="md-link" data-link-type="${isExternal ? 'external' : 'internal'}" title="${escapedHref}">${text}</a>`)
   })
 
   // Autolinks
   html = html.replace(/&lt;(https?:\/\/[^&]+)&gt;/g, (_, href) => {
     const safeHref = safeMarkdownUrl(href, ALLOWED_MARKDOWN_LINK_PROTOCOLS)
     const escapedHref = escapeHtml(safeHref)
-    return `<a href="${escapedHref}" class="md-link" data-link-type="external">${escapedHref}</a>`
+    return protectHtml(`<a href="${escapedHref}" class="md-link" data-link-type="external">${escapedHref}</a>`)
   })
 
-  // Bare URLs in text (not inside tags)
-  html = html.replace(/(?<![="'])(https?:\/\/[^\s<)"']+)/g, (_, href) => {
-    const safeHref = safeMarkdownUrl(href, ALLOWED_MARKDOWN_LINK_PROTOCOLS)
-    const escapedHref = escapeHtml(safeHref)
-    return `<a href="${escapedHref}" class="md-link" data-link-type="external">${escapedHref}</a>`
-  })
+  // Bare URLs in text (not inside tags or existing links)
+  html = linkifyBareUrls(html)
 
   // Footnote references [^id]
   html = html.replace(/\[\^(\w+)\]/g, (_, id) => {
@@ -514,9 +559,10 @@ export function parseMarkdown(content: string): string {
     html += footnotesHtml
   }
 
-  protectedHtml.forEach((value, index) => {
-    html = html.replaceAll(`__MD_PROTECTED_HTML_${index}__`, value)
-  })
+  // Newest first: a protected value can hold markers of earlier ones (an image inside a link).
+  for (let index = protectedHtml.length - 1; index >= 0; index--) {
+    html = html.replaceAll(`${PROTECT_OPEN}${index}${PROTECT_CLOSE}`, protectedHtml[index])
+  }
 
   // Paragraphs (lines not already wrapped)
   html = html.replace(/^(?!<[a-z/!]|$|\s*$)(.+)$/gm, '<p class="md-p">$1</p>')
@@ -526,9 +572,9 @@ export function parseMarkdown(content: string): string {
 
 // ─── HTML Export Generator ───────────────────────────────────────────────────
 
-function generateExportHtml(content: string, styles: string, customCSS: string): string {
+export function generateExportHtml(content: string, styles: string, customCSS: string, filePath?: string): string {
   const { frontmatter, body } = parseFrontmatter(content)
-  const parsed = parseMarkdown(body)
+  const parsed = parseMarkdown(body, { filePath })
   const safeCustomCSS = sanitizeCustomCss(customCSS)
 
   let fmHtml = ''
@@ -843,18 +889,37 @@ function FrontmatterPanel({ data }: { data: FrontmatterData }) {
 
 // ─── Main Component ──────────────────────────────────────────────────────────
 
-export default function MarkdownPreview({ content, style, customCSS = '', onNavigate }: MarkdownPreviewProps) {
+export default function MarkdownPreview({ content, style, customCSS = '', onNavigate, filePath }: MarkdownPreviewProps) {
   const [viewMode, setViewMode] = useState<ViewMode>('preview')
   const [scrollSync, setScrollSync] = useState(true)
   const [showSearch, setShowSearch] = useState(false)
   const [zoom, setZoom] = useState(100)
+  const rootRef = useRef<HTMLDivElement>(null)
   const previewRef = useRef<HTMLDivElement>(null)
   const sourceRef = useRef<HTMLTextAreaElement>(null)
   const isSyncing = useRef(false)
 
   // Parse frontmatter and body
   const { frontmatter, body } = useMemo(() => parseFrontmatter(content), [content])
-  const html = useMemo(() => parseMarkdown(body), [body])
+  const html = useMemo(() => parseMarkdown(body, { filePath }), [body, filePath])
+
+  // An image that fails to load shows its placeholder instead. error does not
+  // bubble, so listen in the capture phase (inline onerror is not allowed).
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const onError = (e: Event) => {
+      const img = e.target
+      if (!(img instanceof HTMLImageElement) || !img.classList.contains('md-image')) return
+      const placeholder = img.nextElementSibling
+      if (placeholder instanceof HTMLElement && placeholder.classList.contains('md-image-placeholder')) {
+        img.hidden = true
+        placeholder.hidden = false
+      }
+    }
+    root.addEventListener('error', onError, true)
+    return () => root.removeEventListener('error', onError, true)
+  }, [])
   const safeCustomCSS = useMemo(() => sanitizeCustomCss(customCSS), [customCSS])
   const toc = useMemo(() => extractToc(content), [content])
 
@@ -952,7 +1017,7 @@ export default function MarkdownPreview({ content, style, customCSS = '', onNavi
 
   // Export as HTML
   const handleExport = useCallback(() => {
-    const htmlContent = generateExportHtml(content, markdownBodyStyles, customCSS)
+    const htmlContent = generateExportHtml(content, markdownBodyStyles, customCSS, filePath)
     const blob = new Blob([htmlContent], { type: 'text/html' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -960,11 +1025,11 @@ export default function MarkdownPreview({ content, style, customCSS = '', onNavi
     a.download = frontmatter?.title ? `${frontmatter.title}.html` : 'document.html'
     a.click()
     URL.revokeObjectURL(url)
-  }, [content, customCSS, frontmatter])
+  }, [content, customCSS, frontmatter, filePath])
 
   // Print
   const handlePrint = useCallback(() => {
-    const htmlContent = generateExportHtml(content, markdownBodyStyles, customCSS)
+    const htmlContent = generateExportHtml(content, markdownBodyStyles, customCSS, filePath)
     // The main process denies window.open, so print from a hidden frame.
     const frame = document.createElement('iframe')
     frame.setAttribute('aria-hidden', 'true')
@@ -976,7 +1041,7 @@ export default function MarkdownPreview({ content, style, customCSS = '', onNavi
       setTimeout(() => frame.remove(), 1000)
     }
     document.body.appendChild(frame)
-  }, [content, customCSS])
+  }, [content, customCSS, filePath])
 
   // Refresh (force re-render)
   const [, setRefreshKey] = useState(0)
@@ -1012,6 +1077,7 @@ export default function MarkdownPreview({ content, style, customCSS = '', onNavi
 
   return (
     <div
+      ref={rootRef}
       className="markdown-preview-root"
       style={{
         height: '100%',
@@ -1403,6 +1469,8 @@ const markdownBodyStyles = `
 .markdown-preview .md-image:hover {
   box-shadow: 0 4px 16px rgba(0,0,0,0.3);
 }
+.markdown-preview .md-image[hidden],
+.markdown-preview .md-image-placeholder[hidden] { display: none; }
 .markdown-preview .md-image-placeholder {
   display: flex;
   align-items: center;

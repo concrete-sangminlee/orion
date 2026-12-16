@@ -1,8 +1,12 @@
 import { useState, useMemo, useRef, useCallback } from 'react'
 import { ArrowUp, ArrowDown } from 'lucide-react'
 
+/** Rows rendered at first; "Show more" adds this many again. */
+export const CSV_ROW_PAGE = 1000
+
 // ── Simple CSV/TSV parser ───────────────────────────────
-function parseCsv(text: string, delimiter: string): string[][] {
+// Rows end at \n, \r\n or a lone \r (classic Mac line endings).
+export function parseCsv(text: string, delimiter: string): string[][] {
   const rows: string[][] = []
   let current = ''
   let inQuotes = false
@@ -27,12 +31,12 @@ function parseCsv(text: string, delimiter: string): string[][] {
       } else if (ch === delimiter) {
         row.push(current)
         current = ''
-      } else if (ch === '\n' || (ch === '\r' && next === '\n')) {
+      } else if (ch === '\n' || ch === '\r') {
         row.push(current)
         current = ''
         if (row.some(c => c.trim() !== '') || row.length > 1) rows.push(row)
         row = []
-        if (ch === '\r') i++
+        if (ch === '\r' && next === '\n') i++
       } else {
         current += ch
       }
@@ -60,8 +64,14 @@ export default function CsvTableViewer({
   const resizeStart = useRef<{ x: number; w: number }>({ x: 0, w: 0 })
 
   const allRows = useMemo(() => parseCsv(content, delimiter), [content, delimiter])
-  const headers = allRows[0] || []
   const dataRows = useMemo(() => allRows.slice(1), [allRows])
+  // Rows with more fields than the header still show every field.
+  const headers = useMemo(() => {
+    const header = allRows[0] || []
+    const width = allRows.reduce((max, row) => Math.max(max, row.length), 0)
+    return width > header.length ? [...header, ...Array<string>(width - header.length).fill('')] : header
+  }, [allRows])
+  const [rowLimit, setRowLimit] = useState(CSV_ROW_PAGE)
 
   const sortedRows = useMemo(() => {
     if (sortCol === null) return dataRows
@@ -200,7 +210,7 @@ export default function CsvTableViewer({
             </tr>
           </thead>
           <tbody>
-            {sortedRows.map((row, rowIdx) => (
+            {sortedRows.slice(0, rowLimit).map((row, rowIdx) => (
               <tr
                 key={rowIdx}
                 style={{
@@ -242,6 +252,17 @@ export default function CsvTableViewer({
             ))}
           </tbody>
         </table>
+        {sortedRows.length > rowLimit && (
+          <div style={{ padding: '8px 12px', fontSize: 11, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span>Showing {rowLimit.toLocaleString()} of {sortedRows.length.toLocaleString()} rows</span>
+            <button
+              onClick={() => setRowLimit(limit => limit + CSV_ROW_PAGE)}
+              style={{ background: 'none', border: '1px solid var(--border)', borderRadius: 3, color: 'var(--accent-blue, #58a6ff)', cursor: 'pointer', fontSize: 11, padding: '2px 8px' }}
+            >
+              Show {Math.min(CSV_ROW_PAGE, sortedRows.length - rowLimit).toLocaleString()} more
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Footer */}

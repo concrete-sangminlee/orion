@@ -4,7 +4,7 @@ const handlers = new Map<string, (...args: unknown[]) => unknown>()
 
 interface ExecCall {
   args: string[]
-  options: { timeout?: number }
+  options: { timeout?: number; env?: NodeJS.ProcessEnv }
 }
 
 const exec = vi.hoisted(() => ({
@@ -93,5 +93,33 @@ describe('git timeouts', () => {
     exec.next = () =>
       Promise.reject(Object.assign(new Error('Command failed'), { code: 1, stdout: '', stderr: 'error: pathspec did not match' }))
     await expect(invoke('git:checkout', 'nope')).rejects.toThrow('error: pathspec did not match')
+  })
+})
+
+describe('git without a terminal', () => {
+  it('never lets git prompt on a terminal', async () => {
+    await invoke('git:status')
+    expect(exec.calls.at(-1)!.options.env?.GIT_TERMINAL_PROMPT).toBe('0')
+  })
+
+  it.each([['git:push'], ['git:pull'], ['git:fetch']])('%s runs ssh in batch mode with the long timeout', async (channel) => {
+    const saved = { ssh: process.env.GIT_SSH_COMMAND, legacy: process.env.GIT_SSH }
+    delete process.env.GIT_SSH_COMMAND
+    delete process.env.GIT_SSH
+    try {
+      await invoke(channel)
+      const last = exec.calls.at(-1)!
+      expect(last.options.env?.GIT_SSH_COMMAND).toBe('ssh -o BatchMode=yes')
+      expect(last.options.timeout).toBe(MUTATION_TIMEOUT_MS)
+    } finally {
+      if (saved.ssh !== undefined) process.env.GIT_SSH_COMMAND = saved.ssh
+      if (saved.legacy !== undefined) process.env.GIT_SSH = saved.legacy
+    }
+  })
+
+  it('keeps an ssh command the user configured', async () => {
+    exec.next = (call) => Promise.resolve({ stdout: call.args.includes('core.sshCommand') ? 'ssh -i ~/.ssh/work' : '', stderr: '' })
+    await invoke('git:fetch')
+    expect(exec.calls.at(-1)!.options.env?.GIT_SSH_COMMAND).toBeUndefined()
   })
 })

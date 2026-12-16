@@ -5,12 +5,14 @@
  * path share one model, and an unmounting editor disposes its model unless
  * `keepCurrentModel` is set (as @monaco-editor/react does).
  */
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IRange } from 'monaco-editor'
 import type { OpenFile } from '@shared/types'
 import { useEditorStore } from '@/store/editor'
 import { useToastStore } from '@/store/toast'
+import { useFileStore } from '@/store/files'
+import { useScmStore } from '@/store/scm'
 
 interface FakeModel {
   uri: { toString(): string }
@@ -661,5 +663,32 @@ describe('go to line', () => {
 
     await goToLine({ line: 2 })
     expect(editorFor('/w/a.ts').position).toEqual({ lineNumber: 2, column: 1 })
+  })
+})
+
+describe('git gutter', () => {
+  afterEach(() => useFileStore.setState({ rootPath: null }))
+
+  it('refreshes after a commit and after a save, but not from disk while the buffer has unsaved edits', async () => {
+    const gitDiffFile = vi.fn().mockResolvedValue([])
+    ;(window as unknown as { api: ApiMock & { gitDiffFile: typeof gitDiffFile } }).api = { ...api, gitDiffFile }
+    useFileStore.setState({ rootPath: '/w' })
+    openFiles([file('/w/a.ts', 'A')])
+    await renderPanel()
+    await waitFor(() => expect(gitDiffFile).toHaveBeenCalledTimes(1))
+
+    // A commit moves HEAD without touching the file.
+    await act(async () => { useScmStore.getState().notifyChanged() })
+    await waitFor(() => expect(gitDiffFile).toHaveBeenCalledTimes(2))
+
+    // Unsaved edits: the disk's line numbers no longer match the buffer.
+    await act(async () => { useEditorStore.getState().updateFileContent('/w/a.ts', 'A\nB') })
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(gitDiffFile).toHaveBeenCalledTimes(2)
+
+    // Saved: the markers are fetched again.
+    await act(async () => { useEditorStore.getState().markSaved('/w/a.ts') })
+    await waitFor(() => expect(gitDiffFile).toHaveBeenCalledTimes(3))
   })
 })

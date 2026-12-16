@@ -92,7 +92,8 @@ export function createElectronApi(ipc: IpcRendererLike, host?: PreloadHost) {
     // Filesystem (electron/ipc/filesystem.ts)
     // =====================================================================
     readFile: (filePath: string) => invoke('fs:read-file', filePath),
-    writeFile: (filePath: string, content: string) => invoke('fs:write-file', filePath, content),
+    writeFile: (filePath: string, content: string, encodingFrom?: string) =>
+      encodingFrom === undefined ? invoke('fs:write-file', filePath, content) : invoke('fs:write-file', filePath, content, encodingFrom),
     saveFile: (filePath: string, content: string) => invoke('fs:write-file', filePath, content),
     deleteFile: (filePath: string) => invoke('fs:delete', filePath),
     renameFile: (oldPath: string, newPath: string) => invoke('fs:rename', oldPath, newPath),

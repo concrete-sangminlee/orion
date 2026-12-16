@@ -44,6 +44,7 @@ interface GitExecOptions {
    * `status --porcelain`, where trimming eats the first entry's leading space.
    */
   raw?: boolean
+  env?: NodeJS.ProcessEnv
 }
 
 /** Read-only queries (status, log, diff) should answer quickly. */
@@ -62,6 +63,29 @@ export const MUTATION_TIMEOUT_MS = 10 * 60_000
  */
 export const GIT_SAFETY_ARGS = ['-c', 'protocol.ext.allow=never'] as const
 
+/**
+ * Git runs with no terminal to answer on. When Orion was started from a shell,
+ * git (and ssh) used to ask for a user name, password or host-key confirmation
+ * on that terminal, unseen, and push/pull hung until the timeout. Credential
+ * helpers and ssh-agent keep working; only interactive terminal prompts fail.
+ */
+export function gitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return { ...base, GIT_TERMINAL_PROMPT: '0' }
+}
+
+/**
+ * For commands that talk to a remote: ssh in batch mode, so an unknown host
+ * key or a passphrase prompt fails with ssh's message instead of waiting on a
+ * terminal. Left alone when the user configured their own ssh command.
+ */
+async function networkGitEnv(cwd: unknown): Promise<NodeJS.ProcessEnv> {
+  const env = gitEnv()
+  if (env.GIT_SSH_COMMAND || env.GIT_SSH) return env
+  const configured = await runGitOrEmpty(cwd, ['config', '--get', 'core.sshCommand'])
+  if (configured) return env
+  return { ...env, GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' }
+}
+
 async function runGitExec(
   cwd: unknown,
   args: string[],
@@ -74,6 +98,8 @@ async function runGitExec(
       cwd: safeCwd,
       timeout,
       maxBuffer: options?.maxBuffer ?? 1024 * 1024 * 5,
+      env: options?.env ?? gitEnv(),
+      windowsHide: true,
     })
     return options?.raw ? stdout : stdout.trim()
   } catch (err: any) {
@@ -229,7 +255,11 @@ async function getGitLogPage(cwd: string, options?: GitLogPageOptions) {
 }
 
 
-const NETWORK_TIMEOUT_MS = 120_000
+/**
+ * Push and pull run hooks too (pre-push, post-merge), which can take as long as
+ * a commit's; prompts no longer wait on a terminal, so a long limit cannot hang.
+ */
+const NETWORK_TIMEOUT_MS = MUTATION_TIMEOUT_MS
 
 /** An untracked folder is one status row; diffing every file in it could take long. */
 const MAX_UNTRACKED_DIFF_FILES = 20
@@ -509,6 +539,12 @@ export function registerGitHandlers() {
       await runGitMutation(cwd, ['checkout', '--', filePath])
     } else {
       await runGitMutation(cwd, ['clean', '-f', '--', filePath])
+      // `clean -f` silently skips a nested repository (that takes -ff, which
+      // deletes a whole repository) and exits 0: say so rather than report
+      // success while the folder is still there.
+      if (await runGitOrEmpty(cwd, ['ls-files', '--others', '--exclude-standard', '--directory', '--', filePath])) {
+        throw new Error(`${String(rawFilePath)} is a separate git repository; Orion does not delete repositories. Remove it in your file manager if you mean to.`)
+      }
     }
     return true
   })
@@ -621,15 +657,15 @@ export function registerGitHandlers() {
       args.push('--set-upstream')
     }
     args.push(...buildRemoteArgs(remote, branch))
-    return await runGitMutation(cwd, args, { timeout: NETWORK_TIMEOUT_MS })
+    return await runGitMutation(cwd, args, { timeout: NETWORK_TIMEOUT_MS, env: await networkGitEnv(cwd) })
   })
 
   handle('git:pull', async (_, cwd: string, remote?: unknown, branch?: unknown) => {
-    return await runGitMutation(cwd, ['pull', ...buildRemoteArgs(remote, branch)], { timeout: NETWORK_TIMEOUT_MS })
+    return await runGitMutation(cwd, ['pull', ...buildRemoteArgs(remote, branch)], { timeout: NETWORK_TIMEOUT_MS, env: await networkGitEnv(cwd) })
   })
 
   handle('git:fetch', async (_, cwd: string) => {
-    return await runGitMutation(cwd, ['fetch', '--all'], { timeout: NETWORK_TIMEOUT_MS })
+    return await runGitMutation(cwd, ['fetch', '--all'], { timeout: NETWORK_TIMEOUT_MS, env: await networkGitEnv(cwd) })
   })
 
   handle('git:stash', async (_, cwd: string) => {

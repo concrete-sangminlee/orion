@@ -6,6 +6,7 @@
  * (ai-client.ts completeAI) with the model picked in the chat and no chat history.
  */
 import type { InlineEditRequest, InlineEditResult } from '../../shared/ipc-contract'
+import { headAtBoundary, tailAtBoundary } from '../../shared/pii'
 import { completeAI, type AICompletion } from '../omo-bridge/ai-client'
 import { PrivacyBlockedError } from '../privacy/gate'
 import { handle } from '../ipc/typed-ipc'
@@ -47,9 +48,10 @@ export function normalizeInlineEditRequest(raw: unknown): Required<InlineEditReq
     code,
     language: typeof language === 'string' && language ? language.slice(0, 40) : 'plaintext',
     fileName: typeof fileName === 'string' && fileName ? fileName.replace(/[\r\n]/g, ' ').slice(0, 200) : 'untitled',
-    // Keep the text nearest the selection.
-    before: typeof before === 'string' ? before.slice(-MAX_CONTEXT_CHARS) : '',
-    after: typeof after === 'string' ? after.slice(0, MAX_CONTEXT_CHARS) : '',
+    // Keep the text nearest the selection, cut at a line break so no half of
+    // an identifier (which the masking could not recognize) is sent.
+    before: typeof before === 'string' ? tailAtBoundary(before, MAX_CONTEXT_CHARS) : '',
+    after: typeof after === 'string' ? headAtBoundary(after, MAX_CONTEXT_CHARS) : '',
     model: typeof model === 'string' && model ? model.slice(0, 100) : 'Ollama',
   }
 }

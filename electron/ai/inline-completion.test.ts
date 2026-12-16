@@ -38,7 +38,7 @@ const noAnthropic = { getAnthropicKey: () => undefined, createAnthropic: () => {
 
 describe('normalizeCompletionRequest', () => {
   it('keeps the text nearest the caret and clamps maxTokens', () => {
-    const normalized = normalizeCompletionRequest(request({ prefix: 'x'.repeat(20_000) + 'END', suffix: 'START' + 'y'.repeat(20_000), maxTokens: 99_999 }))
+    const normalized = normalizeCompletionRequest(request({ prefix: 'x'.repeat(20_000) + '\n' + 'x'.repeat(11_999) + 'END', suffix: 'START' + 'y'.repeat(3_995) + '\n' + 'y'.repeat(20_000), maxTokens: 99_999 }))
     expect(normalized.prefix.endsWith('END')).toBe(true)
     expect(normalized.prefix.length).toBe(12_000)
     expect(normalized.suffix.startsWith('START')).toBe(true)
@@ -251,5 +251,34 @@ describe('createInlineCompleter — client data protection', () => {
       const sent = JSON.stringify(calls.find((c) => c.path === '/api/generate')?.body)
       expect(sent.includes('900101')).toBe(!masked)
     }
+  })
+
+  it('masks an identifier the caret splits, for Claude and for a remote Ollama host', async () => {
+    const parts = { prefix: "const id = '900101-12", suffix: "34568'\n" }
+    const create = vi.fn(async () => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: '' }] }))
+    const claude = createInlineCompleter({ fetch: vi.fn(), getAnthropicKey: () => 'sk-ant-EXAMPLE', createAnthropic: () => ({ messages: { create } }), privacyGate: gate('mask') })
+    await claude.complete(request({ provider: 'anthropic', ...parts }))
+    const user = (create.mock.calls[0] as any)[0].messages[0].content as string
+    expect(user).toContain("const id = '[주민등록번호-1]<CURSOR/>'")
+    expect(user).not.toMatch(/9001|4568/)
+
+    const { fetch, calls } = fakeFetch({
+      '/api/tags': () => ({ json: { models: [{ name: 'qwen2.5-coder:7b' }] } }),
+      '/api/generate': () => ({ ok: false, status: 400, json: {} }),
+      '/api/chat': () => ({ json: { message: { content: '' } } }),
+    })
+    const ollama = createInlineCompleter({ fetch, ollamaHost: 'http://10.0.0.5:11434', ...noAnthropic, privacyGate: gate('mask') })
+    await ollama.complete(request(parts))
+    const fim = calls.find((c) => c.path === '/api/generate')?.body
+    expect(fim.prompt).toBe("const id = '[주민등록번호-1]")
+    expect(fim.suffix).toBe("'\n")
+    expect(JSON.stringify(calls.filter((c) => c.path !== '/api/tags'))).not.toMatch(/9001|4568/)
+  })
+
+  it('does not send the tail of an identifier the window cut off', () => {
+    const prefix = `rrn 900101-1234568 ${'x'.repeat(11_980)}\nconst a = `
+    // A plain slice(-12000) would start inside the number.
+    expect(prefix.slice(-12_000)).toMatch(/^-1234568 /)
+    expect(normalizeCompletionRequest(request({ prefix })).prefix).toBe('\nconst a = ')
   })
 })

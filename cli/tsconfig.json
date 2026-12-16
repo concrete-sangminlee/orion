@@ -7,7 +7,7 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "outDir": "../dist-cli",
-    "rootDir": ".",
+    "rootDir": "..",
     "declaration": false,
     "sourceMap": false,
     "resolveJsonModule": true,

@@ -9,6 +9,7 @@ import OpenAI from 'openai';
 import chalk from 'chalk';
 import { readConfig, colors, trackCost, trackTokens, estimateTokens } from './utils.js';
 import { getActiveCommandName, setActiveCommandName } from './pipeline.js';
+import { getCliPrivacyGate } from './privacy.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -485,25 +486,45 @@ export async function streamChat(
 ): Promise<string> {
   const config = await resolveProviderConfig(overrideProvider, overrideModel);
 
-  // Estimate input tokens from all messages
-  const inputText = messages.map(m => m.content).join('');
-  const inputTokens = estimateTokens(inputText);
-
   try {
+    // The app's client-data protection: cloud providers (and an Ollama host on
+    // another machine) get identifiers masked, or nothing under "block".
+    const outbound = getCliPrivacyGate().prepare({
+      feature: 'chat',
+      provider: `${config.provider} (CLI)`,
+      model: config.model,
+      endpoint: config.provider === 'ollama' ? (config.baseUrl || 'http://localhost:11434') : config.baseUrl,
+      texts: messages.map(m => m.content),
+    });
+    const sent: AIMessage[] = messages.map((m, i) => ({ ...m, content: outbound.texts[i] }));
+    const restorer = outbound.streamRestorer();
+    const streamCallbacks: AIStreamCallbacks = {
+      ...callbacks,
+      onToken: callbacks.onToken && ((token: string) => {
+        const text = restorer.push(token);
+        if (text) callbacks.onToken?.(text);
+      }),
+    };
+
+    // Estimate input tokens from all messages
+    const inputTokens = estimateTokens(sent.map(m => m.content).join(''));
+
     let result: StreamResult;
     switch (config.provider) {
       case 'anthropic':
-        result = await streamAnthropic(messages, config, callbacks);
+        result = await streamAnthropic(sent, config, streamCallbacks);
         break;
       case 'openai':
-        result = await streamOpenAI(messages, config, callbacks);
+        result = await streamOpenAI(sent, config, streamCallbacks);
         break;
       case 'ollama':
-        result = await streamOllama(messages, config, callbacks);
+        result = await streamOllama(sent, config, streamCallbacks);
         break;
       default:
         throw new Error(`Unknown provider: ${config.provider}`);
     }
+    const rest = restorer.flush();
+    if (rest) callbacks.onToken?.(rest);
 
     // The tokens were spent even if the reply is rejected below.
     const outputTokens = estimateTokens(result.text);
@@ -522,8 +543,9 @@ export async function streamChat(
       );
     }
 
-    callbacks.onComplete?.(result.text);
-    return result.text;
+    const text = outbound.restore(result.text);
+    callbacks.onComplete?.(text);
+    return text;
   } catch (err: any) {
     callbacks.onError?.(err);
     throw err;

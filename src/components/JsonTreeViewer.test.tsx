@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import JsonTreeViewer, { editedLiteral, replaceJsonValue } from './JsonTreeViewer'
+import JsonTreeViewer, { JSON_CHILD_PAGE, editedLiteral, replaceJsonValue, subtreeMatches } from './JsonTreeViewer'
 
 const DOC = '{\n    "port": "3000",\n    "big": 12345678901234567890,\n    "a.b": { "list": [1, "x", true] },\n    "flag": false\n}\n'
 
@@ -75,5 +75,40 @@ describe('JsonTreeViewer editing', () => {
     fireEvent.keyDown(input, { key: 'Escape' })
     fireEvent.blur(input)
     expect(onChange).not.toHaveBeenCalled()
+  })
+})
+
+describe('JsonTreeViewer large documents', () => {
+  afterEach(() => cleanup())
+
+  it('renders children in chunks with a "Show more" button', () => {
+    const items = Array.from({ length: 250 }, (_, i) => `item-${i}`)
+    render(<JsonTreeViewer content={JSON.stringify(items)} />)
+    expect(screen.getByText('"item-99"')).toBeTruthy()
+    expect(screen.queryByText('"item-100"')).toBeNull()
+    fireEvent.click(screen.getByText(`Show ${JSON_CHILD_PAGE} more (150 hidden)`))
+    expect(screen.getByText('"item-199"')).toBeTruthy()
+    expect(screen.queryByText('"item-200"')).toBeNull()
+    fireEvent.click(screen.getByText('Show 50 more (50 hidden)'))
+    expect(screen.getByText('"item-249"')).toBeTruthy()
+    expect(screen.queryByText(/Show \d+ more/)).toBeNull()
+  })
+
+  it('filters by nested keys and values without serialising subtrees', () => {
+    const doc = { a: { deep: { needle: 1 } }, b: { other: 'Haystack' }, c: [1, 2] }
+    expect(subtreeMatches(doc.a, 'needle')).toBe(true)
+    expect(subtreeMatches(doc.b, 'hay')).toBe(true)
+    expect(subtreeMatches(doc.c, 'needle')).toBe(false)
+
+    const stringify = vi.spyOn(JSON, 'stringify')
+    render(<JsonTreeViewer content={JSON.stringify(doc)} />)
+    stringify.mockClear()
+    fireEvent.change(screen.getByPlaceholderText('Filter properties...'), { target: { value: 'needle' } })
+    // Only primitives are stringified, never a subtree of the document.
+    const serialised = stringify.mock.results.map(r => String(r.value))
+    expect(serialised.some(text => /"deep"|"other"|\[1,2\]/.test(text))).toBe(false)
+    stringify.mockRestore()
+    expect(screen.getByText('"a"')).toBeTruthy()
+    expect(screen.queryByText('"b"')).toBeNull()
   })
 })

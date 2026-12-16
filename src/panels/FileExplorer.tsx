@@ -1185,6 +1185,18 @@ function leafName(p: string): string {
   return p.split(/[\\/]/).pop() || p
 }
 
+/**
+ * An open tab at `newPath` or inside it that a rename of `oldPath` to
+ * `newPath` does not move itself, if any.
+ */
+function openTabAtOrUnder(newPath: string, oldPath: string): string | null {
+  const { openFiles, editorGroups } = useEditorStore.getState()
+  const inside = (path: string, root: string) =>
+    path === root || (path.startsWith(root) && (path.charAt(root.length) === '/' || path.charAt(root.length) === '\\'))
+  const tabs = [...openFiles, ...editorGroups.flatMap((group) => group.openFiles)]
+  return tabs.find((tab) => inside(tab.path, newPath) && !inside(tab.path, oldPath))?.path ?? null
+}
+
 /* ── Glob pattern matching (simple) ────────────────────── */
 
 /**
@@ -1742,10 +1754,18 @@ export default function FileExplorer() {
         const s = sep(parentPath)
         const newPath = parentPath + s + value
         if (newPath !== existingPath) {
-          done(await window.api.renameFile(existingPath, newPath))
-          // Open tabs follow the file; otherwise a save would recreate the old path.
-          const language = await window.api.readFile(newPath).then((file) => file.language, () => undefined)
-          useEditorStore.getState().renamePath(existingPath, newPath, language)
+          // A tab still open at the new name (say a "deleted on disk" tab)
+          // would share its path with the renamed file, and saving it would
+          // overwrite that file.
+          const blocking = openTabAtOrUnder(newPath, existingPath)
+          if (blocking) {
+            throw new Error(`${leafName(blocking)} is open in a tab. Close it, then rename again.`)
+          }
+          const result = await window.api.renameFile(existingPath, newPath)
+          done(result)
+          // Open tabs follow the file at once: awaiting anything first let a
+          // pending auto-save write (and so recreate) the old path.
+          useEditorStore.getState().renamePath(existingPath, newPath, result.language)
           addToast({ type: 'success', message: `Renamed to ${value}` })
         }
       }

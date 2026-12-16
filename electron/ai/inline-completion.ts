@@ -14,6 +14,7 @@
  * than one request running. Pure module: network and SDK access are injected.
  */
 import type { InlineCompletionRequest, InlineCompletionResult } from '../../shared/ipc-contract'
+import { headAtBoundary, tailAtBoundary } from '../../shared/pii'
 import { PrivacyBlockedError, getPrivacyGate, type PrivacyGate } from '../privacy/gate'
 
 /** The cloud model for inline completion; chosen by the user in Settings. */
@@ -50,9 +51,11 @@ export function normalizeCompletionRequest(raw: unknown): InlineCompletionReques
   const tokens = typeof maxTokens === 'number' && Number.isFinite(maxTokens) ? Math.floor(maxTokens) : DEFAULT_MAX_TOKENS
   return {
     provider,
-    // Keep the text nearest the caret.
-    prefix: prefix.slice(-MAX_PREFIX_CHARS),
-    suffix: suffix.slice(0, MAX_SUFFIX_CHARS),
+    // Keep the text nearest the caret, cut at a line break: a window that
+    // starts or ends inside an identifier would send the part the masking
+    // can no longer recognize.
+    prefix: tailAtBoundary(prefix, MAX_PREFIX_CHARS),
+    suffix: headAtBoundary(suffix, MAX_SUFFIX_CHARS),
     language: typeof language === 'string' ? language.slice(0, 40) : 'plaintext',
     fileName: typeof fileName === 'string' ? fileName.replace(/[\r\n]/g, ' ').slice(0, 200) : 'untitled',
     maxTokens: Math.min(MAX_MAX_TOKENS, Math.max(MIN_MAX_TOKENS, tokens)),
@@ -72,8 +75,12 @@ export function pickOllamaModel(installed: readonly string[]): string | null {
 
 export const COMPLETION_SYSTEM_PROMPT = `You are a code completion engine inside an editor. The user message is a source file in which ${CURSOR} marks the caret. Reply with ONLY the text to insert at the caret: no explanation, no markdown fences, and nothing that is already present before or after the caret. Keep it short: finish the current statement or block. If nothing should be inserted, reply with an empty message.`
 
+function completionHeader(request: Pick<InlineCompletionRequest, 'fileName' | 'language'>): string {
+  return `File: ${request.fileName} (${request.language})\n\n`
+}
+
 export function buildCompletionUserMessage(request: InlineCompletionRequest): string {
-  return `File: ${request.fileName} (${request.language})\n\n${request.prefix}${CURSOR}${request.suffix}`
+  return `${completionHeader(request)}${request.prefix}${CURSOR}${request.suffix}`
 }
 
 /**
@@ -189,6 +196,7 @@ export function createInlineCompleter(deps: InlineCompleterDeps): InlineComplete
     if (!model) return { text: '', reason: 'Ollama is not running or has no models installed' }
     const options = { temperature: 0.2, num_predict: request.maxTokens }
     // OLLAMA_HOST can name another machine; the gate passes loopback hosts through unchanged.
+    // The text around the caret is masked as one, so an identifier the caret splits is still found.
     let outbound
     try {
       outbound = (deps.privacyGate ?? getPrivacyGate)().prepare({
@@ -196,13 +204,15 @@ export function createInlineCompleter(deps: InlineCompleterDeps): InlineComplete
         provider: 'ollama',
         model,
         endpoint: host,
-        texts: [request.prefix, request.suffix, buildCompletionUserMessage(request)],
+        texts: [completionHeader(request)],
+        caret: { prefix: request.prefix, suffix: request.suffix },
       })
     } catch (err) {
       if (err instanceof PrivacyBlockedError) return { text: '', reason: err.message }
       throw err
     }
-    const [prefix, suffix, userMessage] = outbound.texts
+    const { prefix, suffix } = outbound.caret ?? request
+    const userMessage = `${outbound.texts[0]}${prefix}${CURSOR}${suffix}`
 
     // Fill-in-the-middle: supported by code models (qwen2.5-coder, codellama:code, ...).
     const fim = await postJson('/api/generate', { model, prompt: prefix, suffix, stream: false, options }, signal)
@@ -238,13 +248,16 @@ export function createInlineCompleter(deps: InlineCompleterDeps): InlineComplete
         feature: 'inline-completion',
         provider: 'anthropic',
         model: ANTHROPIC_COMPLETION_MODEL,
-        texts: [COMPLETION_SYSTEM_PROMPT, buildCompletionUserMessage(request)],
+        texts: [COMPLETION_SYSTEM_PROMPT, completionHeader(request)],
+        caret: { prefix: request.prefix, suffix: request.suffix },
       })
     } catch (err) {
       if (err instanceof PrivacyBlockedError) return { text: '', reason: err.message }
       throw err
     }
-    const [system, user] = outbound.texts
+    const [system, header] = outbound.texts
+    const { prefix, suffix } = outbound.caret ?? request
+    const user = `${header}${prefix}${CURSOR}${suffix}`
     const client = await deps.createAnthropic(apiKey)
     const response = await client.messages.create(
       {

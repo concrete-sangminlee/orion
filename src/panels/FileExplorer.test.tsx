@@ -79,6 +79,41 @@ describe('FileExplorer rename and delete of a compact folder row', () => {
     ])
   })
 
+  it('refuses to rename onto the path of an open tab, so two tabs never share a path', async () => {
+    useEditorStore.setState({
+      openFiles: [{ path: '/w/todo.txt', name: 'todo.txt', content: 'stale', language: 'plaintext', isModified: true, aiModified: false, isDeletedOnDisk: true }],
+    })
+    render(<FileExplorer />)
+    openMenu('notes.txt', 'Rename')
+    const input = screen.getByDisplayValue('notes.txt')
+    fireEvent.change(input, { target: { value: 'todo.txt' } })
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter' })
+    })
+    expect(api.renameFile).not.toHaveBeenCalled()
+    expect(useToastStore.getState().toasts.map((t) => t.message)).toEqual([
+      'Operation failed: todo.txt is open in a tab. Close it, then rename again.',
+    ])
+  })
+
+  it('moves open tabs as soon as the rename succeeds, without awaiting a read first', async () => {
+    useEditorStore.setState({
+      openFiles: [{ path: '/w/notes.txt', name: 'notes.txt', content: 'edit', language: 'plaintext', isModified: true, aiModified: false }],
+    })
+    api.renameFile.mockResolvedValue({ success: true, language: 'markdown' })
+    // A read that never answers: the tab must not wait for it.
+    api.readFile.mockReturnValue(new Promise(() => {}))
+    render(<FileExplorer />)
+    fireEvent.contextMenu(screen.getAllByText('notes.txt').at(-1)!)
+    fireEvent.click(screen.getByText('Rename'))
+    const input = screen.getByDisplayValue('notes.txt')
+    fireEvent.change(input, { target: { value: 'notes.md' } })
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter' })
+    })
+    expect(useEditorStore.getState().openFiles.map((f) => [f.path, f.language])).toEqual([['/w/notes.md', 'markdown']])
+  })
+
   it('names the folder that Delete removes', () => {
     render(<FileExplorer />)
     openMenu('src/components', 'Delete')

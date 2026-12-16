@@ -167,6 +167,10 @@ type ActiveTab = 'changes' | 'history'
 
 export default function SourceControlPanel() {
   const [commitMessage, setCommitMessage] = useState('')
+  // A commit runs hooks and holds .git/index.lock: a second click or
+  // Ctrl+Enter meanwhile started a second commit that failed on the lock.
+  const [committing, setCommitting] = useState(false)
+  const committingRef = useRef(false)
   const commitInputRef = useRef<HTMLTextAreaElement>(null)
   const [focusCommitTick, setFocusCommitTick] = useState(0)
   const [branch, setBranch] = useState<string>('')
@@ -396,7 +400,7 @@ export default function SourceControlPanel() {
   }, [showBranchPicker])
 
   const handleCommit = async () => {
-    if (!commitMessage.trim() || !rootPath) return
+    if (!commitMessage.trim() || !rootPath || committingRef.current) return
     if (
       detached &&
       !window.confirm(
@@ -405,16 +409,24 @@ export default function SourceControlPanel() {
     ) {
       return
     }
-    appendOutput('Git', `[commit] Committing: "${commitMessage.trim()}"`, 'info')
+    const message = commitMessage.trim()
+    committingRef.current = true
+    setCommitting(true)
+    appendOutput('Git', `[commit] Committing: "${message}"`, 'info')
     try {
-      await window.api.gitCommit(rootPath, commitMessage.trim())
-      appendOutput('Git', `[commit] Success: "${commitMessage.trim()}"`, 'success')
+      await window.api.gitCommit(rootPath, message)
+      appendOutput('Git', `[commit] Success: "${message}"`, 'success')
       addToast({ type: 'success', message: 'Changes committed successfully' })
-      setCommitMessage('')
-      refreshStatus()
+      // Keep anything typed into the box while the commit ran.
+      setCommitMessage((current) => (current.trim() === message ? '' : current))
+      // HEAD moved without touching any file: tell the editor's git gutter.
+      useScmStore.getState().notifyChanged()
     } catch (err: any) {
       appendOutput('Git', `[commit] Failed: ${err?.message || 'Unknown error'}`, 'error')
       addToast({ type: 'error', message: err?.message || 'Commit failed' })
+    } finally {
+      committingRef.current = false
+      setCommitting(false)
     }
   }
 
@@ -769,15 +781,27 @@ export default function SourceControlPanel() {
   const handleStageChecked = async () => {
     if (!rootPath || selectedFileChecks.size === 0) return
     const filesToStage = Array.from(selectedFileChecks)
+    const failed: string[] = []
+    let firstError = ''
     for (const filePath of filesToStage) {
       try {
         await window.api.gitStage(rootPath, filePath)
         appendOutput('Git', `[stage] Staged: ${filePath}`, 'info')
       } catch (err: any) {
         appendOutput('Git', `[stage] Failed: ${filePath}: ${err?.message}`, 'error')
+        failed.push(filePath)
+        firstError ||= err?.message || 'unknown error'
       }
     }
-    setSelectedFileChecks(new Set())
+    // Files that did not stage stay checked, and the user is told: committing
+    // without them while believing they were included is the failure to avoid.
+    setSelectedFileChecks(new Set(failed))
+    if (failed.length > 0) {
+      addToast({
+        type: 'error',
+        message: `Could not stage ${failed.length === 1 ? failed[0] : `${failed.length} files`}: ${firstError}`,
+      })
+    }
     refreshStatus()
   }
 
@@ -881,11 +905,16 @@ export default function SourceControlPanel() {
     }
   }
 
-  // Add rebase/tags to refresh cycle
   useEffect(() => {
-    refreshRebaseStatus()
     fetchTags()
-  }, [refreshRebaseStatus, fetchTags])
+  }, [fetchTags])
+
+  // A rebase can start or end outside this panel (a terminal, a pull): keep
+  // the banner in step with the same visible-window poll as the status.
+  useEffect(() => startVisiblePoll(refreshRebaseStatus, 5000), [refreshRebaseStatus])
+  useEffect(() => {
+    if (scmRevision > 0) void refreshRebaseStatus()
+  }, [scmRevision, refreshRebaseStatus])
 
   // Fetch tags when history tab activates
   useEffect(() => {
@@ -957,7 +986,14 @@ export default function SourceControlPanel() {
           {/* Checkbox for multi-select staging */}
           {!isStaged && (
             <div
+              role="checkbox"
+              aria-checked={selectedFileChecks.has(file.path)}
+              aria-label={`Select ${file.path}`}
+              tabIndex={0}
               onClick={(e) => { e.stopPropagation(); toggleFileCheck(file.path) }}
+              onKeyDown={(e) => {
+                if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); toggleFileCheck(file.path) }
+              }}
               style={{
                 width: 16,
                 height: 16,
@@ -1597,7 +1633,8 @@ export default function SourceControlPanel() {
         </div>
         <button
           onClick={handleCommit}
-          disabled={!commitMessage.trim()}
+          disabled={!commitMessage.trim() || committing}
+          aria-busy={committing}
           style={{
             width: '100%',
             marginTop: 6,
@@ -1606,7 +1643,7 @@ export default function SourceControlPanel() {
             border: 'none',
             fontSize: 12,
             fontWeight: 600,
-            cursor: commitMessage.trim() ? 'pointer' : 'default',
+            cursor: commitMessage.trim() && !committing ? 'pointer' : 'default',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',

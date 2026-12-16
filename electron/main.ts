@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, screen, shell } from 'electron'
+import { app, BrowserWindow, dialog, Menu, screen, session, shell } from 'electron'
 import path from 'path'
 import fs from 'fs'
 import { fileURLToPath } from 'url'
@@ -18,7 +18,7 @@ import { registerClipboardHandlers } from './ipc/clipboard'
 import { registerShellHandlers } from './ipc/shell'
 import { registerTaskHandlers } from './ipc/tasks'
 import { configureIpcTrust, handle, listen, emit } from './ipc/typed-ipc'
-import { decideNavigation, type AppOrigin } from './security/app-origin'
+import { decideNavigation, isAppUrl, type AppOrigin } from './security/app-origin'
 import { grantFileAccess, initGrantedFiles } from './workspace/granted-files'
 import { grantWorkspaceRoot, initGrantedRoots } from './workspace/granted-roots'
 import { itemsFromArgs } from './workspace/launch-args'
@@ -708,6 +708,26 @@ const APP_ORIGIN: AppOrigin = {
   rendererRoot: path.join(MAIN_DIR, '../dist'),
 }
 
+// Web permissions the renderer uses: navigator.clipboard (copy buttons, the
+// terminal's paste). Electron grants every other permission by default
+// (camera, microphone, geolocation, notifications, ...), so deny those, and
+// grant clipboard access only to the app's own pages.
+const ALLOWED_PERMISSIONS = new Set(['clipboard-read', 'clipboard-sanitized-write'])
+
+function isPermissionAllowed(permission: string, requestingUrl: string | undefined): boolean {
+  return ALLOWED_PERMISSIONS.has(permission) && isAppUrl(requestingUrl, APP_ORIGIN)
+}
+
+function registerPermissionHandlers() {
+  const ses = session.defaultSession
+  ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    callback(isPermissionAllowed(permission, details.requestingUrl || webContents.getURL()))
+  })
+  ses.setPermissionCheckHandler((webContents, permission, _requestingOrigin, details) => {
+    return isPermissionAllowed(permission, details.requestingUrl || webContents?.getURL())
+  })
+}
+
 function registerIpcHandlers() {
   configureIpcTrust(APP_ORIGIN)
   registerFilesystemHandlers(() => mainWindow)
@@ -808,6 +828,7 @@ if (!gotSingleInstanceLock) {
     // Start decrypting the stored API keys without holding up the window (the
     // OS keyring can take a while); handlers that read keys await ready().
     void getApiKeyStore().ready()
+    registerPermissionHandlers()
     registerIpcHandlers()
 
     // Build and set application menu

@@ -14,7 +14,7 @@ import {
   buildFileTree,
   detectLanguage,
 } from '../filesystem/operations'
-import { startWatching, stopWatching, recordKnownContent } from '../filesystem/watcher'
+import { startWatching, stopWatching, recordKnownContent, moveKnownContent } from '../filesystem/watcher'
 import { setProjectPath } from '../workspace/project-path'
 import { resolveActiveWorkspacePath, resolveWorkspaceRootPath, WorkspacePathAccessError } from './workspace-path-guard'
 import { grantFileAccess, isGrantedFile, isMissingGrantedFile } from '../workspace/granted-files'
@@ -108,14 +108,19 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
       : { content, language: detectLanguage(safeFilePath) }
   })
 
-  handle(IPC.FS_WRITE_FILE, async (_event, filePath: unknown, content: unknown) => {
+  handle(IPC.FS_WRITE_FILE, async (_event, filePath: unknown, content: unknown, encodingFrom?: unknown) => {
     try {
       if (typeof content !== 'string') {
         return { success: false, error: 'Invalid file content: expected a string' }
       }
       const safeFilePath = await resolveEditableFilePath(filePath)
+      // Save As: a new file takes the encoding of the file the buffer came
+      // from. Only a path the editor may read lends its encoding.
+      const safeEncodingFrom = encodingFrom === undefined
+        ? undefined
+        : await resolveEditableFilePath(encodingFrom).catch(() => undefined)
       // Written in the encoding the file was opened in (BOM, UTF-16).
-      const bytes = encodeFileContent(safeFilePath, content)
+      const bytes = encodeFileContent(safeFilePath, content, safeEncodingFrom)
       recordKnownContent(safeFilePath, bytes)
       await writeFileBytes(safeFilePath, bytes)
       // Again once the bytes are on disk: a watcher event that fired mid-write
@@ -143,7 +148,10 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
       const safeOldPath = await resolveActiveWorkspacePath(oldPath, 'old path')
       const safeNewPath = await resolveActiveWorkspacePath(newPath, 'new path')
       await renameItem(safeOldPath, safeNewPath)
-      return { success: true }
+      await moveKnownContent(safeOldPath, safeNewPath)
+      // The renamed file's language, so the renderer can retarget its tabs at
+      // once instead of awaiting a read (a save meanwhile recreated the old path).
+      return { success: true, language: detectLanguage(safeNewPath) }
     } catch (err: any) {
       return { success: false, error: err.message }
     }

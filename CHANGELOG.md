@@ -72,6 +72,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CodeLens reference counts read each open file once.** They copied and scanned every open model again for each definition in the file; each model's identifier counts are now computed once and kept until it changes.
 
 ### Fixed
+- Push, pull and fetch no longer hang on a credential or ssh host-key prompt shown in the terminal Orion was started from (or nowhere): git runs with terminal prompts off and ssh in batch mode (unless you configured your own ssh command), so they fail at once with git's message. They also get the same 10-minute limit as commits, so a slow pre-push hook is no longer killed at 2 minutes.
+- Discarding an untracked folder that is a separate git repository said it was discarded while nothing was deleted; it now says Orion does not delete repositories.
+- Switching branch from the status bar now warns before leaving commits on a detached HEAD behind, as the Source Control panel does.
+- A second click (or Ctrl+Enter) on Commit while a commit's hooks were running started another commit that failed on `index.lock`; one commit runs at a time, and text typed meanwhile is kept.
+- Stage Selected said nothing when some files failed to stage; it now shows an error and keeps those files selected.
+- The editor's git gutter now refreshes after a commit, a save, or returning to the window, and no longer jumps to the disk's line numbers while the buffer has unsaved edits.
+- The rebase banner in Source Control follows rebases started or finished elsewhere (a terminal, a pull).
 - AI ghost text is dismissed when you click or arrow the caret away from it, is cleared on a file switch, and no longer leaves the loading indicator on when a reply arrives too late; Ctrl+Right only accepts a word while the caret is at the suggestion in the same file.
 - Ctrl+Right word-by-word accept of a ghost-text suggestion now works repeatedly instead of only for the first word.
 - Tab no longer gets taken over by ghost text when none is shown: it accepts the suggest-widget item, jumps to the next snippet tab stop or indents as usual.
