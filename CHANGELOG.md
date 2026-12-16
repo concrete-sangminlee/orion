@@ -72,6 +72,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CodeLens reference counts read each open file once.** They copied and scanned every open model again for each definition in the file; each model's identifier counts are now computed once and kept until it changes.
 
 ### Fixed
+- AI ghost text is dismissed when you click or arrow the caret away from it, is cleared on a file switch, and no longer leaves the loading indicator on when a reply arrives too late; Ctrl+Right only accepts a word while the caret is at the suggestion in the same file.
+- Ctrl+Right word-by-word accept of a ghost-text suggestion now works repeatedly instead of only for the first word.
+- Tab no longer gets taken over by ghost text when none is shown: it accepts the suggest-widget item, jumps to the next snippet tab stop or indents as usual.
+- An inline AI edit (Ctrl+I) inserted at an empty caret now lands where that code is when you accept it, even if lines were added or removed above it meanwhile.
+- The inline AI edit preview no longer marks every line as changed in files with Windows (CRLF) line endings.
+- OLLAMA_HOST without a port (e.g. `0.0.0.0`) now uses Ollama's port 11434 instead of port 80, and an `https://` OLLAMA_HOST no longer makes the AI bridge fail to start.
+- When chat history no longer fits in local storage, the oldest non-favorite conversations are left out of storage so new chats are still saved, and a warning says so instead of later chats silently disappearing after a restart.
+- `orion format --dry-run` no longer formats: with a native formatter it runs the formatter's check instead of `--write`/`--fix`, and AI formatting of a directory shows the diffs without writing. AI formatting of a directory now lists the files and asks before sending and rewriting them (unless `--yes`).
+- `orion format` runs Prettier, ESLint, Black, rustfmt and gofmt without a shell, so a file named `$postId.tsx` is no longer expanded and `$(cmd)` in a file name no longer runs. A project-local Prettier or ESLint is run directly; npx is used only for one already installed.
+- `orion format` reported a formatter that failed (bad config, syntax error) as "Formatted" and exited 0. It now prints the tool's output and exits 1; `--check` tells files that need formatting apart from a tool that could not run.
+- `orion migrate` no longer silently replaces an existing different output file (`index.js` → an existing `index.ts`): it asks, or needs `--force` under `--yes`, and keeps a backup of the replaced file.
+- `orion generate --yes` no longer overwrites an existing file; only `--force` does, and the old file is backed up first. A cut-off or empty AI reply is no longer written.
+- `orion fix --auto` exited 0 and, under `--yes`, committed the change when the tests still failed after the last attempt; it now exits 1 and does not commit.
+- `orion refactor --rename` silently renamed in at most 100 of the files using the name (out of the first 200 scanned); it now refuses with a message when the rename would be incomplete. `--unused` warns when it analyzes only part of a directory.
+- With Ollama, an error reported mid-stream was ignored and a stream cut off before its end marker counted as complete, so a partial reply could be saved as a whole file. Both are now errors for commands that rewrite files.
+- Commands that rewrite a file (`edit`, `fix`, `format`, `migrate`, `refactor`) refuse binary and non-UTF-8 files, which they used to save with every undecodable byte replaced; a UTF-8 BOM is kept.
+- Files rewritten from an AI reply keep their final newline and the indentation of their first line, which trimming the reply removed.
+- Commit messages are passed to `git commit` on stdin instead of through a predictably named file in the shared temp directory.
+- `orion run --fix` refuses to write inside `.git`.
+- `orion undo` with nothing to undo, `orion boilerplate` with an unknown template, and `orion config-export --import` with an invalid file now exit 1.
 - Opening another folder no longer strands unsaved tabs from the previous one: files the editor had open from a workspace earlier in the session can still be saved (and auto-saved) after the switch, where every save used to be refused and quitting could only discard the edits. Other files of the old folder stay off limits.
 - Closing a terminal whose split was focused left the terminal area blank, with split, clear and kill acting on a terminal that no longer existed; focus now moves to the closed split's parent or the first remaining terminal.
 - Terminals with heavy output (`yes`, a large `cat`) no longer freeze the window: output is sent in batches, and a shell that runs far ahead of the view is paused until xterm catches up, instead of flooding the IPC queue until xterm discarded output. A killed shell's late output no longer appears in the terminal that reuses its id.

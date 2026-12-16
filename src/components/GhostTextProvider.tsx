@@ -325,6 +325,24 @@ function confidenceClass(confidence: number): string {
 // Component
 // ---------------------------------------------------------------------------
 
+/** True while a suggestion is shown at the caret; Tab and Ctrl+Right accept only then. */
+export const GHOST_TEXT_VISIBLE_KEY = 'orionGhostTextVisible'
+
+/**
+ * Tab accepts the suggestion only while one is shown at the caret, and never
+ * over the suggest widget or a snippet's tab stops; otherwise the key falls
+ * through to Monaco (accept suggestion, next tab stop, indent).
+ */
+export const ACCEPT_GHOST_PRECONDITION = `${GHOST_TEXT_VISIBLE_KEY} && !suggestWidgetVisible && !inSnippetMode`
+
+/** Where the caret is after inserting `text` at `line`:`column`. */
+function endOfInsert(line: number, column: number, text: string): { lineNumber: number; column: number } {
+  const lines = text.split('\n')
+  return lines.length === 1
+    ? { lineNumber: line, column: column + lines[0].length }
+    : { lineNumber: line + lines.length - 1, column: lines[lines.length - 1].length + 1 }
+}
+
 export default function GhostTextProvider({ editor, monaco, language, filePath }: GhostTextProviderProps) {
   // Off when disabled in Settings or when no provider is selected.
   const enabled = useCompletionStore((s) => s.enabled && s.provider !== 'off')
@@ -339,8 +357,18 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
   const confidenceRef = useRef<number>(0.5)
   const loadingDecorationRef = useRef<string[]>([])
   const styleInjectedRef = useRef(false)
+  /** The suggestion text not yet accepted; null when none is shown. */
   const currentGhostRef = useRef<string | null>(null)
-  const partialAcceptIdxRef = useRef<number>(0)
+  /** The model the suggestion was made for. */
+  const ghostModelRef = useRef<MonacoEditor.ITextModel | null>(null)
+  /** Where the request in flight was made, so a caret that stays there keeps it. */
+  const requestPosRef = useRef<{ model: MonacoEditor.ITextModel; lineNumber: number; column: number } | null>(null)
+  /**
+   * Set while an accept edits the text: its own content and caret events must
+   * not dismiss the suggestion (a partial accept shows the rest afterwards).
+   */
+  const acceptingRef = useRef<'full' | 'partial' | null>(null)
+  const visibleKeyRef = useRef<MonacoEditor.IContextKey<boolean> | null>(null)
 
   const strategy = useMemo(() => getStrategy(language), [language])
 
@@ -360,6 +388,19 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
     document.head.appendChild(style)
     styleInjectedRef.current = true
   }, [])
+
+  // -----------------------------------------------------------------------
+  // Context key: a suggestion is shown at the caret
+  // -----------------------------------------------------------------------
+  useEffect(() => {
+    if (!editor) return
+    const key = editor.createContextKey<boolean>(GHOST_TEXT_VISIBLE_KEY, false)
+    visibleKeyRef.current = key
+    return () => {
+      key.reset()
+      if (visibleKeyRef.current === key) visibleKeyRef.current = null
+    }
+  }, [editor])
 
   // -----------------------------------------------------------------------
   // Loading indicator decoration helpers
@@ -391,6 +432,29 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
     }
   }, [editor])
 
+  /** Show `text` as the suggestion at `line`:`column` of `model`. */
+  const showGhost = useCallback((model: MonacoEditor.ITextModel, text: string, line: number, column: number) => {
+    currentGhostRef.current = text
+    ghostModelRef.current = model
+    requestPosRef.current = null
+    setGhostText(text, line, column)
+    visibleKeyRef.current?.set(true)
+  }, [setGhostText])
+
+  /** Drop the suggestion and any request for one. */
+  const dismiss = useCallback(() => {
+    if (debounceRef.current) clearTimeout(debounceRef.current)
+    debounceRef.current = null
+    abortRef.current?.abort()
+    abortRef.current = null
+    requestPosRef.current = null
+    currentGhostRef.current = null
+    ghostModelRef.current = null
+    visibleKeyRef.current?.set(false)
+    clear()
+    clearLoadingDecoration()
+  }, [clear, clearLoadingDecoration])
+
   // -----------------------------------------------------------------------
   // Request completion
   // -----------------------------------------------------------------------
@@ -405,6 +469,8 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
     const controller = new AbortController()
     abortRef.current = controller
     const versionAtRequest = model.getVersionId()
+    /** Still the newest request: only that one may change the loading state. */
+    const isLatest = () => abortRef.current === controller
 
     const textBeforeCursor = model.getValueInRange({
       startLineNumber: position.lineNumber,
@@ -461,13 +527,12 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
       ?? completionCache.getPartialMatch(prefix, language)
     if (cached) {
       confidenceRef.current = cached.confidence
-      currentGhostRef.current = cached.text
-      partialAcceptIdxRef.current = 0
-      setGhostText(cached.text, position.lineNumber, position.column)
+      showGhost(model, cached.text, position.lineNumber, position.column)
       return
     }
 
     // ---- Gather rich context ----
+    requestPosRef.current = { model, lineNumber: position.lineNumber, column: position.column }
     setLoading(true)
     showLoadingDecoration(position.lineNumber)
 
@@ -490,9 +555,20 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
 
       // A newer request, a caret move or an edit since the request makes this
       // answer one for a different place: drop it rather than show it there.
-      if (controller.signal.aborted || model.getVersionId() !== versionAtRequest) return
+      // The loading state is this request's to end unless a newer one owns it.
       const caret = editor?.getPosition()
-      if (caret && (caret.lineNumber !== position.lineNumber || caret.column !== position.column)) return
+      if (
+        controller.signal.aborted
+        || model.getVersionId() !== versionAtRequest
+        || editor?.getModel() !== model
+        || (caret && (caret.lineNumber !== position.lineNumber || caret.column !== position.column))
+      ) {
+        if (isLatest()) {
+          requestPosRef.current = null
+          setLoading(false)
+        }
+        return
+      }
 
       if (response?.text) {
         let completionText: string = response.text
@@ -503,8 +579,6 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
         if (completionText.trim()) {
           const confidence = estimateConfidence(response, completionText, strategy)
           confidenceRef.current = confidence
-          currentGhostRef.current = completionText
-          partialAcceptIdxRef.current = 0
 
           // Cache the completion
           completionCache.set(prefix, language, completionText, confidence)
@@ -520,7 +594,7 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
             editorDom.classList.add(confidenceClass(confidence))
           }
 
-          setGhostText(completionText, position.lineNumber, position.column)
+          showGhost(model, completionText, position.lineNumber, position.column)
         } else {
           clear()
         }
@@ -529,14 +603,17 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
       }
     } catch (err) {
       if (!(err instanceof DOMException && err.name === 'AbortError')) {
-        clear()
+        if (isLatest()) clear()
       }
     } finally {
-      clearLoadingDecoration()
+      if (isLatest()) {
+        requestPosRef.current = null
+        clearLoadingDecoration()
+      }
     }
   }, [
     enabled, filePath, language, strategy, editor,
-    setGhostText, setLoading, clear,
+    showGhost, setLoading, clear,
     showLoadingDecoration, clearLoadingDecoration,
   ])
 
@@ -554,6 +631,7 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
 
         if (
           store.ghostText &&
+          model === ghostModelRef.current &&
           store.triggerLine === position.lineNumber &&
           store.triggerColumn === position.column
         ) {
@@ -589,30 +667,32 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
     )
     disposableRef.current = disposable
 
-    // Moving the caret dismisses the suggestion. It does not request a new
-    // one: only typing does, so navigating a file costs no completion requests.
+    // Moving the caret away from the suggestion (a click, an arrow key, Home,
+    // ...) dismisses it. It does not request a new one: only typing does, so
+    // navigating a file costs no completion requests.
     const cursorDisposable = editor.onDidChangeCursorPosition((e) => {
-      if (e.reason === 3) return // Explicit cursor set, skip
+      if (acceptingRef.current) return
       // Typing moves the caret too; the content handler below owns that case.
       if (e.source === 'keyboard' && debounceRef.current) return
 
-      if (debounceRef.current) clearTimeout(debounceRef.current)
-      debounceRef.current = null
-      abortRef.current?.abort()
-      clear()
-      clearLoadingDecoration()
-      currentGhostRef.current = null
-      partialAcceptIdxRef.current = 0
+      const model = editor.getModel()
+      const { lineNumber, column } = e.position
+      const store = useCompletionStore.getState()
+      const atGhost = !!store.ghostText && model === ghostModelRef.current
+        && store.triggerLine === lineNumber && store.triggerColumn === column
+      const pending = requestPosRef.current
+      const atRequest = !!pending && pending.model === model
+        && pending.lineNumber === lineNumber && pending.column === column
+      if (atGhost || atRequest) return
+
+      dismiss()
     })
 
     // Typing: clear the current suggestion and ask for a new one after a pause.
     const contentDisposable = editor.onDidChangeModelContent(() => {
-      if (debounceRef.current) clearTimeout(debounceRef.current)
-      abortRef.current?.abort()
-      clear()
-      clearLoadingDecoration()
-      currentGhostRef.current = null
-      partialAcceptIdxRef.current = 0
+      // A partial accept's own edit: it shows the rest of the suggestion itself.
+      if (acceptingRef.current === 'partial') return
+      dismiss()
 
       // Re-trigger with debounce after typing
       debounceRef.current = setTimeout(() => {
@@ -625,15 +705,17 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
       }, debounceMs)
     })
 
+    // Another file in the same editor: the suggestion was for the old one.
+    const modelDisposable = editor.onDidChangeModel(() => dismiss())
+
     return () => {
       disposable.dispose()
       cursorDisposable.dispose()
       contentDisposable.dispose()
-      if (debounceRef.current) clearTimeout(debounceRef.current)
-      if (abortRef.current) abortRef.current.abort()
-      clearLoadingDecoration()
+      modelDisposable.dispose()
+      dismiss()
     }
-  }, [editor, monaco, enabled, debounceMs, requestCompletion, clear, clearLoadingDecoration])
+  }, [editor, monaco, enabled, debounceMs, requestCompletion, dismiss])
 
   // -----------------------------------------------------------------------
   // Tab: accept full completion
@@ -645,40 +727,41 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
       id: 'orion-accept-ghost-text',
       label: 'Accept AI Completion',
       keybindings: [monaco.KeyCode.Tab],
-      precondition: undefined,
+      precondition: ACCEPT_GHOST_PRECONDITION,
       run: () => {
         const store = useCompletionStore.getState()
         const caret = editor.getPosition()
+        const model = editor.getModel()
         // Only accept a suggestion made for where the caret is; Tab elsewhere indents.
-        if (store.ghostText && store.triggerLine && store.triggerColumn
+        if (store.ghostText && store.triggerLine && store.triggerColumn && model && model === ghostModelRef.current
           && caret?.lineNumber === store.triggerLine && caret.column === store.triggerColumn) {
-          const model = editor.getModel()
-          if (!model) return
-
-          // Insert the full ghost text (supports multi-line)
-          editor.executeEdits('ghost-text', [{
-            range: {
-              startLineNumber: store.triggerLine,
-              startColumn: store.triggerColumn,
-              endLineNumber: store.triggerLine,
-              endColumn: store.triggerColumn,
-            },
-            text: store.ghostText,
-          }])
-
-          // Move cursor to end of inserted text
-          const insertedLines = store.ghostText.split('\n')
-          const endLine = store.triggerLine + insertedLines.length - 1
-          const endCol = insertedLines.length === 1
-            ? store.triggerColumn + insertedLines[0].length
-            : insertedLines[insertedLines.length - 1].length + 1
-          editor.setPosition({ lineNumber: endLine, column: endCol })
+          const text = store.ghostText
+          const end = endOfInsert(store.triggerLine, store.triggerColumn, text)
+          acceptingRef.current = 'full'
+          try {
+            // Insert the full ghost text (supports multi-line)
+            editor.executeEdits('ghost-text', [{
+              range: {
+                startLineNumber: store.triggerLine,
+                startColumn: store.triggerColumn,
+                endLineNumber: store.triggerLine,
+                endColumn: store.triggerColumn,
+              },
+              text,
+            }])
+            // Move cursor to end of inserted text
+            editor.setPosition(end)
+          } finally {
+            acceptingRef.current = null
+          }
 
           currentGhostRef.current = null
-          partialAcceptIdxRef.current = 0
+          ghostModelRef.current = null
+          visibleKeyRef.current?.set(false)
           clear()
         } else {
-          // No ghost text – do normal tab
+          // Stale key: do what Tab does without a suggestion.
+          visibleKeyRef.current?.set(false)
           editor.trigger('keyboard', 'tab', null)
         }
       },
@@ -697,23 +780,22 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
       id: 'orion-accept-ghost-word',
       label: 'Accept Next Word of AI Completion',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.RightArrow],
-      precondition: undefined,
+      precondition: GHOST_TEXT_VISIBLE_KEY,
       run: () => {
         const store = useCompletionStore.getState()
-        const ghost = currentGhostRef.current
-        if (!ghost || !store.triggerLine || !store.triggerColumn) {
-          // No ghost text – do normal ctrl+right (word navigation)
+        const remaining = currentGhostRef.current
+        const model = editor.getModel()
+        const caret = editor.getPosition()
+        // The rest of the suggestion goes where it is shown, at the caret, in
+        // the file it was made for; anything else is plain word navigation.
+        if (
+          !remaining || !store.triggerLine || !store.triggerColumn || !model
+          || model !== ghostModelRef.current
+          || caret?.lineNumber !== store.triggerLine || caret.column !== store.triggerColumn
+        ) {
+          if (remaining) dismiss()
+          visibleKeyRef.current?.set(false)
           editor.trigger('keyboard', 'cursorWordRight', null)
-          return
-        }
-
-        // Determine next word boundary in the remaining ghost text
-        const idx = partialAcceptIdxRef.current
-        const remaining = ghost.slice(idx)
-        if (!remaining) {
-          currentGhostRef.current = null
-          partialAcceptIdxRef.current = 0
-          clear()
           return
         }
 
@@ -721,60 +803,39 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
         const wordMatch = remaining.match(/^(\s*\S+)/)
         const acceptLength = wordMatch ? wordMatch[1].length : remaining.length
         const acceptedText = remaining.slice(0, acceptLength)
+        const insertLine = store.triggerLine
+        const insertCol = store.triggerColumn
+        const end = endOfInsert(insertLine, insertCol, acceptedText)
 
-        // Calculate the current insert position
-        const alreadyInserted = ghost.slice(0, idx)
-        const alreadyLines = alreadyInserted.split('\n')
-        let insertLine: number
-        let insertCol: number
-        if (alreadyLines.length === 1) {
-          insertLine = store.triggerLine
-          insertCol = store.triggerColumn + alreadyLines[0].length
-        } else {
-          insertLine = store.triggerLine + alreadyLines.length - 1
-          insertCol = alreadyLines[alreadyLines.length - 1].length + 1
+        acceptingRef.current = 'partial'
+        try {
+          editor.executeEdits('ghost-text-partial', [{
+            range: {
+              startLineNumber: insertLine,
+              startColumn: insertCol,
+              endLineNumber: insertLine,
+              endColumn: insertCol,
+            },
+            text: acceptedText,
+          }])
+          // Move cursor to end of accepted text
+          editor.setPosition(end)
+        } finally {
+          acceptingRef.current = null
         }
 
-        editor.executeEdits('ghost-text-partial', [{
-          range: {
-            startLineNumber: insertLine,
-            startColumn: insertCol,
-            endLineNumber: insertLine,
-            endColumn: insertCol,
-          },
-          text: acceptedText,
-        }])
-
-        // Move cursor to end of accepted text
-        const acceptedLines = acceptedText.split('\n')
-        let newLine: number
-        let newCol: number
-        if (acceptedLines.length === 1) {
-          newLine = insertLine
-          newCol = insertCol + acceptedLines[0].length
-        } else {
-          newLine = insertLine + acceptedLines.length - 1
-          newCol = acceptedLines[acceptedLines.length - 1].length + 1
-        }
-        editor.setPosition({ lineNumber: newLine, column: newCol })
-
-        // Update partial index
-        partialAcceptIdxRef.current = idx + acceptLength
-
-        // Update ghost text to show remaining
-        const newRemaining = ghost.slice(idx + acceptLength)
+        // Show the rest after the accepted word, or finish.
+        const newRemaining = remaining.slice(acceptLength)
         if (newRemaining.trim()) {
-          setGhostText(newRemaining, newLine, newCol)
+          showGhost(model, newRemaining, end.lineNumber, end.column)
         } else {
-          currentGhostRef.current = null
-          partialAcceptIdxRef.current = 0
-          clear()
+          dismiss()
         }
       },
     })
 
     return () => action.dispose()
-  }, [editor, monaco, clear, setGhostText])
+  }, [editor, monaco, dismiss, showGhost])
 
   // Render nothing – this is a behavior-only component
   return null

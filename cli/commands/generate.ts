@@ -22,7 +22,6 @@ import {
   printInfo,
   printSuccess,
   printError,
-  printWarning,
   startSpinner,
   stopSpinner,
   writeFileContent,
