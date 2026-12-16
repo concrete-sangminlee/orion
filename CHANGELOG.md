@@ -67,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CodeLens reference counts read each open file once.** They copied and scanned every open model again for each definition in the file; each model's identifier counts are now computed once and kept until it changes.
 
 ### Fixed
+- Open Recent: a file opened from outside the workspace was refused ("outside workspace root") when reopened after a restart, because the main process forgot the grant. Grants for files the user opened (up to 50, pinned to their real path) are now remembered like workspace roots, and a deleted or moved file is dropped from the list when opening it fails.
 - Chat: New Chat while a reply streamed lost the reply's unsaved text; a forked conversation and a deleted message were not saved; deleting the last conversation stopped saving anything typed next; stopping a reply and asking again within a second dropped the question from the history; and StrictMode created two empty conversations on first launch.
 - Terminal: closing a tab while its split pane was active left the panel blank, and closing an active split went to the first tab instead of its parent.
 - Problems and terminal links now put the cursor at the reported column, not column 1.

@@ -17,7 +17,7 @@ import {
 import { startWatching, stopWatching, recordKnownContent } from '../filesystem/watcher'
 import { setProjectPath } from '../workspace/project-path'
 import { resolveActiveWorkspacePath, resolveWorkspaceRootPath, WorkspacePathAccessError } from './workspace-path-guard'
-import { grantFileAccess, isGrantedFile } from '../workspace/granted-files'
+import { grantFileAccess, isGrantedFile, isMissingGrantedFile } from '../workspace/granted-files'
 import { grantWorkspaceRoot, isGrantedWorkspaceRoot } from '../workspace/granted-roots'
 import { isSafeRevealPath } from '../../shared/path-safety'
 import { handle, listen } from './typed-ipc'
@@ -49,6 +49,11 @@ async function resolveEditableFilePath(filePath: unknown): Promise<string> {
   } catch (err) {
     if (err instanceof WorkspacePathAccessError && isGrantedFile(filePath)) {
       return path.resolve(filePath)
+    }
+    // A file opened from outside the workspace that has since been deleted:
+    // say so, so the recent-files list can drop it, rather than "refused".
+    if (err instanceof WorkspacePathAccessError && isMissingGrantedFile(filePath)) {
+      throw Object.assign(new Error(`ENOENT: no such file or directory, open '${path.resolve(filePath as string)}'`), { code: 'ENOENT' })
     }
     throw err
   }

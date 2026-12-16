@@ -9,6 +9,8 @@ interface RecentFile {
 interface RecentFilesStore {
   recentFiles: RecentFile[]
   addRecentFile: (path: string, name: string) => void
+  /** Drop a file that no longer exists. */
+  removeRecentFile: (path: string) => void
   clearRecent: () => void
   getRecent: (limit?: number) => RecentFile[]
 }
@@ -48,6 +50,14 @@ export const useRecentFilesStore = create<RecentFilesStore>((set, get) => ({
     set((state) => {
       const filtered = state.recentFiles.filter((f) => f.path !== path)
       const updated = [{ path, name, timestamp: Date.now() }, ...filtered].slice(0, 30)
+      persist(updated)
+      return { recentFiles: updated }
+    }),
+
+  removeRecentFile: (path) =>
+    set((state) => {
+      const updated = state.recentFiles.filter((f) => f.path !== path)
+      if (updated.length === state.recentFiles.length) return state
       persist(updated)
       return { recentFiles: updated }
     }),
