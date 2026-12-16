@@ -127,8 +127,12 @@ function colorToRGBA(color: string): { r: number; g: number; b: number; a: numbe
   return null
 }
 
-/** Languages that get the color picker; Monaco ids only. */
-const COLOR_PROVIDER_LANGUAGES = ['css', 'scss', 'less', 'html', 'javascript', 'typescript', 'json']
+/**
+ * Languages that get the color picker; Monaco ids only. css, scss, less and
+ * json are left out: Monaco's CSS and JSON language services already provide
+ * their colors, and a second provider drew every swatch twice.
+ */
+const COLOR_PROVIDER_LANGUAGES = ['html', 'javascript', 'typescript']
 
 export function registerColorProviders(monaco: Monaco): void {
   for (const lang of COLOR_PROVIDER_LANGUAGES) {
