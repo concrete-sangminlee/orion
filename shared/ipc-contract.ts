@@ -155,8 +155,11 @@ export interface FileWatchEventPayload {
 export type GitFileState = 'modified' | 'added' | 'deleted' | 'untracked' | 'renamed'
 
 export interface GitStatusFile {
+  /** Relative to the workspace folder (it starts with `../` when outside it). */
   path: string
   state: GitFileState
+  /** For a rename or copy, the path it came from. */
+  origPath?: string
 }
 
 export interface GitStatusResult {
@@ -172,6 +175,8 @@ export interface GitStatusResult {
   files: GitStatusFile[]
   staged: GitStatusFile[]
   unstaged: GitStatusFile[]
+  /** Unmerged paths (merge, rebase, cherry-pick or stash conflicts); in neither list above. */
+  conflicted: GitStatusFile[]
   ahead: number
   behind: number
 }
@@ -209,7 +214,8 @@ export interface GitBlameEntry {
 }
 
 export interface GitShowResult extends GitLogEntry {
-  filesChanged: { file: string; changes: string }[]
+  /** Insertions and deletions are null for a binary file. */
+  filesChanged: { file: string; changes: string; insertions: number | null; deletions: number | null }[]
   summary: string
 }
 
@@ -526,7 +532,6 @@ export interface IpcInvokeContract {
   // Shell
   'shell:open-external': (url: string) => OperationResult
   'shell:show-item-in-folder': (filePath: string) => OperationResult
-  'shell:open-path': (filePath: string) => OperationResult
 
   // Git — queries (degrade to empty results outside a repository)
   'git:status': (cwd: string) => GitStatusResult
@@ -555,7 +560,7 @@ export interface IpcInvokeContract {
 
   // Git — mutations (reject with git's stderr when the command fails)
   'git:stage': (cwd: string, filePath: string) => boolean
-  'git:unstage': (cwd: string, filePath: string) => boolean
+  'git:unstage': (cwd: string, filePath: string, origPath?: string) => boolean
   'git:stage-all': (cwd: string) => boolean
   'git:unstage-all': (cwd: string) => boolean
   'git:discard': (cwd: string, filePath: string) => boolean

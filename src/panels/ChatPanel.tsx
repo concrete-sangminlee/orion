@@ -1635,11 +1635,13 @@ function ConversationSidebar({
         if (remaining.length > 0) {
           loadMessages(remaining[0].messages)
         } else {
+          // Without an active conversation nothing typed next would be saved
+          createConversation()
           clearMessages()
         }
       }
     },
-    [activeConversationId, deleteConversation, loadMessages, clearMessages],
+    [activeConversationId, deleteConversation, createConversation, loadMessages, clearMessages],
   )
 
   const handleRenameStart = useCallback(
@@ -2082,10 +2084,7 @@ export default function ChatPanel() {
   } = useChatStore()
   const isStreaming = useChatStore((s) => s.pendingTurn !== null)
 
-  const {
-    activeConversationId,
-    createConversation,
-  } = useChatHistoryStore()
+  const createConversation = useChatHistoryStore((s) => s.createConversation)
 
   const { addToast } = useToastStore()
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
@@ -2097,7 +2096,8 @@ export default function ChatPanel() {
 
   // On first mount, ensure there is an active conversation
   useEffect(() => {
-    if (!activeConversationId) {
+    // Read the store, not the render's value: StrictMode runs this twice before re-rendering
+    if (!useChatHistoryStore.getState().activeConversationId) {
       createConversation()
     } else {
       // Load messages from the persisted active conversation
@@ -2399,6 +2399,7 @@ export default function ChatPanel() {
     const msgs = useChatStore.getState().messages
     const filtered = msgs.filter((m) => m.id !== msgId)
     loadMessages(filtered)
+    useChatHistoryStore.getState().syncMessages(filtered)
     setPinnedMessages((prev) => {
       const next = new Set(prev)
       next.delete(msgId)
@@ -2422,6 +2423,7 @@ export default function ChatPanel() {
     const forkedMessages = msgs.slice(0, idx + 1).map((m) => ({ ...m, id: crypto.randomUUID() }))
     createConversation()
     loadMessages(forkedMessages)
+    useChatHistoryStore.getState().syncMessages(forkedMessages)
     addToast({ type: 'success', message: 'Conversation forked from this point' })
   }, [createConversation, loadMessages, addToast])
 

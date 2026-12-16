@@ -107,9 +107,9 @@ export const useChatStore = create<ChatStore>((set, get) => {
   const setMessages = (messages: ChatMessage[], { deferSync = false } = {}) => {
     set({ messages })
     if (!deferSync) {
-      if (syncTimer) clearTimeout(syncTimer)
-      syncTimer = null
-      deferred = null
+      // A streamed reply still waiting to be saved may belong to the conversation
+      // being left (New Chat mid-stream), so save it there before saving this list.
+      flushSync()
       syncToHistory(messages)
       return
     }
@@ -167,8 +167,10 @@ export const useChatStore = create<ChatStore>((set, get) => {
 
       const requestId = crypto.randomUUID()
       const updated: ChatMessage[] = [...earlier, { id: crypto.randomUUID(), role: 'user', content: text, timestamp: Date.now() }]
-      set({ messages: updated, pendingTurn: { requestId, replyId: null } })
-      syncToHistory(updated)
+      set({ pendingTurn: { requestId, replyId: null } })
+      // Saving through setMessages settles an earlier reply's pending save first,
+      // so that save cannot later overwrite this question in the history.
+      setMessages(updated)
       window.api.omoSend({
         type: 'chat',
         payload: {

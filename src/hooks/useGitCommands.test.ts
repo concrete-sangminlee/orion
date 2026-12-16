@@ -27,7 +27,7 @@ const addToast = vi.fn()
 function statusWith(overrides: Partial<GitStatusResult> = {}): GitStatusResult {
   return {
     isRepo: true, branch: 'main', detached: false, head: '', upstream: 'origin/main',
-    files: [], staged: [], unstaged: [], ahead: 0, behind: 0, ...overrides,
+    files: [], staged: [], unstaged: [], conflicted: [], ahead: 0, behind: 0, ...overrides,
   }
 }
 

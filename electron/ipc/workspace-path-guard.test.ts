@@ -138,6 +138,28 @@ describe('resolveWorkspacePath', () => {
     const futurePath = path.join(linkPath, 'created-later.txt')
     await expect(resolveWorkspacePath(workspaceRoot, futurePath)).rejects.toThrow('parent resolves outside workspace root')
   })
+
+  it('rejects dangling symlinks whose missing target is outside the workspace', async () => {
+    const linkPath = path.join(workspaceRoot, 'dangling-link')
+    const linked = await canCreateFileLink(path.join(outsideDir, 'pwned.txt'), linkPath)
+    if (!linked) {
+      console.warn('Skipping dangling symlink workspace guard test: insufficient privileges')
+      return
+    }
+
+    await expect(resolveWorkspacePath(workspaceRoot, linkPath)).rejects.toThrow('dangling symlink')
+  })
+
+  it('rejects new paths below a dangling directory symlink', async () => {
+    const linkPath = path.join(workspaceRoot, 'dangling-dir')
+    const linked = await canCreateDirectoryLink(path.join(outsideDir, 'missing-dir'), linkPath)
+    if (!linked) {
+      console.warn('Skipping dangling directory symlink workspace guard test: insufficient privileges')
+      return
+    }
+
+    await expect(resolveWorkspacePath(workspaceRoot, path.join(linkPath, 'file.txt'))).rejects.toThrow('dangling symlink')
+  })
 })
 
 describe('resolveWorkspaceRootPath', () => {

@@ -57,6 +57,26 @@ async function nearestExistingAncestor(targetPath: string): Promise<string> {
   }
 }
 
+/** Walk from the candidate up to the first component that resolves, refusing dangling symlinks. */
+async function assertNoDanglingSymlinks(rootLexicalPath: string, candidatePath: string, label: string): Promise<void> {
+  let current = candidatePath
+  while (isPathInside(rootLexicalPath, current)) {
+    if (await realpathIfPresent(current)) return
+    let isLink = false
+    try {
+      isLink = (await fs.lstat(current)).isSymbolicLink()
+    } catch (err: any) {
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') throw err
+    }
+    if (isLink) {
+      throw new WorkspacePathAccessError(`Refused ${label}: dangling symlink`)
+    }
+    const parent = path.dirname(current)
+    if (parent === current) return
+    current = parent
+  }
+}
+
 async function resolveWorkspaceRoot(
   workspaceRoot: unknown,
 ): Promise<{ lexicalPath: string; realPath: string }> {
@@ -109,6 +129,12 @@ export async function resolveWorkspacePath(
     }
     return resolvedCandidate
   }
+
+  // realpath failed, so the candidate (or a component on the way to it) does
+  // not exist. A dangling symlink also fails realpath; writing through it would
+  // create its target, which may be outside the workspace. Refuse any missing
+  // component that is itself a symlink.
+  await assertNoDanglingSymlinks(rootLexicalPath, resolvedCandidate, label)
 
   const ancestorRealPath = await nearestExistingAncestor(path.dirname(resolvedCandidate))
   if (!isPathInside(rootRealPath, ancestorRealPath)) {

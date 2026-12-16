@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseGitPorcelainStatusZ } from './git-status-parse'
+import { parseGitPorcelainStatusZ, repoPathToRelative } from './git-status-parse'
 
 const z = (...entries: string[]) => entries.join('\0') + '\0'
 
@@ -40,10 +40,10 @@ describe('parseGitPorcelainStatusZ', () => {
   it('consumes the original-path field of renames so it is not parsed as an entry', () => {
     const result = parseGitPorcelainStatusZ(z('R  new-name.ts', 'old-name.ts', ' M after.ts'))
     expect(result.files).toEqual([
-      { path: 'new-name.ts', state: 'renamed' },
+      { path: 'new-name.ts', state: 'renamed', origPath: 'old-name.ts' },
       { path: 'after.ts', state: 'modified' },
     ])
-    expect(result.staged).toEqual([{ path: 'new-name.ts', state: 'renamed' }])
+    expect(result.staged).toEqual([{ path: 'new-name.ts', state: 'renamed', origPath: 'old-name.ts' }])
   })
 
   it('preserves paths with spaces, quotes, and non-ASCII characters verbatim', () => {
@@ -52,6 +52,30 @@ describe('parseGitPorcelainStatusZ', () => {
   })
 
   it('returns empty lists for a clean tree', () => {
-    expect(parseGitPorcelainStatusZ('')).toEqual({ files: [], staged: [], unstaged: [] })
+    expect(parseGitPorcelainStatusZ('')).toEqual({ files: [], staged: [], unstaged: [], conflicted: [] })
+  })
+
+  it('lists unmerged paths as conflicted, in neither the staged nor the unstaged list', () => {
+    const result = parseGitPorcelainStatusZ(z('UU both.ts', 'AA added.ts', 'DU gone.ts', 'M  done.ts'))
+    expect(result.conflicted.map((f) => f.path)).toEqual(['both.ts', 'added.ts', 'gone.ts'])
+    expect(result.staged).toEqual([{ path: 'done.ts', state: 'modified' }])
+    expect(result.unstaged).toEqual([])
+  })
+
+  it('gives paths relative to a workspace folder inside the repository', () => {
+    const result = parseGitPorcelainStatusZ(z(' M pkg/app/a.ts', ' M root.ts', ' M pkg/other/b.ts', 'R  pkg/app/new.ts', 'old.ts'), 'pkg/app/')
+    expect(result.files.map((f) => f.path)).toEqual(['a.ts', '../../root.ts', '../other/b.ts', 'new.ts'])
+    expect(result.staged[0]).toEqual({ path: 'new.ts', state: 'renamed', origPath: '../../old.ts' })
+  })
+})
+
+describe('repoPathToRelative', () => {
+  it('leaves paths alone at the repository root', () => {
+    expect(repoPathToRelative('a/b.ts', '')).toBe('a/b.ts')
+  })
+
+  it('does not treat a file named like the folder as inside it', () => {
+    expect(repoPathToRelative('pkg', 'pkg/')).toBe('../pkg')
+    expect(repoPathToRelative('pkgx/a.ts', 'pkg/')).toBe('../pkgx/a.ts')
   })
 })

@@ -32,6 +32,8 @@ interface FakeEditorHandle {
   props: FakeEditorProps
   model: FakeModel | null
   focused: boolean
+  /** Where setPosition last put the cursor. */
+  position: { lineNumber: number; column: number } | null
   rerender: () => void
   api: unknown
 }
@@ -90,7 +92,7 @@ vi.mock('@monaco-editor/react', async () => {
     const [, rerender] = React.useReducer((n: number) => n + 1, 0)
     const handleRef = React.useRef<FakeEditorHandle | null>(null)
     if (!handleRef.current) {
-      const handle: FakeEditorHandle = { props, model: null, focused: false, rerender, api: null }
+      const handle: FakeEditorHandle = { props, model: null, focused: false, position: null, rerender, api: null }
       const lines = () => handle.model!.value.split('\n')
       handle.api = withFallback({
         getModel: () =>
@@ -126,6 +128,7 @@ vi.mock('@monaco-editor/react', async () => {
         pushUndoStop: () => true,
         hasTextFocus: () => handle.focused,
         focus: () => { handle.focused = true },
+        setPosition: (position: { lineNumber: number; column: number }) => { handle.position = position },
         // Format Document spaces out `=`; no other action is under test.
         getAction: (id: string) =>
           id === 'editor.action.formatDocument'
@@ -639,5 +642,24 @@ describe('"changed on disk" Compare (#6)', () => {
     // The original side is now b.ts's buffer, not a.ts's disk text.
     expect(screen.queryByText('On disk:')).toBeNull()
     expect(screen.getByTestId('diff').textContent).toBe('B|mine')
+  })
+})
+
+describe('go to line', () => {
+  const goToLine = async (detail: object) => {
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('orion:go-to-line', { detail }))
+    })
+  }
+
+  it('puts the cursor at the column that Problems and terminal links send', async () => {
+    openFiles([file('/w/a.ts', 'one\ntwo\nthree')])
+    await renderPanel()
+
+    await goToLine({ line: 3, column: 4 })
+    expect(editorFor('/w/a.ts').position).toEqual({ lineNumber: 3, column: 4 })
+
+    await goToLine({ line: 2 })
+    expect(editorFor('/w/a.ts').position).toEqual({ lineNumber: 2, column: 1 })
   })
 })

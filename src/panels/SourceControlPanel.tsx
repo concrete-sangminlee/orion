@@ -13,6 +13,8 @@ import { checkoutTargetFor, type CheckoutTarget } from '@/commands/gitCheckout'
 interface GitFile {
   path: string
   state: 'modified' | 'added' | 'deleted' | 'untracked' | 'renamed'
+  /** For a rename, the path it came from. */
+  origPath?: string
 }
 
 const inlineDiffKey = (filePath: string, isStaged: boolean) => `${isStaged ? 'staged' : 'unstaged'}:${filePath}`
@@ -46,7 +48,7 @@ interface CommitDetail {
   email: string
   date: string
   message: string
-  filesChanged: { file: string; changes: string }[]
+  filesChanged: { file: string; changes: string; insertions: number | null; deletions: number | null }[]
   summary: string
 }
 
@@ -163,6 +165,7 @@ export default function SourceControlPanel() {
   const commitInputRef = useRef<HTMLTextAreaElement>(null)
   const [focusCommitTick, setFocusCommitTick] = useState(0)
   const [branch, setBranch] = useState<string>('')
+  const [isRepo, setIsRepo] = useState(true)
   // A detached HEAD has no branch: commits made there are easy to lose.
   const [detached, setDetached] = useState(false)
   const [head, setHead] = useState('')
@@ -233,14 +236,29 @@ export default function SourceControlPanel() {
   const scmRevision = useScmStore((s) => s.revision)
 
   const lastStatusSummaryRef = useRef('')
+  // Only the newest status request may update the lists: after a folder
+  // switch, a slow answer for the old folder used to land last and show its
+  // files, which stage and discard then sent to the new folder.
+  const statusSeqRef = useRef(0)
   const refreshStatus = useCallback(async () => {
     if (!rootPath) return
+    const seq = ++statusSeqRef.current
     setIsRefreshing(true)
     try {
       const status = await window.api.gitStatus(rootPath)
+      if (seq !== statusSeqRef.current) return
       if (status) {
+        setIsRepo(status.isRepo !== false)
         setStagedFiles(status.staged || [])
         setUnstagedFiles(status.unstaged || [])
+        const conflicted = (status.conflicted || []).map((f) => f.path)
+        setConflictFiles((prev) => (prev.length === conflicted.length && prev.every((p, i) => p === conflicted[i]) ? prev : conflicted))
+        // Checked rows that left the unstaged list cannot be staged any more.
+        const unstagedPaths = new Set((status.unstaged || []).map((f) => f.path))
+        setSelectedFileChecks((prev) => {
+          const kept = [...prev].filter((p) => unstagedPaths.has(p))
+          return kept.length === prev.size ? prev : new Set(kept)
+        })
         // A row that left its list (staged, committed, discarded) must not come
         // back expanded with the diff it had then.
         const listed = new Set([
@@ -251,7 +269,9 @@ export default function SourceControlPanel() {
           const kept = [...prev].filter((key) => listed.has(key))
           return kept.length === prev.size ? prev : new Set(kept)
         })
-        if (status.branch) setBranch(status.branch)
+        // Set even when empty: a folder that is not a repository kept the
+        // previous folder's branch.
+        setBranch(status.branch || '')
         setDetached(status.detached === true)
         setHead(status.head || '')
         if (status.ahead !== undefined) setAhead(status.ahead)
@@ -264,12 +284,20 @@ export default function SourceControlPanel() {
         lastStatusSummaryRef.current = summary
       }
     } catch (err: any) {
+      if (seq !== statusSeqRef.current) return
       appendOutput('Git', `[status] Error: ${err?.message || 'Failed to refresh'}`, 'error')
       console.error('Failed to refresh git status:', err)
     } finally {
-      setIsRefreshing(false)
+      if (seq === statusSeqRef.current) setIsRefreshing(false)
     }
   }, [rootPath, appendOutput])
+
+  // A new folder starts with nothing checked or expanded.
+  useEffect(() => {
+    setSelectedFileChecks(new Set())
+    setExpandedFiles(new Set())
+    setInlineDiffs({})
+  }, [rootPath])
 
   const refreshStashes = useCallback(async () => {
     if (!rootPath) return
@@ -284,17 +312,12 @@ export default function SourceControlPanel() {
   const refreshMergeStatus = useCallback(async () => {
     if (!rootPath) return
     try {
+      // The conflicted files come with the status: conflicts from a stash
+      // pop, rebase or cherry-pick have no MERGE_HEAD but must show too.
       const status = await window.api.gitMergeStatus(rootPath)
       setIsMerging(status?.merging || false)
-      if (status?.merging) {
-        const files = await window.api.gitConflictFiles(rootPath)
-        setConflictFiles(files || [])
-      } else {
-        setConflictFiles([])
-      }
     } catch {
       setIsMerging(false)
-      setConflictFiles([])
     }
   }, [rootPath])
 
@@ -408,10 +431,10 @@ export default function SourceControlPanel() {
     }
   }
 
-  const handleUnstage = async (filePath: string) => {
+  const handleUnstage = async (filePath: string, origPath?: string) => {
     if (!rootPath) return
     try {
-      await window.api.gitUnstage(rootPath, filePath)
+      await window.api.gitUnstage(rootPath, filePath, origPath)
       appendOutput('Git', `[unstage] Unstaged: ${filePath}`, 'info')
       refreshStatus()
     } catch (err: any) {
@@ -1020,7 +1043,7 @@ export default function SourceControlPanel() {
           >
             {isStaged ? (
               <button
-                onClick={() => handleUnstage(file.path)}
+                onClick={() => handleUnstage(file.path, file.origPath)}
                 title="Unstage"
                 style={{
                   background: 'none',
@@ -1218,10 +1241,14 @@ export default function SourceControlPanel() {
     }
   }
 
-  const renderChangesTab = () => (
+  const renderChangesTab = () => !isRepo ? (
+    <div style={{ padding: '16px 12px', fontSize: 12, color: 'var(--text-muted)' }}>
+      This folder is not a git repository.
+    </div>
+  ) : (
     <>
       {/* Merge conflict banner */}
-      {isMerging && (
+      {(isMerging || conflictFiles.length > 0) && (
         <div
           style={{
             padding: '8px 12px',
@@ -1233,7 +1260,7 @@ export default function SourceControlPanel() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
             <AlertTriangle size={14} style={{ color: '#d29922', flexShrink: 0 }} />
             <span style={{ fontSize: 12, fontWeight: 600, color: '#d29922' }}>
-              Merge in progress {conflictFiles.length > 0 ? `\u2014 ${conflictFiles.length} conflict${conflictFiles.length !== 1 ? 's' : ''} to resolve` : ''}
+              {isMerging ? 'Merge in progress' : 'Unresolved conflicts'} {conflictFiles.length > 0 ? `\u2014 ${conflictFiles.length} conflict${conflictFiles.length !== 1 ? 's' : ''} to resolve` : ''}
             </span>
           </div>
 
@@ -1276,7 +1303,7 @@ export default function SourceControlPanel() {
           )}
 
           {/* Abort merge button */}
-          <button
+          {isMerging && <button
             onClick={handleMergeAbort}
             style={{
               width: '100%',
@@ -1297,7 +1324,7 @@ export default function SourceControlPanel() {
           >
             <XCircle size={12} />
             Abort Merge
-          </button>
+          </button>}
         </div>
       )}
 
@@ -2409,9 +2436,8 @@ export default function SourceControlPanel() {
                       Files Changed ({commitDetail.filesChanged.length})
                     </div>
                     {commitDetail.filesChanged.map((fc, idx) => {
-                      // Parse changes like "10 ++++----" into insertions/deletions
-                      const plusCount = (fc.changes.match(/\+/g) || []).length
-                      const minusCount = (fc.changes.match(/-/g) || []).length
+                      const plusCount = fc.insertions ?? 0
+                      const minusCount = fc.deletions ?? 0
                       return (
                         <div
                           key={idx}
@@ -2440,6 +2466,7 @@ export default function SourceControlPanel() {
                             {fc.file}
                           </span>
                           <span style={{ display: 'flex', gap: 2, flexShrink: 0, fontSize: 11 }}>
+                            {fc.insertions === null && <span style={{ color: 'var(--text-muted)' }}>binary</span>}
                             {plusCount > 0 && <span style={{ color: '#3fb950' }}>+{plusCount}</span>}
                             {minusCount > 0 && <span style={{ color: '#f85149' }}>-{minusCount}</span>}
                           </span>

@@ -1,7 +1,7 @@
 import { shell } from 'electron'
 import { IPC } from '../../shared/ipc-channels'
 import { isSafeExternalUrl } from '../../shared/url-safety'
-import { isSafeOpenPath, isSafeRevealPath } from '../../shared/path-safety'
+import { isSafeRevealPath } from '../../shared/path-safety'
 import { handle } from './typed-ipc'
 
 export function registerShellHandlers() {
@@ -25,22 +25,6 @@ export function registerShellHandlers() {
     }
     try {
       shell.showItemInFolder(filePath)
-      return { success: true }
-    } catch (err: any) {
-      return { success: false, error: err.message }
-    }
-  })
-
-  // shell:open-path - open file with default system application
-  handle(IPC.SHELL_OPEN_PATH, async (_event, filePath: string) => {
-    if (!isSafeOpenPath(filePath)) {
-      return { success: false, error: 'Refused to open path: executable or script extensions are blocked' }
-    }
-    try {
-      const errorMessage = await shell.openPath(filePath)
-      if (errorMessage) {
-        return { success: false, error: errorMessage }
-      }
       return { success: true }
     } catch (err: any) {
       return { success: false, error: err.message }

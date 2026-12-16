@@ -74,6 +74,30 @@ describe('TerminalPanel', () => {
     expect(api.termKill).not.toHaveBeenCalledWith('s1')
   })
 
+  const tabEl = (name: string) => screen.getAllByText(name).map((el) => el.closest('.tp-tab')).find(Boolean) as HTMLElement
+  const activeTabs = () => Array.from(document.querySelectorAll('.tp-tab[data-active="true"]')).map((el) => el.textContent)
+
+  it('activates the remaining tab when a parent is closed while its split is active', () => {
+    render(<TerminalPanel sessionId="s1" />)
+    fireEvent.click(screen.getByTitle('New Terminal'))
+    fireEvent.click(tabEl('Terminal 1'))
+    fireEvent.click(screen.getByTitle('Split Terminal'))
+
+    fireEvent.click(tabEl('Terminal 1').querySelector('.tp-tab-close')!)
+
+    expect(activeTabs()).toEqual([expect.stringContaining('Terminal 2')])
+  })
+
+  it("goes back to a closed split's parent, not the first tab", () => {
+    render(<TerminalPanel sessionId="s1" />)
+    fireEvent.click(screen.getByTitle('New Terminal'))
+    fireEvent.click(screen.getByTitle('Split Terminal'))
+
+    fireEvent.click(screen.getByTitle('Kill Terminal'))
+
+    expect(activeTabs()).toEqual([expect.stringContaining('Terminal 2')])
+  })
+
   it('starts the pty at the size xterm was fitted to', () => {
     render(<TerminalPanel sessionId="s1" />)
     expect(api.termCreate).toHaveBeenCalledWith('s1', undefined, { cols: 120, rows: 18 })

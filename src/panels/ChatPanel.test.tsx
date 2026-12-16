@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 import { renderToStaticMarkup } from 'react-dom/server'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OmoBridgeMessage } from '@shared/ipc-contract'
 import ChatPanel, { openCodeInNewTab, renderMarkdown } from './ChatPanel'
@@ -171,6 +172,51 @@ describe('ChatPanel', () => {
     expect(screen.getByDisplayValue('q1, but better')).toBeTruthy()
     expect(sentChats()).toHaveLength(1)
     expect(toastMessages()).toContain('Wait for the current reply to finish, or stop it')
+  })
+
+  describe('saving the conversation', () => {
+    const saved = () => useChatHistoryStore.getState().getActiveConversation()?.messages.map((m) => m.content)
+    const startWith = (contents: string[]) => {
+      const id = useChatHistoryStore.getState().createConversation()
+      useChatHistoryStore.getState().syncMessages(
+        contents.map((content, i) => ({ id: `m${i}`, role: i % 2 ? 'assistant' : 'user', content, timestamp: i })),
+      )
+      return id
+    }
+
+    it('creates one conversation on mount under StrictMode', () => {
+      render(<StrictMode><ChatPanel /></StrictMode>)
+      expect(useChatHistoryStore.getState().conversations).toHaveLength(1)
+    })
+
+    it('saves a message deletion', () => {
+      startWith(['q1', 'a1'])
+      render(<ChatPanel />)
+      fireEvent.click(screen.getAllByTitle('Delete message')[1])
+      expect(saved()).toEqual(['q1'])
+    })
+
+    it('saves a forked conversation', () => {
+      const original = startWith(['q1', 'a1', 'q2', 'a2'])
+      render(<ChatPanel />)
+      fireEvent.click(screen.getAllByTitle('Fork conversation from here')[1])
+      const { activeConversationId } = useChatHistoryStore.getState()
+      expect(activeConversationId).not.toBe(original)
+      expect(saved()).toEqual(['q1', 'a1'])
+    })
+
+    it('keeps an active conversation after the last one is deleted', () => {
+      const only = startWith(['q1', 'a1'])
+      const { container } = render(<ChatPanel />)
+      fireEvent.click(container.querySelector('.lucide-ellipsis, .lucide-more-horizontal')!.closest('button')!)
+      fireEvent.click(screen.getByText('Delete'))
+
+      const { activeConversationId, conversations } = useChatHistoryStore.getState()
+      expect(conversations.map((c) => c.id)).toEqual([activeConversationId])
+      expect(activeConversationId).not.toBe(only)
+      act(() => useChatStore.getState().addMessage({ id: 'n', role: 'user', content: 'next', timestamp: 9 }))
+      expect(saved()).toEqual(['next'])
+    })
   })
 
   describe('Apply on a code block', () => {

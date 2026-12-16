@@ -157,37 +157,48 @@ function saveToStorage(snapshots: Map<string, FileSnapshot[]>) {
   }
 }
 
-/** Remove the oldest snapshots across all files until under the size limit */
-function pruneOldest(snapshots: Map<string, FileSnapshot[]>) {
-  // Collect all snapshots with their file paths
-  const allSnapshots: { path: string; snapshot: FileSnapshot; index: number }[] = []
-  for (const [path, snaps] of snapshots) {
-    snaps.forEach((s, i) => allSnapshots.push({ path, snapshot: s, index: i }))
-  }
+/**
+ * Remove the oldest snapshots across all files until the serialized map fits
+ * in `limit` characters. Serializes once, then subtracts each dropped
+ * snapshot's share of the JSON; arrays are replaced, never spliced, because
+ * the previous store state may still hold them.
+ */
+export function pruneOldest(snapshots: Map<string, FileSnapshot[]>, limit = MAX_TOTAL_STORAGE_BYTES) {
+  let total = JSON.stringify(serializeSnapshots(snapshots)).length
+  if (total <= limit) return
 
-  // Sort by timestamp ascending (oldest first)
+  const allSnapshots: { path: string; snapshot: FileSnapshot; size: number }[] = []
+  for (const [path, snaps] of snapshots) {
+    for (const snapshot of snaps) allSnapshots.push({ path, snapshot, size: JSON.stringify(snapshot).length })
+  }
+  // Oldest first (stable sort keeps map order for equal timestamps)
   allSnapshots.sort((a, b) => a.snapshot.timestamp - b.snapshot.timestamp)
 
-  // Keep removing oldest until under limit
-  let iterations = 0
-  while (iterations < allSnapshots.length) {
-    const serialized = JSON.stringify(serializeSnapshots(snapshots))
-    if (serialized.length <= MAX_TOTAL_STORAGE_BYTES) break
+  const remaining = new Map<string, number>()
+  for (const [path, snaps] of snapshots) remaining.set(path, snaps.length)
+  let entries = snapshots.size
+  const dropped = new Set<FileSnapshot>()
 
-    const oldest = allSnapshots[iterations]
-    if (oldest) {
-      const fileSnaps = snapshots.get(oldest.path)
-      if (fileSnaps) {
-        const idx = fileSnaps.findIndex((s) => s.id === oldest.snapshot.id)
-        if (idx !== -1) {
-          fileSnaps.splice(idx, 1)
-          if (fileSnaps.length === 0) {
-            snapshots.delete(oldest.path)
-          }
-        }
-      }
+  for (const { path, snapshot, size } of allSnapshots) {
+    if (total <= limit) break
+    dropped.add(snapshot)
+    const left = remaining.get(path)! - 1
+    remaining.set(path, left)
+    if (left > 0) {
+      total -= size + 1 // the snapshot and its separating comma
+    } else {
+      // The whole `"path":[snapshot]` entry goes, with its comma if others remain
+      total -= JSON.stringify(path).length + 1 + 2 + size + (entries > 1 ? 1 : 0)
+      entries--
     }
-    iterations++
+  }
+
+  for (const [path, snaps] of snapshots) {
+    if (snaps.length > 0 && remaining.get(path) === 0) {
+      snapshots.delete(path)
+    } else if (remaining.get(path) !== snaps.length) {
+      snapshots.set(path, snaps.filter((s) => !dropped.has(s)))
+    }
   }
 }
 
