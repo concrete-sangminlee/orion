@@ -299,7 +299,10 @@ export function parseNumstatZ(raw: string): { file: string; changes: string; ins
 export function registerGitHandlers() {
   handle('git:status', async (_, cwd: string) => {
     const branch = await runGitOrEmpty(cwd, ['branch', '--show-current'])
-    const statusRaw = await runGitOrEmpty(cwd, ['status', '--porcelain=v1', '-z'], { raw: true })
+    // --no-optional-locks: a status poll must not take .git/index.lock to
+    // refresh the index, which made the user's own `git commit` fail with
+    // "index.lock exists" when the two coincided.
+    const statusRaw = await runGitOrEmpty(cwd, ['--no-optional-locks', 'status', '--porcelain=v1', '-z'], { raw: true })
     const isRepo = branch !== '' || statusRaw !== ''
 
     if (!isRepo) {
@@ -782,7 +785,7 @@ export function registerGitHandlers() {
   handle('git:conflict-files', async (_, cwd: string) => {
     // From status, not `diff --name-only`, whose paths were C-quoted (é.txt
     // came back as "\303\251.txt") and relative to the repository root.
-    const raw = await runGitOrEmpty(cwd, ['status', '--porcelain=v1', '-z'], { raw: true })
+    const raw = await runGitOrEmpty(cwd, ['--no-optional-locks', 'status', '--porcelain=v1', '-z'], { raw: true })
     if (!raw) return []
     return parseGitPorcelainStatusZ(raw, await repoPrefix(cwd)).conflicted.map((f) => f.path)
   })

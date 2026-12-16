@@ -11,6 +11,7 @@ import { ipcErrorMessage } from '@/utils/ipcResult'
 import { runCommand } from '@/commands/registry'
 import { checkoutTargetFor } from '@/commands/gitCheckout'
 import type { GitBranch as BranchInfo } from '@shared/ipc-contract'
+import { startVisiblePoll } from '@/utils/visiblePoll'
 import {
   GitBranch,
   AlertTriangle,
@@ -382,9 +383,7 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
         if (info) setGitInfo(info)
       } catch {}
     }
-    fetchGit()
-    const interval = setInterval(fetchGit, 5000)
-    return () => clearInterval(interval)
+    return startVisiblePoll(fetchGit, 5000)
   }, [rootPath])
 
   // Listen for cursor position changes from EditorPanel

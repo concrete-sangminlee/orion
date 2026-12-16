@@ -9,12 +9,17 @@ import { ipcErrorMessage } from '@/utils/ipcResult'
 import type { GitBranch as GitBranchInfo } from '@shared/ipc-contract'
 import { GitBranch, Check, Plus, Minus, RotateCw, FileText, Trash2, ChevronRight, ChevronDown, X, Clock, GitCommit, ArrowUp, ArrowDown, Download, Archive, AlertTriangle, Package, Play, XCircle, Tag, GitMerge, Copy, Bookmark, BookmarkPlus, Square, CheckSquare, List } from 'lucide-react'
 import { checkoutTargetFor, type CheckoutTarget } from '@/commands/gitCheckout'
+import { startVisiblePoll } from '@/utils/visiblePoll'
 
 interface GitFile {
   path: string
   state: 'modified' | 'added' | 'deleted' | 'untracked' | 'renamed'
   /** For a rename, the path it came from. */
   origPath?: string
+}
+
+function sameFiles(a: GitFile[], b: GitFile[]): boolean {
+  return a.length === b.length && a.every((f, i) => f.path === b[i].path && f.state === b[i].state && f.origPath === b[i].origPath)
 }
 
 const inlineDiffKey = (filePath: string, isStaged: boolean) => `${isStaged ? 'staged' : 'unstaged'}:${filePath}`
@@ -249,8 +254,10 @@ export default function SourceControlPanel() {
       if (seq !== statusSeqRef.current) return
       if (status) {
         setIsRepo(status.isRepo !== false)
-        setStagedFiles(status.staged || [])
-        setUnstagedFiles(status.unstaged || [])
+        // Unchanged lists keep their identity, so a poll that found nothing
+        // new does not re-render every row.
+        setStagedFiles((prev) => sameFiles(prev, status.staged || []) ? prev : status.staged || [])
+        setUnstagedFiles((prev) => sameFiles(prev, status.unstaged || []) ? prev : status.unstaged || [])
         const conflicted = (status.conflicted || []).map((f) => f.path)
         setConflictFiles((prev) => (prev.length === conflicted.length && prev.every((p, i) => p === conflicted[i]) ? prev : conflicted))
         // Checked rows that left the unstaged list cannot be staged any more.
@@ -337,19 +344,11 @@ export default function SourceControlPanel() {
 
   // Poll 5 seconds after the previous poll finished, not every 5 seconds: in
   // a repository where git status is slow, polls used to overlap and pile up.
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | null = null
-    let stopped = false
-    const poll = async () => {
-      await Promise.all([refreshStatus(), refreshStashes(), refreshMergeStatus()])
-      if (!stopped) timer = setTimeout(poll, 5000)
-    }
-    void poll()
-    return () => {
-      stopped = true
-      if (timer) clearTimeout(timer)
-    }
-  }, [refreshStatus, refreshStashes, refreshMergeStatus])
+  // Paused while the window is hidden.
+  useEffect(() => startVisiblePoll(
+    () => Promise.all([refreshStatus(), refreshStashes(), refreshMergeStatus()]),
+    5000,
+  ), [refreshStatus, refreshStashes, refreshMergeStatus])
 
   // Fetch log when History tab is activated
   useEffect(() => {

@@ -1,4 +1,4 @@
-import type { BrowserWindow } from 'electron'
+import type { BrowserWindow, WebContents } from 'electron'
 import { shell, clipboard } from 'electron'
 import fs from 'fs/promises'
 import path from 'path'
@@ -37,6 +37,33 @@ async function readSearchableText(filePath: string): Promise<string | null> {
   } finally {
     await file.close()
   }
+}
+
+/**
+ * The running fs:search of each window. The search panel searches again 500 ms
+ * after typing pauses and drops outdated answers, so a new search from the same
+ * window aborts the one before it instead of letting full workspace walks pile
+ * up. The search panel is the only caller, so nothing else is aborted by it.
+ */
+const runningSearches = new Map<number, AbortController>()
+
+/** Aborts `sender`'s previous search and returns the signal of its new one. */
+function startSearchFor(sender: WebContents | undefined): AbortSignal {
+  const controller = new AbortController()
+  // Tests and other callers without a webContents get an unshared signal.
+  if (!sender || typeof sender.id !== 'number') return controller.signal
+  const id = sender.id
+  const previous = runningSearches.get(id)
+  if (previous) {
+    previous.abort()
+  } else {
+    sender.once('destroyed', () => {
+      runningSearches.get(id)?.abort()
+      runningSearches.delete(id)
+    })
+  }
+  runningSearches.set(id, controller)
+  return controller.signal
 }
 
 /**
@@ -168,9 +195,13 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
   // The line pattern, line splitting, listed text and path filters must stay
   // identical to src/utils/searchReplace.ts (the renderer cannot share this
   // module), or a replace would change lines other than the listed ones.
-  handle(IPC.FS_SEARCH, async (_event, rootPath: unknown, query: unknown, options?: unknown) => {
+  handle(IPC.FS_SEARCH, async (event, rootPath: unknown, query: unknown, options?: unknown) => {
     const matches: { file: string; line: number; content: string }[] = []
     let truncated = false
+    // Taken before any await, so a newer search aborts this one at once. An
+    // aborted search resolves with what it found so far, marked truncated:
+    // the renderer ignores answers to outdated searches anyway.
+    const signal = startSearchFor(event.sender)
     const ignore = new Set(['node_modules', '.git', 'dist', 'dist-electron', '.next', '__pycache__', '.venv'])
     const maxResults = 200
 
@@ -195,9 +226,14 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
 
     async function searchDir(dir: string) {
       try {
+        if (signal.aborted) return
         const entries = await fs.readdir(dir, { withFileTypes: true })
         for (const entry of entries) {
           if (truncated) return
+          if (signal.aborted) {
+            truncated = true
+            return
+          }
           if (ignore.has(entry.name) || entry.name.startsWith('.')) continue
           const fullPath = path.join(dir, entry.name)
           const relPath = path.relative(safeRootPath, fullPath).split(path.sep).join('/')
@@ -228,6 +264,7 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
     }
 
     await searchDir(safeRootPath)
+    if (signal.aborted) truncated = true
     return { matches, truncated }
   })
 

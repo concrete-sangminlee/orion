@@ -49,6 +49,7 @@ interface FileHistoryStore {
 const STORAGE_KEY = 'orion-file-history'
 const MAX_SNAPSHOTS_PER_FILE = 50
 const MAX_TOTAL_STORAGE_BYTES = 5 * 1024 * 1024 // ~5MB
+const PRUNE_TARGET_BYTES = Math.floor(MAX_TOTAL_STORAGE_BYTES * 0.8)
 const AUTO_SAVE_MIN_INTERVAL_MS = 5 * 60 * 1000 // 5 minutes
 
 // ── Helpers ────────────────────────────────────────────
@@ -140,7 +141,9 @@ function saveToStorage(snapshots: Map<string, FileSnapshot[]>) {
 
     // Check total size and prune oldest entries if over limit
     if (serialized.length > MAX_TOTAL_STORAGE_BYTES) {
-      pruneOldest(snapshots)
+      // Down to 80%, not just under the cap: otherwise once the history is
+      // full every later save goes over again and pays for another prune.
+      pruneOldest(snapshots, PRUNE_TARGET_BYTES)
       const pruned = JSON.stringify(serializeSnapshots(snapshots))
       localStorage.setItem(STORAGE_KEY, pruned)
     } else {

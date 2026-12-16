@@ -847,7 +847,9 @@ function MessageBubble({
   const [isEditing, setIsEditing] = useState(false)
   const [editContent, setEditContent] = useState(message.content)
   const editRef = useRef<HTMLTextAreaElement>(null)
-  const { addToast } = useToastStore()
+  // Only the action: the whole store changes with every toast, which
+  // re-rendered every message bubble.
+  const addToast = useToastStore((s) => s.addToast)
   const rendered = useMemo(
     () => (isUser ? null : renderMarkdown(message.content)),
     [message.content, isUser],
@@ -2086,7 +2088,9 @@ export default function ChatPanel() {
 
   const createConversation = useChatHistoryStore((s) => s.createConversation)
 
-  const { addToast } = useToastStore()
+  // Only the action: the whole store changes with every toast, which
+  // re-rendered every message bubble.
+  const addToast = useToastStore((s) => s.addToast)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [systemPrompt, setSystemPrompt] = useState('')
   const [showSystemPromptEditor, setShowSystemPromptEditor] = useState(false)
@@ -2206,9 +2210,14 @@ export default function ChatPanel() {
       setContextSummary(null)
       return
     }
-    const ctx = getCurrentContext({ selectionText })
-    setCodeContext(ctx)
-    setContextSummary(getContextSummary(ctx))
+    // `openFiles` changes with every keystroke in the editor; building the
+    // context parses the file's imports, so wait for typing to pause.
+    const timer = setTimeout(() => {
+      const ctx = getCurrentContext({ selectionText })
+      setCodeContext(ctx)
+      setContextSummary(getContextSummary(ctx))
+    }, 300)
+    return () => clearTimeout(timer)
   }, [activeFilePath, selectionText, includeContext, openFiles])
   const [showMentionDropdown, setShowMentionDropdown] = useState(false)
   const [mentionQuery, setMentionQuery] = useState('')

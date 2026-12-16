@@ -736,6 +736,7 @@ function folderNameFromPath(rootPath: string | null): string {
 export default function TitleBar() {
   const [openMenu, setOpenMenu] = useState<string | null>(null)
   const [hoveredMenu, setHoveredMenu] = useState<string | null>(null)
+  const [focusedMenu, setFocusedMenu] = useState<string | null>(null)
   const [altActive, setAltActive] = useState(false)
   const [isMaximized, setIsMaximized] = useState(false)
   const navRef = useRef<HTMLElement>(null)
@@ -956,19 +957,31 @@ export default function TitleBar() {
       <nav
         ref={navRef}
         data-no-dblclick
+        role="menubar"
+        aria-label="Application menu"
         className="flex items-center"
         style={{ WebkitAppRegion: 'no-drag', height: '100%' } as React.CSSProperties}
       >
-        {menus.map((menu) => {
+        {menus.map((menu, menuIdx) => {
           const isOpen = openMenu === menu.label
-          const isHighlighted = isOpen || hoveredMenu === menu.label
+          const isHighlighted = isOpen || hoveredMenu === menu.label || focusedMenu === menu.label
+          const buttonId = `titlebar-menu-${menu.label}`
 
           return (
             <div
               key={menu.label}
+              role="none"
               style={{ position: 'relative', height: '100%', display: 'flex', alignItems: 'center' }}
             >
               <button
+                id={buttonId}
+                type="button"
+                role="menuitem"
+                aria-haspopup="menu"
+                aria-expanded={isOpen}
+                data-top-menu
+                // One tab stop for the whole bar; arrow keys move along it.
+                tabIndex={menuIdx === 0 ? 0 : -1}
                 className="flex items-center justify-center"
                 style={{
                   height: '100%',
@@ -993,14 +1006,42 @@ export default function TitleBar() {
                 }}
                 onMouseDown={(e) => {
                   e.preventDefault()
-                  setOpenMenu(isOpen ? null : menu.label)
+                  if (isOpen) setOpenMenu(null)
+                  else showMenu(menu.label, false)
                   setAltActive(true)
                 }}
+                /* Mouse opens on mousedown (above), which also stops the button
+                   taking focus, so no click follows it; Enter, Space and
+                   ArrowDown open the menu from a focused button. */
+                onKeyDown={(e) => {
+                  // Already handled by the open dropdown's own key handler.
+                  if (e.defaultPrevented) return
+                  if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    if (isOpen && e.key !== 'ArrowDown') {
+                      closeMenu()
+                    } else {
+                      showMenu(menu.label, true)
+                      setAltActive(true)
+                    }
+                  } else if (!openMenu && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    const buttons = Array.from(
+                      navRef.current?.querySelectorAll<HTMLElement>('[data-top-menu]') ?? [],
+                    )
+                    const step = e.key === 'ArrowRight' ? 1 : -1
+                    buttons[(menuIdx + step + buttons.length) % buttons.length]?.focus()
+                  }
+                }}
+                onFocus={() => setFocusedMenu(menu.label)}
+                onBlur={() => setFocusedMenu((cur) => (cur === menu.label ? null : cur))}
                 onMouseEnter={() => {
                   setHoveredMenu(menu.label)
                   /* Switch menus while another dropdown is already open */
                   if (openMenu && openMenu !== menu.label) {
-                    setOpenMenu(menu.label)
+                    showMenu(menu.label, false)
                   }
                 }}
                 onMouseLeave={() => {
@@ -1015,7 +1056,12 @@ export default function TitleBar() {
               </button>
 
               {isOpen && (
-                <DropdownMenu items={menu.items} onClose={closeMenu} />
+                <DropdownMenu
+                  items={menu.items}
+                  onClose={closeMenu}
+                  focusFirst={menuViaKeyboard}
+                  labelledBy={buttonId}
+                />
               )}
             </div>
           )
