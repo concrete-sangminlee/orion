@@ -343,6 +343,16 @@ function endOfInsert(line: number, column: number, text: string): { lineNumber: 
     : { lineNumber: line + lines.length - 1, column: lines[lines.length - 1].length + 1 }
 }
 
+
+/** Set a context key; a no-op once the editor that owns it is disposed (setting it then throws). */
+function setContextKey(ref: { current: MonacoEditor.IContextKey<boolean> | null }, value: boolean) {
+  try {
+    ref.current?.set(value)
+  } catch {
+    ref.current = null
+  }
+}
+
 export default function GhostTextProvider({ editor, monaco, language, filePath }: GhostTextProviderProps) {
   // Off when disabled in Settings or when no provider is selected.
   const enabled = useCompletionStore((s) => s.enabled && s.provider !== 'off')
@@ -394,11 +404,25 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
   // -----------------------------------------------------------------------
   useEffect(() => {
     if (!editor) return
-    const key = editor.createContextKey<boolean>(GHOST_TEXT_VISIBLE_KEY, false)
+    // The panel can hand over an editor that was just disposed (switching to a
+    // tab that is not shown in Monaco); creating a key on it throws.
+    let key: MonacoEditor.IContextKey<boolean>
+    try {
+      key = editor.createContextKey<boolean>(GHOST_TEXT_VISIBLE_KEY, false)
+    } catch {
+      return
+    }
     visibleKeyRef.current = key
     return () => {
-      key.reset()
       if (visibleKeyRef.current === key) visibleKeyRef.current = null
+      // The editor (and its context key service) may already be disposed:
+      // resetting the key then throws, and React's cleanup would take the
+      // whole app down to the error screen.
+      try {
+        key.reset()
+      } catch {
+        // Disposed together with the editor.
+      }
     }
   }, [editor])
 
@@ -438,7 +462,7 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
     ghostModelRef.current = model
     requestPosRef.current = null
     setGhostText(text, line, column)
-    visibleKeyRef.current?.set(true)
+    setContextKey(visibleKeyRef, true)
   }, [setGhostText])
 
   /** Drop the suggestion and any request for one. */
@@ -450,7 +474,7 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
     requestPosRef.current = null
     currentGhostRef.current = null
     ghostModelRef.current = null
-    visibleKeyRef.current?.set(false)
+    setContextKey(visibleKeyRef, false)
     clear()
     clearLoadingDecoration()
   }, [clear, clearLoadingDecoration])
@@ -757,11 +781,11 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
 
           currentGhostRef.current = null
           ghostModelRef.current = null
-          visibleKeyRef.current?.set(false)
+          setContextKey(visibleKeyRef, false)
           clear()
         } else {
           // Stale key: do what Tab does without a suggestion.
-          visibleKeyRef.current?.set(false)
+          setContextKey(visibleKeyRef, false)
           editor.trigger('keyboard', 'tab', null)
         }
       },
@@ -794,7 +818,7 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
           || caret?.lineNumber !== store.triggerLine || caret.column !== store.triggerColumn
         ) {
           if (remaining) dismiss()
-          visibleKeyRef.current?.set(false)
+          setContextKey(visibleKeyRef, false)
           editor.trigger('keyboard', 'cursorWordRight', null)
           return
         }

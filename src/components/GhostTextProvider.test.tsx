@@ -61,9 +61,16 @@ function fakeEditor(model: FakeModel) {
     getDomNode: () => null,
     deltaDecorations: () => [],
     trigger: vi.fn(),
+    disposed: false,
     createContextKey: (key: string, value: boolean) => {
       keys.set(key, value)
-      return { set: (v: boolean) => keys.set(key, v), reset: () => keys.set(key, value), get: () => keys.get(key) }
+      // Like Monaco's: once the editor is disposed, touching the key throws.
+      const check = () => { if (editor.disposed) throw new Error('AbstractContextKeyService has been disposed') }
+      return {
+        set: (v: boolean) => { check(); keys.set(key, v) },
+        reset: () => { check(); keys.set(key, value) },
+        get: () => keys.get(key),
+      }
     },
     addAction: (a: { id: string; precondition?: string; run: () => void }) => {
       actions.set(a.id, a)
@@ -208,6 +215,23 @@ describe('GhostTextProvider', () => {
     cleanup()
     expect(ghost()).toBeNull()
     expect(second.fake.keys.get(GHOST_TEXT_VISIBLE_KEY)).toBe(false)
+  })
+
+  it('unmounts cleanly after the editor itself was disposed', async () => {
+    const { fake } = await withGhost('const a = ', '1', ' + 2')
+    fake.editor.disposed = true
+    expect(() => cleanup()).not.toThrow()
+  })
+
+  it('mounts on an editor that was already disposed without throwing', () => {
+    const fake = fakeEditor(fakeModel('x'))
+    fake.editor.disposed = true
+    const origCreate = fake.editor.createContextKey
+    fake.editor.createContextKey = (key: string, value: boolean) => {
+      if (fake.editor.disposed) throw new Error('AbstractContextKeyService has been disposed')
+      return origCreate(key, value)
+    }
+    expect(() => render(<GhostTextProvider editor={fake.editor as never} monaco={monaco as never} language="plaintext" filePath="/w/d.txt" />)).not.toThrow()
   })
 
   it('ends the loading state when a reply arrives for a caret that has moved on', async () => {
