@@ -1,7 +1,25 @@
 import { createHash } from 'crypto'
 import path from 'path'
 
-const IGNORED_SEGMENTS = new Set(['node_modules', '.git', 'dist', 'dist-electron', '.superpowers'])
+// Dependencies, VCS internals, build output, caches and virtualenvs: large
+// trees that rebuilds rewrite wholesale, so watching them costs inotify
+// watches and a full tree re-read per build. (Not `build` or `out`: some
+// projects keep sources or scripts there, and their edits must show.)
+// Only the watcher skips them; the
+// file tree still lists these folders.
+const IGNORED_SEGMENTS = new Set([
+  'node_modules',
+  '.git',
+  'dist',
+  'dist-electron',
+  '.superpowers',
+  'target',
+  '.next',
+  'coverage',
+  '.venv',
+  'venv',
+  '__pycache__',
+])
 
 /**
  * Whether the workspace watcher should skip `candidate`.

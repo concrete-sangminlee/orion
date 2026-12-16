@@ -496,9 +496,45 @@ function ContextMenu({
 
   const visibleItems = items.filter((it) => !it.hidden)
 
+  /* Focus the first item on open; give focus back to the opener on close
+     unless something else (an inline input, a dialog) has taken it. */
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null
+    const menu = menuRef.current
+    menu?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
+    return () => {
+      const active = document.activeElement
+      const lost = !active || active === document.body || !!menu?.contains(active)
+      if (lost && opener && opener.isConnected) opener.focus()
+    }
+  }, [])
+
+  const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const menuItems = Array.from(
+      e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    )
+    if (menuItems.length === 0) return
+    const i = menuItems.indexOf(document.activeElement as HTMLElement)
+    let next: HTMLElement | undefined
+    if (e.key === 'ArrowDown') next = menuItems[(i + 1) % menuItems.length]
+    else if (e.key === 'ArrowUp') next = menuItems[(i - 1 + menuItems.length) % menuItems.length]
+    else if (e.key === 'Home') next = menuItems[0]
+    else if (e.key === 'End') next = menuItems[menuItems.length - 1]
+    else if (e.key === 'Tab') {
+      e.preventDefault()
+      onClose()
+      return
+    } else return
+    e.preventDefault()
+    next?.focus()
+  }
+
   return (
     <div
       ref={menuRef}
+      role="menu"
+      aria-label="File actions"
+      onKeyDown={handleMenuKeyDown}
       style={{
         position: 'fixed',
         left: x,
@@ -516,11 +552,26 @@ function ContextMenu({
       {visibleItems.map((item, i) => {
         const IconComp = item.icon
         return (
-          <div key={item.label}>
+          <div key={item.label} role="none">
             <div
+              role="menuitem"
+              tabIndex={-1}
               onClick={(e) => {
                 e.stopPropagation()
                 item.action()
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  item.action()
+                }
+              }}
+              onFocus={(e) => {
+                e.currentTarget.style.background = 'rgba(255,255,255,0.06)'
+              }}
+              onBlur={(e) => {
+                e.currentTarget.style.background = 'transparent'
               }}
               className="flex items-center gap-2 cursor-pointer transition-colors duration-75"
               style={{
@@ -539,6 +590,7 @@ function ContextMenu({
             </div>
             {item.separator && i < visibleItems.length - 1 && (
               <div
+                role="separator"
                 style={{
                   height: 1,
                   background: 'var(--border)',
@@ -736,14 +788,76 @@ function FileTreeNodeRow({
     }, 200)
   }
 
-  /* F2 to rename, focus management for keyboard nav */
-  const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (e.key === 'F2') {
+  /* Keyboard: tree navigation, activation, rename and context menu */
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    // Keys typed in a child (none today) are not row commands.
+    if (e.target !== e.currentTarget) return
+    const row = e.currentTarget
+    const done = () => {
       e.preventDefault()
       e.stopPropagation()
-      if (onRequestRename) onRequestRename(node)
     }
-  }, [node, onRequestRename])
+    const canExpand = isDir || (isNestedParent && !!node.children?.length)
+    const expanded = isDir ? isExpanded : nestedExpanded
+    switch (e.key) {
+      case 'F2':
+        done()
+        if (onRequestRename) onRequestRename(node)
+        return
+      case 'Enter':
+      case ' ':
+        done()
+        if (isDir) toggleDir(node.path)
+        else openFileInEditor(true)
+        return
+      case 'ArrowRight':
+        done()
+        if (canExpand && !expanded) {
+          if (isDir) toggleDir(node.path)
+          else setNestedExpanded(true)
+        }
+        return
+      case 'ArrowLeft':
+        done()
+        if (canExpand && expanded) {
+          if (isDir) toggleDir(node.path)
+          else setNestedExpanded(false)
+        }
+        return
+      case 'ArrowUp':
+      case 'ArrowDown':
+      case 'Home':
+      case 'End': {
+        done()
+        const scope = row.closest('[role="tree"]') ?? document
+        const rows = Array.from(scope.querySelectorAll<HTMLElement>('[data-node-path]'))
+        const i = rows.indexOf(row)
+        const next =
+          e.key === 'ArrowUp' ? rows[i - 1]
+            : e.key === 'ArrowDown' ? rows[i + 1]
+              : e.key === 'Home' ? rows[0]
+                : rows[rows.length - 1]
+        next?.focus()
+        return
+      }
+      case 'ContextMenu':
+      case 'F10':
+        if (e.key === 'F10' && !e.shiftKey) return
+        done()
+        openContextMenuAtRow(row)
+        return
+    }
+  }
+
+  /* Keyboard-opened context menu: anchored below the row's start. */
+  const openContextMenuAtRow = (row: HTMLElement) => {
+    const rect = row.getBoundingClientRect()
+    const x = rect.left + depth * 16 + 24
+    const y = rect.bottom
+    setContextActive(true)
+    setTimeout(() => setContextActive(false), 600)
+    onContextMenu({ clientX: x, clientY: y, preventDefault: () => {} } as unknown as React.MouseEvent, node)
+  }
 
   const handleNestedToggle = (e: React.MouseEvent) => {
     e.stopPropagation()
@@ -816,6 +930,10 @@ function FileTreeNodeRow({
       <div
         ref={rowRef}
         tabIndex={0}
+        role="treeitem"
+        aria-level={depth + 1}
+        aria-selected={isActive}
+        aria-expanded={isDir ? isExpanded : isNestedParent ? nestedExpanded : undefined}
         onClick={handleClick}
         onDoubleClick={handleDoubleClick}
         onContextMenu={handleCtx}
@@ -1918,13 +2036,19 @@ export default function FileExplorer() {
       {/* Open Editors Section */}
       {openFiles.length > 0 && (
         <div style={{ borderBottom: '1px solid var(--border)' }}>
-          <div
+          <button
+            type="button"
+            aria-expanded={openEditorsExpanded}
             onClick={() => setOpenEditorsExpanded(!openEditorsExpanded)}
             style={{
               display: 'flex',
               alignItems: 'center',
+              width: '100%',
               height: 24,
               padding: '0 8px',
+              background: 'none',
+              border: 'none',
+              textAlign: 'left',
               fontSize: 11,
               fontWeight: 700,
               textTransform: 'uppercase',
@@ -1939,11 +2063,21 @@ export default function FileExplorer() {
             <span style={{ marginLeft: 'auto', fontSize: 10, background: 'var(--bg-tertiary)', borderRadius: 8, padding: '0 5px', lineHeight: '16px' }}>
               {openFiles.length}
             </span>
-          </div>
+          </button>
           {openEditorsExpanded && openFiles.map(file => (
             <div
               key={file.path}
+              role="button"
+              tabIndex={0}
+              aria-current={file.path === activeFilePath ? 'true' : undefined}
               onClick={() => setActiveFile(file.path)}
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  setActiveFile(file.path)
+                }
+              }}
               className="explorer-file-item"
               style={{
                 display: 'flex',
@@ -1964,7 +2098,13 @@ export default function FileExplorer() {
                 {file.name}
               </span>
               <button
+                type="button"
+                aria-label={`Close ${file.name}`}
+                title={`Close ${file.name}`}
                 onClick={(e) => { e.stopPropagation(); closeFile(file.path) }}
+                // Hidden until hover; keyboard focus must reveal it too.
+                onFocus={(e) => { e.currentTarget.style.opacity = '1' }}
+                onBlur={(e) => { e.currentTarget.style.opacity = '0' }}
                 style={{
                   background: 'none',
                   border: 'none',
@@ -2127,21 +2267,23 @@ export default function FileExplorer() {
                 onCancel={handleInlineCancel}
               />
             )}
-            {displayTree.map((node) => (
-              <FileTreeNode
-                key={node.path}
-                node={node}
-                depth={0}
-                onContextMenu={handleContextMenu}
-                inlineInput={inlineInput}
-                onInlineSubmit={handleInlineSubmit}
-                onInlineCancel={handleInlineCancel}
-                dropTargetFolder={dropTargetFolder}
-                onFolderDragOver={handleFolderDragOver}
-                onFolderDragLeave={handleFolderDragLeave}
-                onRequestRename={handleRequestRename}
-              />
-            ))}
+            <div role="tree" aria-label="Files">
+              {displayTree.map((node) => (
+                <FileTreeNode
+                  key={node.path}
+                  node={node}
+                  depth={0}
+                  onContextMenu={handleContextMenu}
+                  inlineInput={inlineInput}
+                  onInlineSubmit={handleInlineSubmit}
+                  onInlineCancel={handleInlineCancel}
+                  dropTargetFolder={dropTargetFolder}
+                  onFolderDragOver={handleFolderDragOver}
+                  onFolderDragLeave={handleFolderDragLeave}
+                  onRequestRename={handleRequestRename}
+                />
+              ))}
+            </div>
           </>
         )}
       </div>

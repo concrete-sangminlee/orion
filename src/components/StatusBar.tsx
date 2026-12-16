@@ -11,6 +11,7 @@ import { ipcErrorMessage } from '@/utils/ipcResult'
 import { runCommand } from '@/commands/registry'
 import { checkoutTargetFor } from '@/commands/gitCheckout'
 import type { GitBranch as BranchInfo } from '@shared/ipc-contract'
+import { startVisiblePoll } from '@/utils/visiblePoll'
 import {
   GitBranch,
   AlertTriangle,
@@ -41,24 +42,54 @@ interface StatusItemProps {
   style?: React.CSSProperties
   onClick?: () => void
   title?: string
+  /** For items that open a picker: the popup's role, announced with the item. */
+  hasPopup?: 'listbox' | 'menu' | 'dialog' | boolean
+  /** For items that open a popup: whether it is open now. */
+  expanded?: boolean
 }
 
-const StatusItem = React.memo(function StatusItem({ children, style, onClick, title }: StatusItemProps) {
+const StatusItem = React.memo(function StatusItem({ children, style, onClick, title, hasPopup, expanded }: StatusItemProps) {
   const [hovered, setHovered] = useState(false)
+  const baseStyle: React.CSSProperties = {
+    height: '100%',
+    padding: '0 7px',
+    gap: 4,
+    cursor: onClick ? 'pointer' : 'default',
+    background: hovered ? 'rgba(255, 255, 255, 0.06)' : 'transparent',
+    transition: 'background 0.1s',
+  }
+  // An actionable item is a real button so it can be reached with Tab and
+  // pressed with Enter/Space, and is announced by its title.
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        className="flex items-center"
+        title={title}
+        aria-label={title || undefined}
+        aria-haspopup={hasPopup}
+        aria-expanded={expanded}
+        style={{
+          border: 'none',
+          margin: 0,
+          font: 'inherit',
+          color: 'inherit',
+          ...baseStyle,
+          ...style,
+        }}
+        onClick={onClick}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+      >
+        {children}
+      </button>
+    )
+  }
   return (
     <div
       className="flex items-center"
       title={title}
-      style={{
-        height: '100%',
-        padding: '0 7px',
-        gap: 4,
-        cursor: onClick ? 'pointer' : 'default',
-        background: hovered ? 'rgba(255, 255, 255, 0.06)' : 'transparent',
-        transition: 'background 0.1s',
-        ...style,
-      }}
-      onClick={onClick}
+      style={{ ...baseStyle, ...style }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
@@ -189,10 +220,12 @@ function StatusDropdown({ items, onSelect, onClose, anchorRef, maxHeight = 260, 
           />
         </div>
       )}
-      <div style={{ overflowY: 'auto', flex: 1 }}>
+      <div role="listbox" style={{ overflowY: 'auto', flex: 1 }}>
         {filtered.map((item, idx) => (
           <div
             key={item.id}
+            role="option"
+            aria-selected={item.active === true}
             style={{
               padding: '4px 8px',
               cursor: 'pointer',
@@ -350,9 +383,7 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
         if (info) setGitInfo(info)
       } catch {}
     }
-    fetchGit()
-    const interval = setInterval(fetchGit, 5000)
-    return () => clearInterval(interval)
+    return startVisiblePoll(fetchGit, 5000)
   }, [rootPath])
 
   // Listen for cursor position changes from EditorPanel
@@ -610,6 +641,8 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
           <StatusItem
             title={gitInfo?.isRepo ? `Branch: ${gitInfo.branch} (click to switch)` : 'Not a git repository'}
             onClick={handleBranchClick}
+            hasPopup={gitInfo?.isRepo ? 'listbox' : undefined}
+            expanded={gitInfo?.isRepo ? branchDropdownOpen : undefined}
           >
             <GitBranch size={11} style={{ color: 'var(--text-secondary)' }} />
             <span style={{ color: 'var(--text-secondary)' }}>
@@ -728,6 +761,8 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
               <StatusItem
                 title="Indentation settings (click to change)"
                 onClick={() => setIndentDropdownOpen((v) => !v)}
+                hasPopup="listbox"
+                expanded={indentDropdownOpen}
               >
                 <span>{indentLabel}</span>
                 <ChevronDown size={9} style={{ color: 'var(--text-muted)' }} />
@@ -751,6 +786,8 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
               <StatusItem
                 title="End of line sequence (click to change)"
                 onClick={() => setEolDropdownOpen((v) => !v)}
+                hasPopup="listbox"
+                expanded={eolDropdownOpen}
               >
                 <span>{eolSequence}</span>
                 <ChevronDown size={9} style={{ color: 'var(--text-muted)' }} />
@@ -776,6 +813,8 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
               <StatusItem
                 title={`Language: ${getLanguageLabel(activeFile.name, editorLanguageId || activeFile.language)} (click to change)`}
                 onClick={() => setLanguageDropdownOpen((v) => !v)}
+                hasPopup="listbox"
+                expanded={languageDropdownOpen}
               >
                 <span style={{ color: 'var(--text-secondary)' }}>
                   {getLanguageLabel(activeFile.name, editorLanguageId || activeFile.language)}
@@ -847,8 +886,9 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
           <StatusItem
             title={unreadNotifications > 0 ? `${unreadNotifications} notification(s)` : 'No notifications'}
             onClick={() => setNotifCenterOpen((v) => !v)}
+            expanded={notifCenterOpen}
           >
-            <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+            <span style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
               <Bell size={11} style={{ color: unreadNotifications > 0 ? 'var(--accent, #58a6ff)' : 'var(--text-muted)' }} />
               {unreadNotifications > 0 && (
                 <span
@@ -873,7 +913,7 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
                   {unreadNotifications > 99 ? '99+' : unreadNotifications}
                 </span>
               )}
-            </div>
+            </span>
           </StatusItem>
         </div>
 

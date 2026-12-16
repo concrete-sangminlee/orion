@@ -5,6 +5,210 @@
  */
 import type { Monaco } from '@monaco-editor/react'
 
+type SegmentKind = 'code' | 'string' | 'template' | 'comment'
+interface ScanState { mode: 'code' | 'block' | 'template' }
+
+/**
+ * Splits a line into code, string, template and comment segments. `state`
+ * carries block comments and template literals across lines. Regex literals
+ * are not recognised.
+ */
+export function lineSegments(line: string, state: ScanState): { kind: SegmentKind; start: number; end: number }[] {
+  const segs: { kind: SegmentKind; start: number; end: number }[] = []
+  const push = (kind: SegmentKind, start: number, end: number) => {
+    if (end > start) segs.push({ kind, start, end })
+  }
+  let i = 0
+  let segStart = 0
+  while (i < line.length) {
+    if (state.mode === 'block') {
+      const close = line.indexOf('*/', i)
+      const end = close === -1 ? line.length : close + 2
+      push('comment', segStart, end)
+      if (close !== -1) state.mode = 'code'
+      i = segStart = end
+      continue
+    }
+    if (state.mode === 'template') {
+      let j = i
+      while (j < line.length && line[j] !== '`') j += line[j] === '\\' ? 2 : 1
+      const end = Math.min(j + 1, line.length)
+      push('template', segStart, end)
+      if (j < line.length) state.mode = 'code'
+      i = segStart = end
+      continue
+    }
+    const ch = line[i]
+    if (ch === '/' && line[i + 1] === '/') {
+      push('code', segStart, i)
+      push('comment', i, line.length)
+      return segs
+    }
+    if (ch === '/' && line[i + 1] === '*') {
+      push('code', segStart, i)
+      state.mode = 'block'
+      segStart = i
+      i += 2
+      continue
+    }
+    if (ch === '`') {
+      push('code', segStart, i)
+      state.mode = 'template'
+      segStart = i
+      i++
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      push('code', segStart, i)
+      let j = i + 1
+      while (j < line.length && line[j] !== ch) j += line[j] === '\\' ? 2 : 1
+      const end = Math.min(j + 1, line.length)
+      push('string', i, end)
+      i = segStart = end
+      continue
+    }
+    i++
+  }
+  push(state.mode === 'code' ? 'code' : state.mode === 'block' ? 'comment' : 'template', segStart, line.length)
+  return segs
+}
+
+const CONTINUES_AT_END = /(?:[=+\-*%&|^?:,.([{<>]|=>|\b(?:new|typeof|instanceof|in|of))\s*$/
+const CONTINUES_AT_START = /^\s*(?:\?\.|\.(?!\.\.)|\?|:|[+\-*%&|^,=<>]|\/(?![/*])|&&|\|\||\?\?)/
+
+/**
+ * Last line of the statement that starts on `startLine`, following open
+ * brackets and operators that continue it onto later lines; -1 when it does
+ * not end within 200 lines.
+ */
+export function statementEndLine(getLine: (n: number) => string, lineCount: number, startLine: number): number {
+  const state: ScanState = { mode: 'code' }
+  let depth = 0
+  for (let ln = startLine; ln <= Math.min(lineCount, startLine + 200); ln++) {
+    const line = getLine(ln)
+    let code = ''
+    for (const seg of lineSegments(line, state)) {
+      const text = line.slice(seg.start, seg.end)
+      if (seg.kind === 'code') {
+        for (const ch of text) {
+          if (ch === '(' || ch === '[' || ch === '{') depth++
+          else if (ch === ')' || ch === ']' || ch === '}') depth--
+        }
+        code += text
+      } else if (seg.kind !== 'comment') {
+        code += 'x'
+      }
+    }
+    if (depth > 0 || state.mode !== 'code') continue
+    if (depth < 0) return -1
+    if (CONTINUES_AT_END.test(code)) continue
+    if (ln < lineCount && CONTINUES_AT_START.test(getLine(ln + 1))) continue
+    return ln
+  }
+  return -1
+}
+
+/** Index of the bracket closing the one at `open`, or -1 (strings are skipped). */
+function matchingClose(text: string, open: number): number {
+  const state: ScanState = { mode: 'code' }
+  let depth = 0
+  for (const seg of lineSegments(text, state)) {
+    if (seg.kind !== 'code') continue
+    for (let i = Math.max(seg.start, open); i < seg.end; i++) {
+      const ch = text[i]
+      if (ch === '(' || ch === '[' || ch === '{') depth++
+      else if (ch === ')' || ch === ']' || ch === '}') {
+        depth--
+        if (depth === 0) return i
+      }
+    }
+  }
+  return -1
+}
+
+/**
+ * An expression that can replace an identifier without parentheses: an
+ * identifier or member chain, a literal, or a call of one.
+ */
+export function isSimpleExpression(value: string): boolean {
+  const v = value.trim()
+  if (/^(?:-?\d[\d_]*(?:\.\d+)?(?:e[+-]?\d+)?n?|true|false|null|undefined)$/i.test(v)) return true
+  if (/^'(?:[^'\\]|\\.)*'$|^"(?:[^"\\]|\\.)*"$|^`(?:[^`\\$]|\\.|\$(?!\{))*`$/.test(v)) return true
+  const chain = v.match(/^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*/)
+  if (!chain) return false
+  let rest = chain[0].length
+  // Any number of call / index suffixes, each balanced, optionally followed by more members.
+  while (rest < v.length) {
+    const ch = v[rest]
+    if (ch === '(' || ch === '[') {
+      const close = matchingClose(v, rest)
+      if (close === -1) return false
+      rest = close + 1
+    } else {
+      const member = v.slice(rest).match(/^\??\.[A-Za-z_$][\w$]*/)
+      if (!member) return false
+      rest += member[0].length
+    }
+  }
+  return true
+}
+
+const IMPORT_COMPLETE = /(?:\bfrom\s*(['"])[^'"]+\1|^import\s*(['"])[^'"]+\2)\s*;?\s*$/
+
+/**
+ * The import block at the top of a file as whole statements (multi-line
+ * imports kept together), or null when it holds anything the import actions
+ * could not reproduce: comments, code on an import's line, an unfinished
+ * import. Blank lines split it into groups.
+ */
+export function parseImportBlock(
+  getLine: (n: number) => string,
+  lineCount: number,
+): { start: number; end: number; groups: string[][] } | null {
+  let start = -1
+  for (let i = 1; i <= lineCount; i++) {
+    if (/^\s*import[\s{'"*]/.test(getLine(i))) { start = i; break }
+  }
+  if (start === -1) return null
+  const groups: string[][] = [[]]
+  let end = start
+  let i = start
+  while (i <= lineCount) {
+    const line = getLine(i)
+    if (line.trim() === '') {
+      if (groups[groups.length - 1].length > 0) groups.push([])
+      i++
+      continue
+    }
+    if (!/^\s*import[\s{'"*]/.test(line)) {
+      // A comment or code between imports: the actions would move imports across it.
+      for (let k = i; k <= lineCount; k++) {
+        const l = getLine(k)
+        if (/^\s*import[\s{'"*]/.test(l)) return null
+        if (l.trim() !== '' && !/^\s*(?:\/\/|\/\*|\*)/.test(l)) break
+      }
+      break
+    }
+    if (line.includes('//') || line.includes('/*')) return null
+    const parts = [line]
+    let j = i
+    while (!IMPORT_COMPLETE.test(parts.join(' ').trim())) {
+      j++
+      if (j > lineCount || j > i + 100) return null
+      const next = getLine(j)
+      if (/^\s*import[\s{'"*]/.test(next) || next.includes('//') || next.includes('/*')) return null
+      parts.push(next)
+    }
+    groups[groups.length - 1].push(parts.join('\n'))
+    end = j
+    i = j + 1
+  }
+  while (groups.length > 0 && groups[groups.length - 1].length === 0) groups.pop()
+  return { start, end, groups }
+}
+
+const importPath = (stmt: string) => stmt.match(/from\s*['"`]([^'"`]+)['"`]/)?.[1] ?? stmt.match(/^\s*import\s*['"`]([^'"`]+)['"`]/)?.[1] ?? stmt
+
 /**
  * Register code action providers for TS/JS languages. Global to the Monaco
  * instance: call it once (see registerEditorProviders).
@@ -85,6 +289,32 @@ export function registerCodeActionProviders(monaco: Monaco) {
         const selectedText = hasSelection ? model.getValueInRange(currentSelection!) : ''
         const trimmedSel = selectedText.trim()
 
+        // The whole lines a selection covers. One that ends at column 1 of a
+        // later line (a gutter or Shift+Down selection) does not cover that line.
+        const selFirstLine = currentSelection.startLineNumber
+        const selLastLine =
+          currentSelection.endColumn === 1 && currentSelection.endLineNumber > selFirstLine
+            ? currentSelection.endLineNumber - 1
+            : currentSelection.endLineNumber
+        const selLineTexts: string[] = []
+        if (hasSelection) {
+          for (let i = selFirstLine; i <= selLastLine; i++) selLineTexts.push(model.getLineContent(i))
+        }
+        /** The selection starts before the first and ends after the last non-blank character of its lines. */
+        const selIsWholeLines =
+          hasSelection &&
+          currentSelection.startColumn <= getIndent(selFirstLine).length + 1 &&
+          (selLastLine < currentSelection.endLineNumber ||
+            currentSelection.endColumn >= model.getLineContent(selLastLine).trimEnd().length + 1)
+        /** Replaces the selection's whole lines. */
+        const replaceSelLines = (text: string) =>
+          makeEdit(selFirstLine, 1, selLastLine, model.getLineContent(selLastLine).length + 1, text)
+        /** The selection's lines moved from `base` to `inner` indentation, keeping relative indentation. */
+        const reindentSelLines = (base: string, inner: string) =>
+          selLineTexts.map((l) =>
+            l.trim() === '' ? '' : l.startsWith(base) ? inner + l.slice(base.length) : inner + l.trimStart(),
+          )
+
         // ── 1. Missing semicolon ─────────────────────────────────────
         const trimmedLine = lineContent.trimEnd()
         if (
@@ -135,18 +365,26 @@ export function registerCodeActionProviders(monaco: Monaco) {
         const consoleLogMatch = lineContent.match(
           /^(\s*)console\.(log|warn|error|info|debug)\s*\(/,
         )
-        if (consoleLogMatch) {
+        // The whole statement, which may span lines; deleting lines past the
+        // last one removes it up to the end of the file.
+        const getLine = (n: number) => model.getLineContent(n)
+        const deleteLines = (first: number, last: number) =>
+          last < totalLines || first === 1
+            ? makeEdit(first, 1, last + 1, 1, '')
+            : makeEdit(first - 1, model.getLineContent(first - 1).length + 1, last, model.getLineContent(last).length + 1, '')
+        const consoleEnd = consoleLogMatch ? statementEndLine(getLine, totalLines, lineNumber) : -1
+        if (consoleLogMatch && consoleEnd !== -1) {
           actions.push({
             title: `Remove console.${consoleLogMatch[2]} statement`,
             kind: 'quickfix',
-            edit: makeEdit(lineNumber, 1, lineNumber + 1, 1, ''),
+            edit: deleteLines(lineNumber, consoleEnd),
           })
         }
 
         // ── 4. Unused variable (prefix with _ or remove) ────────────
-        const unusedVarMatch = lineContent.match(/^\s*(?:const|let|var)\s+(\w+)\s*=/)
+        const unusedVarMatch = lineContent.match(/^(\s*(?:const|let|var)\s+)(\w+)\s*=/)
         if (unusedVarMatch) {
-          const varName = unusedVarMatch[1]
+          const varName = unusedVarMatch[2]
           const nameRegex = new RegExp(
             `\\b${varName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`,
             'g',
@@ -154,7 +392,7 @@ export function registerCodeActionProviders(monaco: Monaco) {
           const allMatches = fullText.match(nameRegex)
           const count = allMatches ? allMatches.length : 0
           if (count <= 1) {
-            const varStart = lineContent.indexOf(varName)
+            const varStart = unusedVarMatch[1].length
             actions.push({
               title: `Prefix unused variable '${varName}' with underscore`,
               kind: 'quickfix',
@@ -166,12 +404,15 @@ export function registerCodeActionProviders(monaco: Monaco) {
                 `_${varName}`,
               ),
             })
-            actions.push({
-              title: `Remove unused variable '${varName}'`,
-              kind: 'quickfix',
-              isPreferred: true,
-              edit: makeEdit(lineNumber, 1, lineNumber + 1, 1, ''),
-            })
+            const declEnd = statementEndLine(getLine, totalLines, lineNumber)
+            if (declEnd !== -1) {
+              actions.push({
+                title: `Remove unused variable '${varName}'`,
+                kind: 'quickfix',
+                isPreferred: true,
+                edit: deleteLines(lineNumber, declEnd),
+              })
+            }
           }
         }
 
@@ -314,25 +555,14 @@ export function registerCodeActionProviders(monaco: Monaco) {
 
         // ── 9. Wrap in try/catch (selection required) ────────────────
         if (hasSelection && trimmedSel.length > 0 && selectedText.includes('\n')) {
-          const selStartLine = currentSelection!.startLineNumber
-          const selEndLine = currentSelection!.endLineNumber
-          const baseIndent = getIndent(selStartLine)
+          const baseIndent = getIndent(selFirstLine)
           const innerIndent = baseIndent + '  '
-          const selectedLines = selectedText
-            .split('\n')
-            .map((l: string) => innerIndent + l.trimStart())
-            .join('\n')
+          const selectedLines = reindentSelLines(baseIndent, innerIndent).join('\n')
           const wrapped = `${baseIndent}try {\n${selectedLines}\n${baseIndent}} catch (error) {\n${innerIndent}console.error(error)\n${baseIndent}}`
           actions.push({
             title: 'Wrap in try/catch',
             kind: 'refactor.extract',
-            edit: makeEdit(
-              selStartLine,
-              1,
-              selEndLine,
-              model.getLineContent(selEndLine).length + 1,
-              wrapped,
-            ),
+            edit: replaceSelLines(wrapped),
           })
         }
 
@@ -597,6 +827,7 @@ export function registerCodeActionProviders(monaco: Monaco) {
         if (objectLiteralMatch) {
           const indent = objectLiteralMatch[1]
           const varName = objectLiteralMatch[2]
+          const nameEndCol = (lineContent.match(/^\s*(?:export\s+)?(?:const|let|var)\s+\w+/)?.[0].length ?? 0) + 1
           const interfaceName = varName.charAt(0).toUpperCase() + varName.slice(1)
           // Collect properties until closing brace
           const props: { name: string; value: string }[] = []
@@ -634,11 +865,12 @@ export function registerCodeActionProviders(monaco: Monaco) {
               edit: makeMultiEdit(
                 { startLine: lineNumber, startCol: 1, endLine: lineNumber, endCol: 1, text: interfaceDecl },
                 // Add type annotation to the variable
+                // Replaces any annotation between the name and '='.
                 {
                   startLine: lineNumber,
-                  startCol: lineContent.indexOf('='),
+                  startCol: nameEndCol,
                   endLine: lineNumber,
-                  endCol: lineContent.indexOf('='),
+                  endCol: lineContent.indexOf('=', nameEndCol - 1) + 1,
                   text: `: ${interfaceName} `,
                 },
               ),
@@ -931,10 +1163,10 @@ export function registerCodeActionProviders(monaco: Monaco) {
         }
 
         // ── 26. Wrap in Promise ──────────────────────────────────────
-        if (hasSelection && trimmedSel.length > 0) {
-          const selIndent = getIndent(currentSelection!.startLineNumber)
-          const innerInd = selIndent + '  '
-          const wrappedLines = selectedText.split('\n').map((l: string) => innerInd + '  ' + l.trimStart()).join('\n')
+        // Line-based: offered only when the selection covers whole lines.
+        if (selIsWholeLines && trimmedSel.length > 0) {
+          const selIndent = getIndent(selFirstLine)
+          const wrappedLines = reindentSelLines(selIndent, selIndent + '  ').join('\n')
           const wrapped = [
             `${selIndent}return new Promise((resolve, reject) => {`,
             wrappedLines,
@@ -943,57 +1175,29 @@ export function registerCodeActionProviders(monaco: Monaco) {
           actions.push({
             title: 'Wrap in Promise',
             kind: 'refactor.extract',
-            edit: makeEdit(
-              currentSelection!.startLineNumber,
-              1,
-              currentSelection!.endLineNumber,
-              model.getLineContent(currentSelection!.endLineNumber).length + 1,
-              wrapped,
-            ),
+            edit: replaceSelLines(wrapped),
           })
         }
 
         // ── 27. Sort imports alphabetically (source action) ──────────
-        // Detect if cursor is inside import region
+        // Offered on an import line; sorts each blank-line separated group.
         if (/^\s*import\s/.test(lineContent)) {
-          // Find all import lines at top of file
-          let importStart = -1
-          let importEnd = -1
-          for (let i = 1; i <= totalLines; i++) {
-            const l = model.getLineContent(i).trim()
-            if (l.startsWith('import ')) {
-              if (importStart === -1) importStart = i
-              importEnd = i
-            } else if (importStart !== -1 && l !== '' && !l.startsWith('//')) {
-              break
-            }
-          }
-          if (importStart >= 1 && importEnd >= importStart) {
-            const importLines: string[] = []
-            for (let i = importStart; i <= importEnd; i++) {
-              const l = model.getLineContent(i)
-              if (l.trim().startsWith('import ')) {
-                importLines.push(l)
-              }
-            }
-            const sorted = [...importLines].sort((a, b) => {
-              // Sort by module path
-              const pathA = a.match(/from\s+['"`]([^'"`]+)['"`]/)?.[1] || a
-              const pathB = b.match(/from\s+['"`]([^'"`]+)['"`]/)?.[1] || b
-              return pathA.localeCompare(pathB)
-            })
-            const isAlreadySorted = importLines.every((line, i) => line === sorted[i])
+          const block = parseImportBlock((n) => model.getLineContent(n), totalLines)
+          if (block) {
+            const byPath = (x: string, y: string) => importPath(x).localeCompare(importPath(y))
+            const sortedGroups = block.groups.map((g) => [...g].sort(byPath))
+            const isAlreadySorted = block.groups.every((g, gi) => g.every((stmt, si) => stmt === sortedGroups[gi][si]))
             if (!isAlreadySorted) {
               actions.push({
                 title: 'Sort imports alphabetically',
                 kind: 'source.organizeImports',
                 isPreferred: true,
                 edit: makeEdit(
-                  importStart,
+                  block.start,
                   1,
-                  importEnd,
-                  model.getLineContent(importEnd).length + 1,
-                  sorted.join('\n'),
+                  block.end,
+                  model.getLineContent(block.end).length + 1,
+                  sortedGroups.map((g) => g.join('\n')).join('\n\n'),
                 ),
               })
             }
@@ -1002,14 +1206,12 @@ export function registerCodeActionProviders(monaco: Monaco) {
 
         // ── 28. Extract function (selection, multi-line) ─────────────
         if (hasSelection && trimmedSel.length > 0 && selectedText.includes('\n')) {
-          const selStart = currentSelection!.startLineNumber
-          const selEnd = currentSelection!.endLineNumber
-          const baseIndent = getIndent(selStart)
+          const baseIndent = getIndent(selFirstLine)
 
           // Detect variables used in selected text that may be params
           const usedVars = new Set<string>()
           const declaredVars = new Set<string>()
-          const selLines = selectedText.split('\n')
+          const selLines = selLineTexts
           for (const sl of selLines) {
             const declMatch = sl.match(/(?:const|let|var)\s+(\w+)/)
             if (declMatch) declaredVars.add(declMatch[1])
@@ -1028,9 +1230,7 @@ export function registerCodeActionProviders(monaco: Monaco) {
           }
           const paramStr = params.slice(0, 5).join(', ')
 
-          const indentedBody = selLines
-            .map((l: string) => '  ' + l.trimStart())
-            .join('\n')
+          const indentedBody = reindentSelLines(baseIndent, '  ').join('\n')
 
           const extractedFunc = `function extracted(${paramStr}) {\n${indentedBody}\n}\n\n`
           const callSite = `${baseIndent}extracted(${paramStr});`
@@ -1040,10 +1240,10 @@ export function registerCodeActionProviders(monaco: Monaco) {
             kind: 'refactor.extract',
             edit: makeMultiEdit(
               {
-                startLine: selStart,
+                startLine: selFirstLine,
                 startCol: 1,
-                endLine: selEnd,
-                endCol: model.getLineContent(selEnd).length + 1,
+                endLine: selLastLine,
+                endCol: model.getLineContent(selLastLine).length + 1,
                 text: callSite,
               },
               // Insert function above the current function (find function start)
@@ -1059,41 +1259,65 @@ export function registerCodeActionProviders(monaco: Monaco) {
         }
 
         // ── 29. Inline variable ──────────────────────────────────────
+        // Replaces the uses up to the end of the enclosing block, skipping
+        // strings, comments and property names; not offered when the variable
+        // is reassigned or used inside a template literal.
         const inlineVarMatch = lineContent.match(
           /^(\s*)(?:const|let|var)\s+(\w+)\s*=\s*(.+?)\s*;?\s*$/,
         )
-        if (inlineVarMatch) {
+        if (inlineVarMatch && statementEndLine(getLine, totalLines, lineNumber) === lineNumber) {
           const varName = inlineVarMatch[2]
           const value = inlineVarMatch[3]
-          // Check if variable is used in subsequent lines
-          const nameRegex = new RegExp(
-            `\\b${varName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`,
-            'g',
-          )
-          const afterDecl = fullText.substring(
-            model.getOffsetAt({ lineNumber: lineNumber + 1, column: 1 }),
-          )
-          const usages = afterDecl.match(nameRegex)
-          if (usages && usages.length >= 1 && usages.length <= 5) {
-            // Build edits: remove the declaration line and replace each usage with value
-            const edits: { startLine: number; startCol: number; endLine: number; endCol: number; text: string }[] = [
-              { startLine: lineNumber, startCol: 1, endLine: lineNumber + 1, endCol: 1, text: '' },
-            ]
-            // Replace usages in subsequent lines
-            for (let i = lineNumber + 1; i <= totalLines; i++) {
-              const lContent = model.getLineContent(i)
-              if (nameRegex.test(lContent)) {
-                nameRegex.lastIndex = 0
-                const replaced = lContent.replace(nameRegex, value)
-                edits.push({
-                  startLine: i,
-                  startCol: 1,
-                  endLine: i,
-                  endCol: lContent.length + 1,
-                  text: replaced,
-                })
+          const replacement = isSimpleExpression(value) ? value : `(${value})`
+          const nameRegex = new RegExp(`\\b${varName}\\b`, 'g')
+          const nameUsed = (text: string) => new RegExp(nameRegex.source).test(text)
+          const edits: { startLine: number; startCol: number; endLine: number; endCol: number; text: string }[] = [
+            { startLine: lineNumber, startCol: 1, endLine: lineNumber + 1, endCol: 1, text: '' },
+          ]
+          const state: ScanState = { mode: 'code' }
+          let depth = 0
+          let usages = 0
+          let blocked = false
+          for (let i = lineNumber + 1; i <= totalLines && !blocked; i++) {
+            const l = model.getLineContent(i)
+            let out = ''
+            let blockEnds = false
+            let restFrom = l.length
+            for (const seg of lineSegments(l, state)) {
+              const text = l.slice(seg.start, seg.end)
+              if (seg.kind !== 'code') {
+                if (seg.kind === 'template' && nameUsed(text)) blocked = true
+                out += text
+                continue
               }
+              let cut = text.length
+              for (let j = 0; j < text.length; j++) {
+                if (text[j] === '{') depth++
+                else if (text[j] === '}' && --depth < 0) { cut = j; blockEnds = true; break }
+              }
+              const code = text.slice(0, cut)
+              out += code.replace(nameRegex, (m: string, off: number) => {
+                if (code[off - 1] === '.' && code[off - 2] !== '.') return m
+                const after = code.slice(off + m.length)
+                const before = code.slice(0, off)
+                const reassigned =
+                  /^\s*(?:(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?!=)|\+\+|--)/.test(after) || /(?:\+\+|--)\s*$/.test(before)
+                // An object key, label or annotation, or shorthand `{ a }`.
+                const notAValue =
+                  (/^\s*:/.test(after) && !/\?\s*$/.test(before)) ||
+                  (/\{\s*$/.test(before) && /^\s*[,}]/.test(after)) ||
+                  (/,\s*$/.test(before) && /^\s*\}/.test(after))
+                if (reassigned || notAValue) blocked = true
+                usages++
+                return replacement
+              }) + text.slice(cut)
+              if (blockEnds) { restFrom = seg.end; break }
             }
+            out += l.slice(restFrom)
+            if (out !== l) edits.push({ startLine: i, startCol: 1, endLine: i, endCol: l.length + 1, text: out })
+            if (blockEnds) break
+          }
+          if (!blocked && usages >= 1 && usages <= 5) {
             actions.push({
               title: `Inline variable '${varName}'`,
               kind: 'refactor.inline',
@@ -1119,60 +1343,31 @@ export function registerCodeActionProviders(monaco: Monaco) {
         }
 
         // ── 31. Organize imports (source action) ─────────────────────
-        // Find and clean up imports: remove duplicates, sort, group
+        // Remove duplicates, sort, and group packages before local imports.
         {
-          let importStart = -1
-          let importEnd = -1
-          const importLines: string[] = []
-          for (let i = 1; i <= totalLines; i++) {
-            const l = model.getLineContent(i).trim()
-            if (l.startsWith('import ')) {
-              if (importStart === -1) importStart = i
-              importEnd = i
-              importLines.push(model.getLineContent(i))
-            } else if (importStart !== -1 && l !== '' && !l.startsWith('//')) {
-              break
-            }
-          }
-          if (importStart >= 1 && importLines.length > 1) {
-            // Remove exact duplicates
-            const uniqueImports = [...new Set(importLines)]
-            // Sort: packages first (no . prefix), then local (with . prefix)
-            const packageImports = uniqueImports
-              .filter((l) => {
-                const mod = l.match(/from\s+['"`]([^'"`]+)['"`]/)?.[1] || ''
-                return !mod.startsWith('.')
-              })
-              .sort((a, b) => {
-                const pathA = a.match(/from\s+['"`]([^'"`]+)['"`]/)?.[1] || a
-                const pathB = b.match(/from\s+['"`]([^'"`]+)['"`]/)?.[1] || b
-                return pathA.localeCompare(pathB)
-              })
-            const localImports = uniqueImports
-              .filter((l) => {
-                const mod = l.match(/from\s+['"`]([^'"`]+)['"`]/)?.[1] || ''
-                return mod.startsWith('.')
-              })
-              .sort((a, b) => {
-                const pathA = a.match(/from\s+['"`]([^'"`]+)['"`]/)?.[1] || a
-                const pathB = b.match(/from\s+['"`]([^'"`]+)['"`]/)?.[1] || b
-                return pathA.localeCompare(pathB)
-              })
+          const block = parseImportBlock((n) => model.getLineContent(n), totalLines)
+          const statements = block ? block.groups.flat() : []
+          if (block && statements.length > 1) {
+            const uniqueImports = [...new Set(statements)]
+            const byPath = (x: string, y: string) => importPath(x).localeCompare(importPath(y))
+            const packageImports = uniqueImports.filter((st) => !importPath(st).startsWith('.')).sort(byPath)
+            const localImports = uniqueImports.filter((st) => importPath(st).startsWith('.')).sort(byPath)
             const organized = packageImports.length > 0 && localImports.length > 0
               ? [...packageImports, '', ...localImports].join('\n')
               : [...packageImports, ...localImports].join('\n')
 
-            const current = importLines.join('\n')
-            if (organized !== current) {
+            const current: string[] = []
+            for (let i = block.start; i <= block.end; i++) current.push(model.getLineContent(i))
+            if (organized !== current.join('\n')) {
               actions.push({
                 title: 'Organize imports',
                 kind: 'source.organizeImports',
                 isPreferred: true,
                 edit: makeEdit(
-                  importStart,
+                  block.start,
                   1,
-                  importEnd,
-                  model.getLineContent(importEnd).length + 1,
+                  block.end,
+                  model.getLineContent(block.end).length + 1,
                   organized,
                 ),
               })
@@ -1451,25 +1646,14 @@ export function registerCodeActionProviders(monaco: Monaco) {
         }
 
         // ── 38. Surround with if-check ───────────────────────────────
-        if (hasSelection && trimmedSel.length > 0) {
-          const selStart = currentSelection!.startLineNumber
-          const selEnd = currentSelection!.endLineNumber
-          const baseIndent = getIndent(selStart)
-          const innerIndent = baseIndent + '  '
-          const wrappedLines = selectedText
-            .split('\n')
-            .map((l: string) => innerIndent + l.trimStart())
-            .join('\n')
+        // Line-based: offered only when the selection covers whole lines.
+        if (selIsWholeLines && trimmedSel.length > 0) {
+          const baseIndent = getIndent(selFirstLine)
+          const wrappedLines = reindentSelLines(baseIndent, baseIndent + '  ').join('\n')
           actions.push({
             title: 'Surround with if',
             kind: 'refactor.extract',
-            edit: makeEdit(
-              selStart,
-              1,
-              selEnd,
-              model.getLineContent(selEnd).length + 1,
-              `${baseIndent}if (condition) {\n${wrappedLines}\n${baseIndent}}`,
-            ),
+            edit: replaceSelLines(`${baseIndent}if (condition) {\n${wrappedLines}\n${baseIndent}}`),
           })
         }
 

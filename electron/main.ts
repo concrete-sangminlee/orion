@@ -19,7 +19,7 @@ import { registerShellHandlers } from './ipc/shell'
 import { killAllTasks, registerTaskHandlers } from './ipc/tasks'
 import { configureIpcTrust, handle, listen, emit } from './ipc/typed-ipc'
 import { decideNavigation, type AppOrigin } from './security/app-origin'
-import { grantFileAccess } from './workspace/granted-files'
+import { grantFileAccess, initGrantedFiles } from './workspace/granted-files'
 import { grantWorkspaceRoot, initGrantedRoots } from './workspace/granted-roots'
 import { itemsFromArgs } from './workspace/launch-args'
 import { getApiKeyStore } from './secrets'
@@ -804,6 +804,7 @@ if (!gotSingleInstanceLock) {
 
   app.whenReady().then(() => {
     initGrantedRoots(path.join(app.getPath('userData'), 'granted-roots.json'))
+    initGrantedFiles(path.join(app.getPath('userData'), 'granted-files.json'))
     // Start decrypting the stored API keys without holding up the window (the
     // OS keyring can take a while); handlers that read keys await ready().
     void getApiKeyStore().ready()

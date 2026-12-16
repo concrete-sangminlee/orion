@@ -52,3 +52,83 @@ describe('TitleBar menus', () => {
     expect(openFileInEditor).toHaveBeenCalledWith('/ws/notes.md')
   })
 })
+
+describe('TitleBar menu bar keyboard and roles', () => {
+  it('is a menubar of menu buttons that declare their popups', () => {
+    render(<TitleBar />)
+    expect(screen.getByRole('menubar')).toBeTruthy()
+    const file = screen.getByRole('menuitem', { name: 'File' })
+    expect(file.getAttribute('aria-haspopup')).toBe('menu')
+    expect(file.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('Enter on a focused File button opens the menu and focuses its first item', () => {
+    render(<TitleBar />)
+    const file = screen.getByRole('menuitem', { name: 'File' })
+    file.focus()
+    fireEvent.keyDown(file, { key: 'Enter' })
+    const menu = screen.getByRole('menu')
+    expect(menu.getAttribute('aria-labelledby')).toBe(file.id)
+    expect(file.getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: /New File/ }))
+    expect(screen.getAllByRole('separator').length).toBeGreaterThan(0)
+
+    // Arrow keys move real focus; Escape closes and gives focus back.
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: /Open File/ }))
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(file)
+  })
+
+  it('Space opens and mouse still toggles once per press', () => {
+    render(<TitleBar />)
+    const edit = screen.getByRole('menuitem', { name: 'Edit' })
+    fireEvent.keyDown(edit, { key: ' ' })
+    expect(screen.getByRole('menu')).toBeTruthy()
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+
+    fireEvent.mouseDown(edit)
+    fireEvent.mouseUp(edit)
+    fireEvent.click(edit)
+    expect(screen.getByRole('menu')).toBeTruthy()
+    fireEvent.mouseDown(edit)
+    fireEvent.click(edit)
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('ArrowRight enters a submenu, Enter runs its item, ArrowLeft leaves it', () => {
+    useRecentFilesStore.setState({ recentFiles: [{ path: '/ws/notes.md', name: 'notes.md' }] as never })
+    render(<TitleBar />)
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'File' }), { key: 'Enter' })
+    const recent = screen.getByRole('menuitem', { name: /Open Recent/ })
+    // Walk to it with the arrows so the menu knows where the keyboard is.
+    while (document.activeElement !== recent) fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+    expect(recent.getAttribute('aria-haspopup')).toBe('menu')
+
+    fireEvent.keyDown(recent, { key: 'ArrowRight' })
+    expect(recent.getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'notes.md' }))
+    // Still in the File menu: ArrowRight in the submenu did not switch menus.
+    expect(screen.getByRole('menuitem', { name: 'File' }).getAttribute('aria-expanded')).toBe('true')
+
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' })
+    expect(document.activeElement).toBe(recent)
+    expect(screen.getByRole('menuitem', { name: 'File' }).getAttribute('aria-expanded')).toBe('true')
+
+    fireEvent.keyDown(recent, { key: 'Enter' })
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter' })
+    expect(openFileInEditor).toHaveBeenCalledWith('/ws/notes.md')
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('ArrowRight on a focused top button moves along the bar', () => {
+    render(<TitleBar />)
+    const file = screen.getByRole('menuitem', { name: 'File' })
+    file.focus()
+    fireEvent.keyDown(file, { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Edit' }))
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+})

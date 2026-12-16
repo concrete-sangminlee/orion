@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import StatusBar from './StatusBar'
 import { useFileStore } from '@/store/files'
@@ -108,5 +108,46 @@ describe('StatusBar language picker', () => {
     act(() => { window.dispatchEvent(new Event('orion:change-language-mode')) })
     expect(await screen.findByPlaceholderText('Search...')).toBeTruthy()
     expect(screen.getByText('Python')).toBeTruthy()
+  })
+})
+
+describe('StatusBar keyboard access', () => {
+  const withFile = () => useEditorStore.setState({
+    openFiles: [{ path: '/repo/a.ts', name: 'a.ts', content: '', language: 'typescript', isModified: false, aiModified: false }],
+    activeFilePath: '/repo/a.ts',
+  })
+
+  it('renders actionable items as buttons named by their title', () => {
+    const onToggleTerminal = vi.fn()
+    render(<StatusBar onToggleTerminal={onToggleTerminal} />)
+    const terminal = screen.getByRole('button', { name: 'Toggle Terminal (Ctrl+`)' })
+    expect(terminal.tagName).toBe('BUTTON')
+    expect(terminal.getAttribute('type')).toBe('button')
+    fireEvent.click(terminal)
+    expect(onToggleTerminal).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Send feedback' })).toBeTruthy()
+    const bell = screen.getByRole('button', { name: 'No notifications' })
+    expect(bell.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(bell)
+    expect(bell.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('announces the pickers as listbox popups and their open state', () => {
+    withFile()
+    render(<StatusBar />)
+    const eol = screen.getByRole('button', { name: 'End of line sequence (click to change)' })
+    expect(eol.getAttribute('aria-haspopup')).toBe('listbox')
+    expect(eol.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(eol)
+    expect(eol.getAttribute('aria-expanded')).toBe('true')
+    const listbox = screen.getByRole('listbox')
+    const options = within(listbox).getAllByRole('option')
+    expect(options.map((o) => o.textContent)).toEqual(['LF (Unix)', 'CRLF (Windows)'])
+    expect(options.map((o) => o.getAttribute('aria-selected'))).toEqual(['true', 'false'])
+  })
+
+  it('keeps display-only items out of the tab order', () => {
+    render(<StatusBar />)
+    expect(screen.queryByRole('button', { name: /error\(s\)/ })).toBeNull()
   })
 })

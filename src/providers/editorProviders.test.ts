@@ -38,6 +38,26 @@ describe('registerEditorProviders', () => {
     }
   })
 
+  it('adds no color provider where Monaco\'s CSS and JSON services already draw the swatches', () => {
+    const fake = createFakeMonaco()
+    registerEditorProviders(fake.monaco as never)
+    const languages = fake.providersOf('color').map((p) => p.language)
+    expect(languages).toEqual(expect.arrayContaining(['html', 'javascript', 'typescript']))
+    for (const builtIn of ['css', 'scss', 'less', 'json']) expect(languages).not.toContain(builtIn)
+  })
+
+  it('leaves the React hook snippets to the snippet store, so each is offered once', () => {
+    const fake = createFakeMonaco()
+    registerEditorProviders(fake.monaco as never)
+    const model = fakeModel('/w/a.tsx', '', 'typescript')
+    const labels = fake.providersOf('completion')
+      .filter((p) => p.language === 'typescript' || p.language === '*')
+      .flatMap((p) => p.provider.provideCompletionItems(model, { lineNumber: 1, column: 1 }).suggestions.map((s: { label: string }) => s.label))
+    expect(labels.filter((l) => l === 'useState')).toHaveLength(1)
+    expect(labels.filter((l) => l === 'useEffect')).toHaveLength(1)
+    expect(labels).toContain('comp')
+  })
+
   it('only uses language ids Monaco has (no typescriptreact/javascriptreact)', () => {
     const fake = createFakeMonaco()
     registerEditorProviders(fake.monaco as never)
@@ -171,5 +191,23 @@ describe('CodeLens reference counts', () => {
     expect(titles()).toContain('3 references')
     b.edit('import { run } from "./a"\nrun(); run(); run()\n', 2)
     expect(titles()).toContain('5 references')
+  })
+
+  it('counts implementations across open models and reads only models that changed', () => {
+    const fake = createFakeMonaco()
+    registerEditorProviders(fake.monaco as never)
+    const a = fakeModel('/w/a.ts', 'export interface Shape {}\nexport interface Named {}\n')
+    const b = fakeModel('/w/b.ts', 'class Sq implements Shape, Named {}\nclass Big extends Base implements Shape {}\nclass Shapes {}\n')
+    fake.addModel(a)
+    fake.addModel(b)
+    const provider = fake.providersOf('codeLens')[0].provider
+    const titles = () => provider.provideCodeLenses(a).lenses.map((l: { command: { title: string } }) => l.command.title)
+    expect(titles()).toEqual(expect.arrayContaining(['2 implementations', '1 implementation']))
+    const read = vi.spyOn(b, 'getValue')
+    titles()
+    expect(read).not.toHaveBeenCalled()
+    b.edit('class Sq implements Shape {}\n', 1)
+    expect(titles()).toEqual(expect.arrayContaining(['1 implementation', '0 implementations']))
+    expect(read).toHaveBeenCalledTimes(1)
   })
 })

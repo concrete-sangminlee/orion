@@ -328,6 +328,7 @@ function SubMenu({
 
   return (
     <div
+      role="menu"
       className="orion-dropdown-animate"
       style={{
         position: 'absolute',
@@ -350,6 +351,7 @@ function SubMenu({
           return (
             <div
               key={`sep-${idx}`}
+              role="separator"
               style={{
                 height: 1,
                 background: 'var(--titlebar-dropdown-border)',
@@ -364,6 +366,7 @@ function SubMenu({
           return (
             <div
               key={item.label}
+              role="none"
               style={{ position: 'relative' }}
               onMouseEnter={() => {
                 setHoveredIdx(idx)
@@ -375,6 +378,10 @@ function SubMenu({
               }}
             >
               <div
+                role="menuitem"
+                tabIndex={-1}
+                aria-haspopup="menu"
+                aria-expanded={isActive}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -402,6 +409,9 @@ function SubMenu({
         return (
           <button
             key={item.label}
+            role="menuitem"
+            tabIndex={-1}
+            data-submenu-idx={idx}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -456,62 +466,124 @@ function SubMenu({
 /*  Dropdown component with keyboard navigation                        */
 /* ------------------------------------------------------------------ */
 
+/** Indices of the items arrow keys can land on (everything but separators). */
+function navigableIndicesOf(items: MenuItem[]): number[] {
+  return items
+    .map((item, idx) => (item.type !== 'separator' ? idx : -1))
+    .filter((i) => i !== -1)
+}
+
+/** The next (or previous) navigable index after `cur`, wrapping around. */
+function stepIndex(nav: number[], cur: number | null, down: boolean): number {
+  const pos = nav.indexOf(cur ?? -1)
+  if (down) return nav[pos < nav.length - 1 ? pos + 1 : 0]
+  return nav[pos > 0 ? pos - 1 : nav.length - 1]
+}
+
 function DropdownMenu({
   items,
   onClose,
+  focusFirst = false,
+  labelledBy,
 }: {
   items: MenuItem[]
   onClose: () => void
+  /** Opened from the keyboard: start on the first item and give it focus. */
+  focusFirst?: boolean
+  labelledBy?: string
 }) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
-  const [kbIdx, setKbIdx] = useState<number | null>(null)
+  const [kbIdx, setKbIdx] = useState<number | null>(() =>
+    focusFirst ? (navigableIndicesOf(items)[0] ?? null) : null,
+  )
+  /* Keyboard position inside the open submenu of item kbIdx (null: not in it). */
+  const [subKbIdx, setSubKbIdx] = useState<number | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
 
   const activeIdx = kbIdx ?? hoveredIdx
 
   /* Get navigable (non-separator) indices */
-  const navigableIndices = items
-    .map((item, idx) => (item.type !== 'separator' ? idx : -1))
-    .filter((i) => i !== -1)
+  const navigableIndices = navigableIndicesOf(items)
+
+  /* Real focus follows the keyboard position, so screen readers announce it. */
+  useEffect(() => {
+    const root = containerRef.current
+    if (!root) return
+    const selector =
+      subKbIdx !== null ? `[data-submenu-idx="${subKbIdx}"]`
+        : kbIdx !== null ? `[data-menu-idx="${kbIdx}"]`
+          : null
+    if (selector) root.querySelector<HTMLElement>(selector)?.focus()
+  }, [kbIdx, subKbIdx])
 
   /* Keyboard navigation inside the dropdown */
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const handled = () => {
         e.preventDefault()
         e.stopPropagation()
-        setKbIdx((prev) => {
-          const cur = prev ?? -1
-          const curNavIdx = navigableIndices.indexOf(cur)
-          if (e.key === 'ArrowDown') {
-            const next = curNavIdx < navigableIndices.length - 1 ? curNavIdx + 1 : 0
-            return navigableIndices[next]
-          } else {
-            const next = curNavIdx > 0 ? curNavIdx - 1 : navigableIndices.length - 1
-            return navigableIndices[next]
-          }
-        })
-      } else if (e.key === 'Enter') {
-        e.preventDefault()
-        if (activeIdx !== null) {
-          const item = items[activeIdx]
-          if (item && item.type === 'action') {
-            item.action()
+      }
+      const current = activeIdx !== null ? items[activeIdx] : undefined
+
+      /* Inside an open submenu */
+      if (current?.type === 'submenu' && subKbIdx !== null) {
+        const children = current.children
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          handled()
+          setSubKbIdx(stepIndex(navigableIndicesOf(children), subKbIdx, e.key === 'ArrowDown'))
+          return
+        }
+        if (e.key === 'ArrowLeft' || e.key === 'Escape') {
+          handled()
+          setSubKbIdx(null)
+          return
+        }
+        if (e.key === 'Enter' || e.key === ' ') {
+          handled()
+          const child = children[subKbIdx]
+          if (child?.type === 'action') {
+            child.action()
             onClose()
           }
+          return
+        }
+      }
+
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        handled()
+        setSubKbIdx(null)
+        setKbIdx((prev) => stepIndex(navigableIndices, prev, e.key === 'ArrowDown'))
+      } else if (
+        current?.type === 'submenu' &&
+        (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ')
+      ) {
+        /* Enter the submenu at its first item */
+        handled()
+        setKbIdx(activeIdx)
+        setSubKbIdx(navigableIndicesOf(current.children)[0] ?? null)
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        if (current?.type === 'action') {
+          current.action()
+          onClose()
         }
       } else if (e.key === 'Escape') {
+        e.preventDefault()
+        onClose()
+      } else if (e.key === 'Tab') {
         e.preventDefault()
         onClose()
       }
     }
     window.addEventListener('keydown', handler, true)
     return () => window.removeEventListener('keydown', handler, true)
-  }, [items, activeIdx, navigableIndices, onClose])
+  }, [items, activeIdx, subKbIdx, navigableIndices, onClose])
 
   return (
     <div
       ref={containerRef}
+      role="menu"
+      aria-labelledby={labelledBy}
       className="orion-dropdown-animate"
       style={{
         position: 'absolute',
@@ -534,6 +606,7 @@ function DropdownMenu({
           return (
             <div
               key={`sep-${idx}`}
+              role="separator"
               style={{
                 height: 1,
                 background: 'var(--titlebar-dropdown-border)',
@@ -548,14 +621,21 @@ function DropdownMenu({
           return (
             <div
               key={item.label}
+              role="none"
               style={{ position: 'relative' }}
               onMouseEnter={() => {
                 setHoveredIdx(idx)
                 setKbIdx(null)
+                setSubKbIdx(null)
               }}
               onMouseLeave={() => setHoveredIdx(null)}
             >
               <div
+                role="menuitem"
+                tabIndex={-1}
+                aria-haspopup="menu"
+                aria-expanded={isActive}
+                data-menu-idx={idx}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -574,7 +654,13 @@ function DropdownMenu({
                 <span>{item.label}</span>
                 <ChevronRight size={12} style={{ opacity: 0.5, flexShrink: 0, marginLeft: 16 }} />
               </div>
-              {isActive && <SubMenu items={item.children} onClose={onClose} />}
+              {isActive && (
+                <SubMenu
+                  items={item.children}
+                  onClose={onClose}
+                  focusedIdx={kbIdx === idx ? subKbIdx : null}
+                />
+              )}
             </div>
           )
         }
@@ -583,6 +669,9 @@ function DropdownMenu({
         return (
           <button
             key={item.label}
+            role="menuitem"
+            tabIndex={-1}
+            data-menu-idx={idx}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -602,6 +691,7 @@ function DropdownMenu({
             onMouseEnter={() => {
               setHoveredIdx(idx)
               setKbIdx(null)
+              setSubKbIdx(null)
             }}
             onMouseLeave={() => setHoveredIdx(null)}
             onClick={() => {
@@ -646,6 +736,7 @@ function folderNameFromPath(rootPath: string | null): string {
 export default function TitleBar() {
   const [openMenu, setOpenMenu] = useState<string | null>(null)
   const [hoveredMenu, setHoveredMenu] = useState<string | null>(null)
+  const [focusedMenu, setFocusedMenu] = useState<string | null>(null)
   const [altActive, setAltActive] = useState(false)
   const [isMaximized, setIsMaximized] = useState(false)
   const navRef = useRef<HTMLElement>(null)
@@ -701,6 +792,31 @@ export default function TitleBar() {
     setAltActive(false)
   }, [])
 
+  /* Where keyboard focus was before a menu opened, to give it back on close. */
+  const returnFocusRef = useRef<HTMLElement | null>(null)
+  const [menuViaKeyboard, setMenuViaKeyboard] = useState(false)
+
+  const showMenu = useCallback((label: string, viaKeyboard: boolean) => {
+    const active = document.activeElement as HTMLElement | null
+    if (!returnFocusRef.current && active && active !== document.body) {
+      returnFocusRef.current = active
+    }
+    setMenuViaKeyboard(viaKeyboard)
+    setOpenMenu(label)
+  }, [])
+
+  useEffect(() => {
+    if (openMenu) return
+    const target = returnFocusRef.current
+    returnFocusRef.current = null
+    if (!target || !target.isConnected) return
+    const active = document.activeElement
+    // Only when focus was left in the closed menu, not if an action moved it.
+    if (!active || active === document.body || navRef.current?.contains(active)) {
+      target.focus()
+    }
+  }, [openMenu])
+
   /* ---- Keyboard navigation: Alt to focus menu bar, arrows to move ---- */
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -722,7 +838,7 @@ export default function TitleBar() {
         const match = menus.find((m) => m.accelerator === key)
         if (match) {
           e.preventDefault()
-          setOpenMenu(match.label)
+          showMenu(match.label, true)
           setAltActive(true)
           return
         }
@@ -748,9 +864,9 @@ export default function TitleBar() {
           e.preventDefault()
           const nextIdx = currentIdx < menus.length - 1 ? currentIdx + 1 : 0
           if (openMenu) {
-            setOpenMenu(menus[nextIdx].label)
+            showMenu(menus[nextIdx].label, true)
           } else {
-            setOpenMenu(menus[nextIdx >= 0 ? nextIdx : 0].label)
+            showMenu(menus[nextIdx >= 0 ? nextIdx : 0].label, true)
           }
           return
         }
@@ -759,9 +875,9 @@ export default function TitleBar() {
           e.preventDefault()
           const prevIdx = currentIdx > 0 ? currentIdx - 1 : menus.length - 1
           if (openMenu) {
-            setOpenMenu(menus[prevIdx].label)
+            showMenu(menus[prevIdx].label, true)
           } else {
-            setOpenMenu(menus[prevIdx >= 0 ? prevIdx : menus.length - 1].label)
+            showMenu(menus[prevIdx >= 0 ? prevIdx : menus.length - 1].label, true)
           }
           return
         }
@@ -769,7 +885,7 @@ export default function TitleBar() {
         /* Enter opens the focused menu if altActive but no dropdown open */
         if (e.key === 'Enter' && altActive && !openMenu) {
           e.preventDefault()
-          setOpenMenu(menus[0].label)
+          showMenu(menus[0].label, true)
           return
         }
 
@@ -779,7 +895,7 @@ export default function TitleBar() {
           const match = menus.find((m) => m.accelerator === key)
           if (match) {
             e.preventDefault()
-            setOpenMenu(match.label)
+            showMenu(match.label, true)
           }
         }
       }
@@ -787,7 +903,7 @@ export default function TitleBar() {
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [altActive, openMenu, menus, closeMenu])
+  }, [altActive, openMenu, menus, closeMenu, showMenu])
 
   /* Double-click title bar to maximize/restore */
   const handleTitleBarDoubleClick = useCallback((e: React.MouseEvent) => {
@@ -841,19 +957,31 @@ export default function TitleBar() {
       <nav
         ref={navRef}
         data-no-dblclick
+        role="menubar"
+        aria-label="Application menu"
         className="flex items-center"
         style={{ WebkitAppRegion: 'no-drag', height: '100%' } as React.CSSProperties}
       >
-        {menus.map((menu) => {
+        {menus.map((menu, menuIdx) => {
           const isOpen = openMenu === menu.label
-          const isHighlighted = isOpen || hoveredMenu === menu.label
+          const isHighlighted = isOpen || hoveredMenu === menu.label || focusedMenu === menu.label
+          const buttonId = `titlebar-menu-${menu.label}`
 
           return (
             <div
               key={menu.label}
+              role="none"
               style={{ position: 'relative', height: '100%', display: 'flex', alignItems: 'center' }}
             >
               <button
+                id={buttonId}
+                type="button"
+                role="menuitem"
+                aria-haspopup="menu"
+                aria-expanded={isOpen}
+                data-top-menu
+                // One tab stop for the whole bar; arrow keys move along it.
+                tabIndex={menuIdx === 0 ? 0 : -1}
                 className="flex items-center justify-center"
                 style={{
                   height: '100%',
@@ -878,14 +1006,42 @@ export default function TitleBar() {
                 }}
                 onMouseDown={(e) => {
                   e.preventDefault()
-                  setOpenMenu(isOpen ? null : menu.label)
+                  if (isOpen) setOpenMenu(null)
+                  else showMenu(menu.label, false)
                   setAltActive(true)
                 }}
+                /* Mouse opens on mousedown (above), which also stops the button
+                   taking focus, so no click follows it; Enter, Space and
+                   ArrowDown open the menu from a focused button. */
+                onKeyDown={(e) => {
+                  // Already handled by the open dropdown's own key handler.
+                  if (e.defaultPrevented) return
+                  if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    if (isOpen && e.key !== 'ArrowDown') {
+                      closeMenu()
+                    } else {
+                      showMenu(menu.label, true)
+                      setAltActive(true)
+                    }
+                  } else if (!openMenu && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    const buttons = Array.from(
+                      navRef.current?.querySelectorAll<HTMLElement>('[data-top-menu]') ?? [],
+                    )
+                    const step = e.key === 'ArrowRight' ? 1 : -1
+                    buttons[(menuIdx + step + buttons.length) % buttons.length]?.focus()
+                  }
+                }}
+                onFocus={() => setFocusedMenu(menu.label)}
+                onBlur={() => setFocusedMenu((cur) => (cur === menu.label ? null : cur))}
                 onMouseEnter={() => {
                   setHoveredMenu(menu.label)
                   /* Switch menus while another dropdown is already open */
                   if (openMenu && openMenu !== menu.label) {
-                    setOpenMenu(menu.label)
+                    showMenu(menu.label, false)
                   }
                 }}
                 onMouseLeave={() => {
@@ -900,7 +1056,12 @@ export default function TitleBar() {
               </button>
 
               {isOpen && (
-                <DropdownMenu items={menu.items} onClose={closeMenu} />
+                <DropdownMenu
+                  items={menu.items}
+                  onClose={closeMenu}
+                  focusFirst={menuViaKeyboard}
+                  labelledBy={buttonId}
+                />
               )}
             </div>
           )

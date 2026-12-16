@@ -261,6 +261,9 @@ export default function AboutDialog({ open, onClose }: Props) {
         {/* Dialog card */}
         <div
           ref={dialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="about-dialog-title"
           tabIndex={-1}
           onClick={(e) => e.stopPropagation()}
           style={{
@@ -358,6 +361,7 @@ export default function AboutDialog({ open, onClose }: Props) {
             {/* Title with gradient text */}
             <div style={{ textAlign: 'center' }}>
               <h2
+                id="about-dialog-title"
                 style={{
                   fontSize: 26,
                   fontWeight: 800,

@@ -430,8 +430,10 @@ export function useAutoSave() {
     else storeRecovery(filePath, content)
     recoveryTimers.set(filePath, setTimeout(() => {
       recoveryTimers.delete(filePath)
-      // Saved or discarded meanwhile: no copy to keep.
-      if (useEditorStore.getState().openFiles.find((f) => f.path === filePath)?.isModified === false) return
+      // Saved, discarded (closed with Don't Save) or renamed meanwhile: no
+      // copy to keep. A closed tab is not in the list at all, and a copy
+      // stored for it would come back at the next launch.
+      if (!useEditorStore.getState().openFiles.find((f) => f.path === filePath)?.isModified) return
       storeRecovery(filePath, content)
     }, RECOVERY_DEBOUNCE))
 

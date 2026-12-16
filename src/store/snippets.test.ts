@@ -174,6 +174,16 @@ describe('registerSnippetCompletionProvider', () => {
     expect(labelsFor('go')).not.toContain('shebang')
   })
 
+  it('offers each built-in React hook once in TypeScript, the TypeScript version replacing the JavaScript one', () => {
+    const { labelsFor } = register()
+    const ts = labelsFor('typescript')
+    expect(ts.filter((l) => l === 'useState')).toHaveLength(1)
+    expect(ts.filter((l) => l === 'useEffect')).toHaveLength(1)
+    const tsUseState = useSnippetStore.getState().getSnippetsForLanguage('typescript').find((s) => s.prefix === 'useState')!
+    expect(tsUseState.language).toBe('typescript')
+    expect(labelsFor('javascript').filter((l) => l === 'useState')).toHaveLength(1)
+  })
+
   it('maps Monaco ids onto the languages the manager offers', () => {
     const css = useSnippetStore.getState().snippets.find((s) => s.language === 'css')!
     const { labelsFor } = register()

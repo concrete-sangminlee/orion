@@ -59,8 +59,12 @@ function ToastItem({ toast, index }: { toast: Toast; index: number }) {
     }
   }, [])
 
+  const isError = toast.type === 'error'
   return (
     <div
+      role={isError ? 'alert' : 'status'}
+      aria-live={isError ? 'assertive' : 'polite'}
+      aria-atomic="true"
       style={{
         pointerEvents: 'auto',
         display: 'flex',
@@ -150,6 +154,9 @@ function ToastItem({ toast, index }: { toast: Toast; index: number }) {
           </span>
         )}
         <button
+          type="button"
+          aria-label="Dismiss notification"
+          title="Dismiss notification"
           onClick={handleDismiss}
           style={{
             background: 'transparent',
@@ -189,10 +196,12 @@ export default function ToastContainer() {
     ensureStyles()
   }, [])
 
-  if (toasts.length === 0) return null
-
+  // The region stays mounted (empty when there are no toasts) so screen
+  // readers have it registered before the first notification arrives.
   return (
     <div
+      role="region"
+      aria-label="Notifications"
       style={{
         position: 'fixed',
         top: 36,

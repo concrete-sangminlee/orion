@@ -39,3 +39,19 @@ describe('AboutDialog links', () => {
     expect(screen.queryByText('Website')).toBeNull()
   })
 })
+
+describe('AboutDialog semantics', () => {
+  afterEach(() => cleanup())
+
+  it('is a modal dialog named by its title', async () => {
+    ;(window as unknown as { api: unknown }).api = {
+      shellOpenExternal: vi.fn(),
+      appGetInfo: vi.fn().mockResolvedValue({ version: '1', electron: '', chrome: '', node: '', v8: '', platform: 'linux', arch: 'x64' }),
+    }
+    await act(async () => {
+      render(<AboutDialog open onClose={() => {}} />)
+    })
+    const dialog = screen.getByRole('dialog', { name: 'Orion IDE' })
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+  })
+})

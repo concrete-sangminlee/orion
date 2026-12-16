@@ -162,3 +162,114 @@ describe('DeleteDialog', () => {
     expect(document.activeElement).toBe(del)
   })
 })
+
+describe('FileExplorer keyboard and tree semantics', () => {
+  const row = (path: string) => document.querySelector(`[data-node-path="${path}"]`) as HTMLElement
+
+  it('exposes the files as a tree of items with levels and expansion', () => {
+    useFileStore.setState({ expandedDirs: new Set(['/w/src/components']) })
+    render(<FileExplorer />)
+    expect(screen.getByRole('tree', { name: 'Files' })).toBeTruthy()
+    const folder = row('/w/src/components')
+    expect(folder.getAttribute('role')).toBe('treeitem')
+    expect(folder.getAttribute('aria-level')).toBe('1')
+    expect(folder.getAttribute('aria-expanded')).toBe('true')
+    const child = row('/w/src/components/Button.tsx')
+    expect(child.getAttribute('aria-level')).toBe('2')
+    expect(child.hasAttribute('aria-expanded')).toBe(false)
+    expect(child.getAttribute('aria-selected')).toBe('false')
+  })
+
+  it('Enter on a focused file opens it', async () => {
+    render(<FileExplorer />)
+    const file = row('/w/notes.txt')
+    file.focus()
+    await act(async () => {
+      fireEvent.keyDown(file, { key: 'Enter' })
+    })
+    expect(api.readFile).toHaveBeenCalledWith('/w/notes.txt')
+    expect(useEditorStore.getState().activeFilePath).toBe('/w/notes.txt')
+    expect(row('/w/notes.txt').getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('Space toggles a folder; ArrowRight expands and ArrowLeft collapses it', () => {
+    render(<FileExplorer />)
+    const folder = row('/w/src/components')
+    fireEvent.keyDown(folder, { key: ' ' })
+    expect(useFileStore.getState().expandedDirs.has('/w/src/components')).toBe(true)
+    fireEvent.keyDown(row('/w/src/components'), { key: 'ArrowLeft' })
+    expect(useFileStore.getState().expandedDirs.has('/w/src/components')).toBe(false)
+    fireEvent.keyDown(row('/w/src/components'), { key: 'ArrowRight' })
+    expect(useFileStore.getState().expandedDirs.has('/w/src/components')).toBe(true)
+    // ArrowRight on an open folder leaves it open.
+    fireEvent.keyDown(row('/w/src/components'), { key: 'ArrowRight' })
+    expect(useFileStore.getState().expandedDirs.has('/w/src/components')).toBe(true)
+  })
+
+  it('ArrowDown and ArrowUp move focus between visible rows', () => {
+    useFileStore.setState({ expandedDirs: new Set(['/w/src/components']) })
+    render(<FileExplorer />)
+    row('/w/src/components').focus()
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(row('/w/src/components/Button.tsx'))
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(row('/w/notes.txt'))
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
+    expect(document.activeElement).toBe(row('/w/src/components/Button.tsx'))
+  })
+
+  it('Shift+F10 opens a keyboard-operable context menu for the row', () => {
+    render(<FileExplorer />)
+    const file = row('/w/notes.txt')
+    file.focus()
+    fireEvent.keyDown(file, { key: 'F10', shiftKey: true })
+    const menu = screen.getByRole('menu')
+    const items = screen.getAllByRole('menuitem')
+    expect(menu.contains(document.activeElement)).toBe(true)
+    expect(document.activeElement).toBe(items[0])
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(items[1])
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
+    expect(document.activeElement).toBe(items[items.length - 1])
+
+    const rename = screen.getByRole('menuitem', { name: 'Rename' })
+    rename.focus()
+    fireEvent.keyDown(rename, { key: 'Enter' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(screen.getByDisplayValue('notes.txt')).toBeTruthy()
+  })
+
+  it('Escape closes the context menu and returns focus to the row', () => {
+    render(<FileExplorer />)
+    const file = row('/w/notes.txt')
+    file.focus()
+    fireEvent.keyDown(file, { key: 'ContextMenu' })
+    expect(screen.getByRole('menu')).toBeTruthy()
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(row('/w/notes.txt'))
+  })
+
+  it('Open Editors is a disclosure button and its rows work from the keyboard', () => {
+    useEditorStore.setState({
+      openFiles: [
+        { path: '/w/a.ts', name: 'a.ts', content: '', language: 'typescript', isModified: false, aiModified: false },
+        { path: '/w/b.ts', name: 'b.ts', content: '', language: 'typescript', isModified: false, aiModified: false },
+      ],
+      activeFilePath: '/w/a.ts',
+    })
+    render(<FileExplorer />)
+    const header = screen.getByRole('button', { name: /Open Editors/ })
+    expect(header.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByRole('button', { name: 'Close b.ts' })).toBeTruthy()
+
+    const rowB = screen.getByText('b.ts').closest('[role="button"]') as HTMLElement
+    fireEvent.keyDown(rowB, { key: 'Enter' })
+    expect(useEditorStore.getState().activeFilePath).toBe('/w/b.ts')
+
+    fireEvent.click(header)
+    expect(header.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('b.ts')).toBeNull()
+  })
+})

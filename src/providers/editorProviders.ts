@@ -37,6 +37,9 @@ export function registerEditorProviders(monaco: Monaco): void {
 
 /* ── React snippets ─────────────────────────────────────── */
 
+// useState, useEffect and the other hooks come from the snippet store's
+// built-ins (registerSnippetCompletionProvider); only `comp` is added here.
+
 function registerReactSnippets(monaco: Monaco): void {
   for (const lang of JS_TS_LANGUAGES) {
     monaco.languages.registerCompletionItemProvider(lang, {
@@ -58,8 +61,6 @@ function registerReactSnippets(monaco: Monaco): void {
         })
         return {
           suggestions: [
-            snippet('useState', 'const [${1:state}, set${1/(.*)/${1:/capitalize}/}] = useState(${2:initialValue})', 'React useState hook'),
-            snippet('useEffect', 'useEffect(() => {\n\t${1}\n}, [${2}])', 'React useEffect hook'),
             snippet('comp', 'export default function ${1:Component}() {\n\treturn (\n\t\t<div>\n\t\t\t${2}\n\t\t</div>\n\t)\n}', 'React functional component'),
           ],
         }
@@ -116,6 +117,11 @@ function trackRecentEdits(monaco: Monaco): void {
         if (name) recentEdits.set(`${model.uri.toString()}:${name}`, Date.now())
       }
     })
+    // Entries of a closed file would otherwise stay for the whole session.
+    model.onWillDispose(() => {
+      const prefix = `${model.uri.toString()}:`
+      for (const key of recentEdits.keys()) if (key.startsWith(prefix)) recentEdits.delete(key)
+    })
   }
   monaco.editor.getModels().forEach(watch)
   monaco.editor.onDidCreateModel(watch)
@@ -134,12 +140,45 @@ function wordCounts(model: MonacoEditor.ITextModel, text: string): Map<string, n
   return counts
 }
 
+/** Each model's text, kept until the model changes. */
+const textCache = new WeakMap<MonacoEditor.ITextModel, { version: number; text: string }>()
+
 /**
- * The open models' text, read once per CodeLens pass. Counting a word used to
- * copy and scan every open model again for each definition in the file.
+ * The open models' text. A CodeLens pass runs after every typing pause; only
+ * models that changed since the last pass are read again (getValue copies the
+ * whole buffer), so other open files cost nothing.
  */
 function openTexts(monaco: Monaco): { model: MonacoEditor.ITextModel; text: string }[] {
-  return monaco.editor.getModels().map((model) => ({ model, text: model.getValue() }))
+  return monaco.editor.getModels().map((model) => {
+    const version = model.getVersionId()
+    const cached = textCache.get(model)
+    if (cached?.version === version) return { model, text: cached.text }
+    const text = model.getValue()
+    textCache.set(model, { version, text })
+    return { model, text }
+  })
+}
+
+/** Per model: how many `implements`/`extends` clauses name each identifier. */
+const heritageCache = new WeakMap<MonacoEditor.ITextModel, { version: number; counts: Map<string, number> }>()
+
+function heritageCounts(model: MonacoEditor.ITextModel, text: string): Map<string, number> {
+  const version = model.getVersionId()
+  const cached = heritageCache.get(model)
+  if (cached?.version === version) return cached.counts
+  const counts = new Map<string, number>()
+  for (const [, clause] of text.matchAll(/\b(?:implements|extends)\s+([\w,\s]+)/g)) {
+    for (const name of new Set(clause.match(/\w+/g) ?? [])) counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+  heritageCache.set(model, { version, counts })
+  return counts
+}
+
+/** Classes and interfaces in the open models that implement or extend `name`. */
+function countImplementations(texts: ReturnType<typeof openTexts>, name: string): number {
+  let n = 0
+  for (const { model, text } of texts) n += heritageCounts(model, text).get(name) ?? 0
+  return n
 }
 
 /** Occurrences of the word in every open model (a text count, not a semantic one). */
@@ -227,7 +266,9 @@ function registerCodeLens(monaco: Monaco): void {
           })
 
           if (def.kind === 'interface' || def.kind === 'type') {
-            const implCount = countMatches(texts, new RegExp(`\\b(?:implements|extends)\\s+(?:[\\w,\\s]*\\b)?${word}\\b`, 'g'))
+            const implCount = /^\w+$/.test(def.name)
+              ? countImplementations(texts, def.name)
+              : countMatches(texts, new RegExp(`\\b(?:implements|extends)\\s+(?:[\\w,\\s]*\\b)?${word}\\b`, 'g'))
             lenses.push({
               range,
               id: `codelens-impl-${def.name}-${def.line}`,

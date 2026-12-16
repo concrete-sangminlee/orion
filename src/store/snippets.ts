@@ -1558,7 +1558,18 @@ export const useSnippetStore = create<SnippetStore>((set, get) => {
       }
       // Always include global snippets
       matchLangs.push('global')
-      return state.snippets.filter((s) => matchLangs.includes(s.language.toLowerCase()))
+      const matched = state.snippets.filter((s) => matchLangs.includes(s.language.toLowerCase()))
+      // A built-in TypeScript snippet replaces the built-in JavaScript one with
+      // the same prefix (useState, useEffect...), which would otherwise show twice.
+      const jsFamily = LANGUAGE_ALIASES.javascript
+      const tsFamily = LANGUAGE_ALIASES.typescript
+      if (!tsFamily.includes(lang)) return matched
+      const tsBuiltinPrefixes = new Set(
+        matched.filter((s) => s.isBuiltin && tsFamily.includes(s.language.toLowerCase())).map((s) => s.prefix),
+      )
+      return matched.filter(
+        (s) => !(s.isBuiltin && jsFamily.includes(s.language.toLowerCase()) && tsBuiltinPrefixes.has(s.prefix)),
+      )
     },
 
     // Legacy compat aliases

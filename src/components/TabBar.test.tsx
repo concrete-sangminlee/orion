@@ -138,3 +138,52 @@ describe('TabBar menu and drop actions', () => {
     window.removeEventListener('orion:split-editor-right', splitRight)
   })
 })
+
+describe('TabBar keyboard and tab semantics', () => {
+  it('is a tablist whose tabs report selection and keep one tab stop', () => {
+    render(<TabBar />)
+    expect(screen.getByRole('tablist', { name: 'Open editors' })).toBeTruthy()
+    const tabs = screen.getAllByRole('tab')
+    expect(tabs.map((t) => t.getAttribute('aria-selected'))).toEqual(['true', 'false'])
+    expect(tabs.map((t) => t.tabIndex)).toEqual([0, -1])
+    expect(screen.getByRole('tab', { name: 'dirty.ts, unsaved changes' })).toBe(tabs[1])
+    expect(screen.getByRole('button', { name: 'Close clean.ts' })).toBeTruthy()
+  })
+
+  it('arrow keys move focus between tabs and Enter activates one', () => {
+    render(<TabBar />)
+    const [first, second] = screen.getAllByRole('tab')
+    first.focus()
+    fireEvent.keyDown(first, { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(second)
+    fireEvent.keyDown(second, { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(first)
+    fireEvent.keyDown(first, { key: 'ArrowLeft' })
+    expect(document.activeElement).toBe(second)
+    // Moving focus does not switch editors; Enter does.
+    expect(useEditorStore.getState().activeFilePath).toBe('/w/src/clean.ts')
+    fireEvent.keyDown(second, { key: 'Enter' })
+    expect(useEditorStore.getState().activeFilePath).toBe('/w/src/dirty.ts')
+    expect(screen.getAllByRole('tab')[1].getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('Delete closes a clean tab', () => {
+    render(<TabBar />)
+    fireEvent.keyDown(tab('clean.ts'), { key: 'Delete' })
+    expect(openNames()).toEqual(['dirty.ts'])
+  })
+
+  it('Delete asks before closing a tab with unsaved edits, like the X', () => {
+    render(<TabBar />)
+    fireEvent.keyDown(tab('dirty.ts'), { key: 'Delete' })
+    expect(dialog()!.textContent).toContain('Save changes to dirty.ts?')
+    expect(openNames()).toEqual(['clean.ts', 'dirty.ts'])
+  })
+
+  it('Delete leaves a pinned tab open, like the X', () => {
+    useEditorStore.setState({ pinnedTabs: ['/w/src/clean.ts'] })
+    render(<TabBar />)
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'clean.ts, pinned' }), { key: 'Delete' })
+    expect(openNames()).toEqual(['clean.ts', 'dirty.ts'])
+  })
+})

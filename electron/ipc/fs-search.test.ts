@@ -23,6 +23,19 @@ function search(query: unknown, options?: unknown): Promise<SearchResult> {
   return handlers.get('fs:search')!({}, root, query, options) as Promise<SearchResult>
 }
 
+function searchFrom(sender: object, query: string): Promise<SearchResult> {
+  return handlers.get('fs:search')!({ sender }, root, query) as Promise<SearchResult>
+}
+
+function fakeSender(id: number) {
+  const listeners = new Map<string, () => void>()
+  return {
+    id,
+    once: vi.fn((name: string, listener: () => void) => listeners.set(name, listener)),
+    destroy: () => listeners.get('destroyed')?.(),
+  }
+}
+
 const rel = (result: SearchResult) => result.matches.map((m) => `${path.relative(root, m.file).split(path.sep).join('/')}:${m.line}`)
 
 beforeAll(async () => {
@@ -96,5 +109,34 @@ describe('fs:search', () => {
     await expect(search('needle', { wholeWord: 'yes' })).rejects.toThrow('Invalid search option wholeWord')
     await expect(search('needle', 'oops')).rejects.toThrow('Invalid search options')
     expect(await search({ not: 'a string' })).toEqual({ matches: [], truncated: false })
+  })
+
+  it('aborts the previous search from the same window when a new one starts', async () => {
+    const sender = fakeSender(101)
+    const first = searchFrom(sender, 'needle')
+    const second = searchFrom(sender, 'needle')
+    // The superseded walk stops at once and resolves (no error toast), marked truncated.
+    expect(await first).toEqual({ matches: [], truncated: true })
+    const latest = await second
+    expect(latest.matches).toHaveLength(200)
+    // One cleanup listener per window, not one per search.
+    expect(sender.once).toHaveBeenCalledTimes(1)
+    expect(sender.once).toHaveBeenCalledWith('destroyed', expect.any(Function))
+  })
+
+  it('does not abort searches from other windows', async () => {
+    const [a, b] = await Promise.all([searchFrom(fakeSender(102), 'goldfish'), searchFrom(fakeSender(103), 'goldfish')])
+    expect(rel(a)).toEqual(['skip/small.txt:1'])
+    expect(rel(b)).toEqual(['skip/small.txt:1'])
+    expect(a.truncated).toBe(false)
+  })
+
+  it('aborts a running search when its window is destroyed', async () => {
+    const sender = fakeSender(104)
+    const running = searchFrom(sender, 'goldfish')
+    sender.destroy()
+    expect(await running).toEqual({ matches: [], truncated: true })
+    // A later window reusing nothing from the old entry searches normally.
+    expect(rel(await searchFrom(fakeSender(104), 'goldfish'))).toEqual(['skip/small.txt:1'])
   })
 })

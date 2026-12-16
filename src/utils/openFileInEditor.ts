@@ -1,4 +1,5 @@
 import { useEditorStore } from '@/store/editor'
+import { useRecentFilesStore } from '@/store/recentFiles'
 import { useToastStore } from '@/store/toast'
 import { ipcErrorMessage } from '@/utils/ipcResult'
 
@@ -21,7 +22,10 @@ export async function openFileInEditor(filePath: string): Promise<boolean> {
     )
     return true
   } catch (err) {
-    useToastStore.getState().addToast({ type: 'error', message: `Failed to open ${baseName(filePath)}: ${ipcErrorMessage(err)}` })
+    const message = ipcErrorMessage(err)
+    // A deleted or moved file would otherwise stay in Open Recent for good.
+    if (/\bENOENT\b/.test(message)) useRecentFilesStore.getState().removeRecentFile(filePath)
+    useToastStore.getState().addToast({ type: 'error', message: `Failed to open ${baseName(filePath)}: ${message}` })
     return false
   }
 }

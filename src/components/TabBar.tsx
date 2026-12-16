@@ -829,6 +829,38 @@ export default function TabBar() {
     [closeFile, pinnedTabs, addToast]
   )
 
+  // ─── Keyboard on a focused tab ───────────────────────────────────────────
+  const hasActiveTab = openFiles.some((f) => f.path === activeFilePath)
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLElement>, filePath: string) => {
+    // Keys on the tab's own buttons (close, unpin) are theirs.
+    if (e.target !== e.currentTarget) return
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      setActiveFile(filePath)
+    } else if (e.key === 'Delete') {
+      e.preventDefault()
+      // The same path as the X: refuses pinned tabs, asks about unsaved edits.
+      handleCloseTab(filePath)
+      // Keep keyboard focus in the strip once the tab is gone.
+      requestAnimationFrame(() => {
+        if (document.activeElement && document.activeElement !== document.body) return
+        tabContainerRef.current?.querySelector<HTMLElement>('[role="tab"][tabindex="0"]')?.focus()
+      })
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
+      e.preventDefault()
+      const tabs = Array.from(
+        tabContainerRef.current?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [],
+      )
+      const i = tabs.indexOf(e.currentTarget)
+      const next =
+        e.key === 'Home' ? tabs[0]
+          : e.key === 'End' ? tabs[tabs.length - 1]
+            : tabs[(i + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length]
+      next?.focus()
+    }
+  }
+
   // ─── Hover preview handlers ──────────────────────────────────────────────
   const handleTabMouseEnter = useCallback((filePath: string, el: HTMLElement) => {
     setHoveredTab(filePath)
@@ -991,6 +1023,8 @@ export default function TabBar() {
         {/* Scrollable tab container */}
         <div
           ref={tabContainerRef}
+          role="tablist"
+          aria-label="Open editors"
           className="tab-scroll-container flex items-end"
           onWheel={(e) => {
             e.preventDefault()
@@ -1068,6 +1102,12 @@ export default function TabBar() {
                 dragIndexRef.current = -1
               }}
               data-path={file.path}
+              role="tab"
+              aria-selected={isActive}
+              aria-label={`${file.name}${file.isModified ? ', unsaved changes' : ''}${isUserPinned ? ', pinned' : ''}`}
+              // One tab stop for the strip: the active tab (or the first).
+              tabIndex={isActive || (!hasActiveTab && index === 0) ? 0 : -1}
+              onKeyDown={(e) => handleTabKeyDown(e, file.path)}
               onClick={() => setActiveFile(file.path)}
               onDoubleClick={() => {
                 if (isPreview) pinFile(file.path)
@@ -1266,6 +1306,9 @@ export default function TabBar() {
                   {/* Close button X */}
                   {showCloseX && (
                     <button
+                      type="button"
+                      aria-label={`Close ${file.name}`}
+                      title={`Close ${file.name}`}
                       onClick={(e) => {
                         e.stopPropagation()
                         handleCloseTab(file.path)
