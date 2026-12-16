@@ -16,7 +16,7 @@ import { registerWorkspaceHandlers } from './ipc/workspace'
 import { registerFileOperationHandlers } from './ipc/file-operations'
 import { registerClipboardHandlers } from './ipc/clipboard'
 import { registerShellHandlers } from './ipc/shell'
-import { killAllTasks, registerTaskHandlers } from './ipc/tasks'
+import { registerTaskHandlers } from './ipc/tasks'
 import { configureIpcTrust, handle, listen, emit } from './ipc/typed-ipc'
 import { decideNavigation, type AppOrigin } from './security/app-origin'
 import { grantFileAccess, initGrantedFiles } from './workspace/granted-files'
@@ -723,7 +723,7 @@ function registerIpcHandlers() {
   registerDialogHandlers()
   registerClipboardHandlers()
   registerShellHandlers()
-  registerTaskHandlers(() => mainWindow)
+  registerTaskHandlers()
   registerLawHandlers()
 
   // Window controls
@@ -831,7 +831,6 @@ if (!gotSingleInstanceLock) {
   // Shells must not outlive the app.
   app.on('will-quit', () => {
     killAllTerminals()
-    killAllTasks()
   })
 
   app.on('window-all-closed', () => {

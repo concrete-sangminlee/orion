@@ -11,6 +11,7 @@ import {
   onInlineEditCommand,
   registerInlineEditActions,
   requestInlineEdit,
+  trackInlineEditRange,
 } from './inlineEdit'
 
 /** A text model over `text`, with offsets the way Monaco counts them (1-based lines and columns). */
@@ -159,6 +160,35 @@ describe('canApplyInlineEdit', () => {
     expect(canApplyInlineEdit(model, model, sel, 'let y = 2')).toBe(false)
     expect(canApplyInlineEdit(model, null, sel, 'let x = 1')).toBe(false)
     expect(canApplyInlineEdit(model, model, null, 'let x = 1')).toBe(false)
+  })
+})
+
+describe('trackInlineEditRange', () => {
+  it('reads the range from a sticky decoration and removes it on dispose', () => {
+    const current = range(5, 1, 5, 1)
+    const deltaDecorations = vi.fn((old: string[], added: unknown[]) => (old.length ? [] : added.map(() => 'dec1')))
+    const model = { deltaDecorations, getDecorationRange: vi.fn(() => current) }
+    const tracked = trackInlineEditRange(model as unknown as MonacoEditor.ITextModel, range(3, 1, 3, 1))
+
+    expect(deltaDecorations).toHaveBeenCalledWith([], [{ range: range(3, 1, 3, 1), options: { stickiness: 1 } }])
+    // Wherever the model has moved it since.
+    expect(tracked.range()).toEqual(range(5, 1, 5, 1))
+
+    tracked.dispose()
+    expect(deltaDecorations).toHaveBeenLastCalledWith(['dec1'], [])
+    expect(tracked.range()).toBeNull()
+  })
+
+  it('does not throw when the model was disposed first', () => {
+    const model = {
+      deltaDecorations: vi.fn((old: string[]) => {
+        if (old.length) throw new Error('Model is disposed!')
+        return ['dec1']
+      }),
+      getDecorationRange: () => null,
+    }
+    const tracked = trackInlineEditRange(model as unknown as MonacoEditor.ITextModel, range(1, 1, 1, 1))
+    expect(() => tracked.dispose()).not.toThrow()
   })
 })
 

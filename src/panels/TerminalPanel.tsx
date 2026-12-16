@@ -649,7 +649,9 @@ function SingleTerminal({ sessionId, shellPath, shellArgs, initialCommand, onTit
     })
 
     const offData = window.api.onTermData((id: string, data: string) => {
-      if (id === sessionId) term.write(data)
+      // Acknowledge once xterm has processed it, so the main process can
+      // pause a shell that is producing output faster than the view draws it.
+      if (id === sessionId) term.write(data, () => window.api.termAck?.(id, data.length))
     })
 
     const offExit = window.api.onTermExit((id: string, exitCode: number) => {

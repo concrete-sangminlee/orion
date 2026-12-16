@@ -53,7 +53,7 @@ export class FakeTerminal {
   onTitleChange(cb: Listener<string>) { this.titleListeners.push(cb); return { dispose() {} } }
   onData(cb: Listener<string>) { this.dataListeners.push(cb); return { dispose() {} } }
   onResize() { return { dispose() {} } }
-  write(data: string) { this.written.push(data) }
+  write(data: string, callback?: () => void) { this.written.push(data); callback?.() }
   writeln(data: string) { this.written.push(`${data}\n`) }
   dispose() { this.disposed = true }
 
@@ -95,6 +95,7 @@ export function installTerminalApi() {
   const api = {
     termCreate: vi.fn(async (_id: string, _shell?: unknown, _size?: unknown) => ({ success: true }) as { success: boolean; error?: string }),
     termWrite: vi.fn(),
+    termAck: vi.fn(),
     termResize: vi.fn(),
     termKill: vi.fn(),
     onTermData: vi.fn((cb: (id: string, data: string) => void) => { dataListeners.add(cb); return () => dataListeners.delete(cb) }),

@@ -18,6 +18,7 @@ import {
   runShellCommand,
   isGitRepo,
   gitAutoCommit,
+  cleanAIFileOutput,
 } from '../utils.js';
 import { renderMarkdown } from '../markdown.js';
 import {
@@ -67,7 +68,7 @@ export async function fixCommand(filePath?: string, options?: FixCommandOptions)
   let fileLabel: string;
 
   if (filePath) {
-    const file = readAndValidateFile(filePath);
+    const file = readAndValidateFile(filePath, { strict: true });
     if (!file) {
       process.exit(1);
     }
@@ -117,7 +118,7 @@ export async function fixCommand(filePath?: string, options?: FixCommandOptions)
     // Parse the response
     const parts = fullResponse.split('---FIX---');
     const analysis = parts[0]?.trim() || '';
-    let fixedContent = parts[1]?.trim() || '';
+    const fixedContent = cleanAIFileOutput(parts[1] ?? '', originalContent);
 
     // Show analysis with severity coloring (to stderr so stdout stays clean for piping)
     const output = isStdinMode ? process.stderr : process.stdout;
@@ -163,16 +164,6 @@ export async function fixCommand(filePath?: string, options?: FixCommandOptions)
       `${palette.yellow(`${warningCount} warnings`)} | ` +
       `${palette.blue(`${infoCount} suggestions`)}`
     );
-
-    // Clean up potential code fences
-    if (fixedContent.startsWith('```')) {
-      const lines = fixedContent.split('\n');
-      lines.shift();
-      if (lines[lines.length - 1]?.trim() === '```') {
-        lines.pop();
-      }
-      fixedContent = lines.join('\n');
-    }
 
     // Checked after removing fences: a reply of only a fence is an empty file.
     if (!fixedContent.trim()) {
@@ -250,6 +241,9 @@ export async function fixCommand(filePath?: string, options?: FixCommandOptions)
         printSuccess(`Fixed file saved: ${fileLabel}`);
         jsonOutput('fix_result', { success: true, file: fileLabel });
 
+        // Set when --auto ends with the tests still failing.
+        let testsStillFail = false;
+
         // ─── Auto Edit-Lint-Test Loop (--auto) ──────────────────────────
         if (options?.auto && filePath) {
           const maxIter = options.maxIterations ?? 3;
@@ -289,7 +283,7 @@ export async function fixCommand(filePath?: string, options?: FixCommandOptions)
               // Send test errors back to AI for another fix attempt
               process.stdout.write(`  ${palette.violet(iterLabel)}: Fixing... `);
 
-              const currentContent = readFileContent(filePath).content;
+              const currentContent = readFileContent(filePath, { strict: true }).content;
               const retryMessage =
                 `The previous fix was applied but tests are still failing.\n\n` +
                 `Test command: ${testCmd}\n` +
@@ -308,17 +302,7 @@ export async function fixCommand(filePath?: string, options?: FixCommandOptions)
                 { requireComplete: true },
               );
 
-              let retryContent = getRetryResponse().trim();
-
-              // Clean up potential code fences
-              if (retryContent.startsWith('```')) {
-                const rLines = retryContent.split('\n');
-                rLines.shift();
-                if (rLines[rLines.length - 1]?.trim() === '```') {
-                  rLines.pop();
-                }
-                retryContent = rLines.join('\n');
-              }
+              const retryContent = cleanAIFileOutput(getRetryResponse(), currentContent);
 
               console.log();
               if (!retryContent.trim()) {
@@ -352,12 +336,21 @@ export async function fixCommand(filePath?: string, options?: FixCommandOptions)
 
             if (testsPass) {
               printSuccess('Auto-fix loop complete: all tests passing.');
+            } else {
+              // The file was rewritten but the tests fail: not a success, and
+              // not something to commit on the user's behalf.
+              testsStillFail = true;
+              process.exitCode = 1;
+              printWarning(`Tests still fail after the fix. Check the changes, or restore the file with ${colors.command('orion undo')}.`);
+              jsonOutput('fix_tests', { file: fileLabel, testsPass: false });
             }
           }
         }
 
         // ─── Git Auto-Commit ────────────────────────────────────────────
-        if (filePath && !options?.noCommit && !pipelineOpts.dryRun) {
+        if (testsStillFail && filePath && !options?.noCommit) {
+          printInfo('Not committing: tests are failing.');
+        } else if (filePath && !options?.noCommit && !pipelineOpts.dryRun) {
           if (isGitRepo()) {
             let shouldCommit = false;
 

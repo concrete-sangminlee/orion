@@ -217,6 +217,22 @@ describe('BottomPanel terminal context menu', () => {
   })
 })
 
+describe('BottomPanel closing terminals', () => {
+  it('closing a parent whose split is focused moves focus to a remaining terminal', async () => {
+    await renderPanel()
+    fireEvent.click(screen.getByTitle('New Terminal (Ctrl+Shift+`)'))
+    // Focus Terminal 1 and split it: the new split becomes active.
+    fireEvent.click(screen.getAllByText('Terminal 1')[0])
+    fireEvent.click(screen.getAllByTitle('Split Terminal')[0])
+    await waitFor(() => expect(screen.getByTitle('Terminal 1 +1 split')).toBeTruthy())
+
+    fireEvent.click(screen.getAllByLabelText('Kill Terminal 1')[0])
+
+    const tabs = screen.getAllByRole('tab', { selected: true })
+    expect(tabs.some((t) => t.textContent?.includes('Terminal 2'))).toBe(true)
+  })
+})
+
 describe('BottomPanel terminal names', () => {
   it('keeps a name the user gave a terminal when the shell sets its title', async () => {
     await renderPanel()

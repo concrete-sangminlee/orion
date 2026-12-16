@@ -73,18 +73,38 @@ function persist(profiles: Profile[], activeId: string) {
   } catch { /* storage full, etc. */ }
 }
 
+const BACKUP_KEY = `${STORAGE_KEY}.bak`
+
+/** The stored profiles, or null when the value is not a non-empty list of profiles. */
+function parseProfiles(raw: string): Profile[] | null {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed) || parsed.length === 0) return null
+    const valid = parsed.every((p) => p && typeof p === 'object' && typeof (p as Profile).id === 'string' && typeof (p as Profile).name === 'string')
+    return valid ? parsed as Profile[] : null
+  } catch {
+    return null
+  }
+}
+
 function loadProfiles(): { profiles: Profile[]; activeProfileId: string } {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     const activeId = localStorage.getItem(ACTIVE_KEY)
-    if (raw) {
-      const profiles: Profile[] = JSON.parse(raw)
-      return {
-        profiles,
-        activeProfileId: activeId || profiles.find(p => p.isDefault)?.id || profiles[0]?.id || '',
+    if (raw !== null) {
+      const profiles = parseProfiles(raw)
+      if (profiles) {
+        return {
+          profiles,
+          activeProfileId: (activeId && profiles.some(p => p.id === activeId) ? activeId : null)
+            || profiles.find(p => p.isDefault)?.id || profiles[0].id,
+        }
       }
+      // Unreadable: keep a copy before the default below replaces it, so the
+      // user's profiles are not erased without a trace.
+      localStorage.setItem(BACKUP_KEY, raw)
     }
-  } catch { /* ignore */ }
+  } catch { /* storage unavailable */ }
 
   // First run: create a default profile
   const defaultProfile: Profile = {

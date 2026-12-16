@@ -67,6 +67,21 @@ describe('native menu → commands', () => {
     expect(windowEvents(() => fromMain(channel)).map(([type]) => type)).toEqual([event])
   })
 
+  it('runs nothing but the palette keys while a modal dialog is open', () => {
+    const { fromMain } = setup()
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.setAttribute('aria-modal', 'true')
+    document.body.appendChild(dialog)
+    try {
+      expect(windowEvents(() => fromMain('app:close-editor'))).toEqual([])
+      expect(windowEvents(() => fromMain('app:new-file'))).toEqual([])
+      expect(windowEvents(() => fromMain('app:quick-open')).map(([t]) => t)).toEqual(['orion:open-palette'])
+    } finally {
+      dialog.remove()
+    }
+  })
+
   it('opens the palette in the mode the menu item names', () => {
     const { fromMain } = setup()
     expect(windowEvents(() => fromMain('app:command-palette'))).toEqual([['orion:open-palette', { mode: 'commands' }]])

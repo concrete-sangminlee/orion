@@ -16,6 +16,7 @@ import {
   fileExists,
   printError,
   printInfo,
+  type ReadFileOptions,
 } from './utils.js';
 import { errorDisplay } from './ui.js';
 
@@ -169,7 +170,7 @@ export interface ValidatedFile {
  *   const file = readAndValidateFile('src/index.ts');
  *   if (!file) return; // error was already printed
  */
-export function readAndValidateFile(filePath: string): ValidatedFile | null {
+export function readAndValidateFile(filePath: string, options: ReadFileOptions = {}): ValidatedFile | null {
   const resolvedPath = path.resolve(filePath);
 
   if (!fileExists(filePath)) {
@@ -183,7 +184,7 @@ export function readAndValidateFile(filePath: string): ValidatedFile | null {
   }
 
   try {
-    const { content, language } = readFileContent(filePath);
+    const { content, language } = readFileContent(filePath, options);
     const lineCount = content.split('\n').length;
     const fileName = path.basename(filePath);
 

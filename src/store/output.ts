@@ -20,6 +20,11 @@ const MAX_LINES_PER_CHANNEL = 1000
 
 interface OutputStore {
   channels: Map<string, OutputLine[]>
+  /**
+   * Lines ever appended per channel. Unlike the kept lines, which stop at
+   * MAX_LINES_PER_CHANNEL, this keeps rising, so unread counts can use it.
+   */
+  appendedCounts: Map<string, number>
   activeChannel: string
 
   /** Append output lines to a channel (alias: addOutput) */
@@ -79,10 +84,15 @@ export const useOutputStore = create<OutputStore>((set) => {
   }
 
   const appendOutput = (channel: string, text: string, type: OutputLineType = 'info') =>
-    set((state) => ({ channels: appendLines(state.channels, channel, text, type) }))
+    set((state) => {
+      const appendedCounts = new Map(state.appendedCounts)
+      appendedCounts.set(channel, (appendedCounts.get(channel) ?? 0) + text.split('\n').length)
+      return { channels: appendLines(state.channels, channel, text, type), appendedCounts }
+    })
 
   return {
     channels: initial,
+    appendedCounts: new Map(),
     activeChannel: 'Orion',
 
     appendOutput,

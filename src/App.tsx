@@ -701,7 +701,12 @@ export default function App() {
       const command = appShortcutCommand(e)
       if (command) {
         const paletteKey = command === 'view.commandPalette' || command === 'go.file'
-        if (dialogOpen && !paletteKey) return
+        if (dialogOpen && !paletteKey) {
+          // Swallow it: a key the page leaves unhandled goes on to the native
+          // menu's accelerator, which would run the command anyway.
+          e.preventDefault()
+          return
+        }
         e.preventDefault()
         // The palette keys close an open palette instead of reopening it.
         if (paletteOpen && (command === 'view.commandPalette' || command === 'go.file')) closeModal(setPaletteOpen)

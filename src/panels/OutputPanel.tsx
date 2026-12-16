@@ -301,25 +301,30 @@ export default function OutputPanel() {
 
   const allLines = useMemo(() => channels.get(active) ?? [], [channels, active])
 
+  // Lines ever appended, not lines kept: a full channel keeps 1000 lines while
+  // new ones arrive, and counting kept lines would show nothing unread.
+  const appendedCounts = useOutputStore((s) => s.appendedCounts)
+  const activeAppended = appendedCounts.get(active) ?? 0
+
   useEffect(() => {
     setLastSeen((prev) => {
       const next = new Map(prev)
-      next.set(active, allLines.length)
+      next.set(active, activeAppended)
       return next
     })
-  }, [active, allLines.length])
+  }, [active, activeAppended])
 
   /* ── Unread counts per channel ─────────────────────────────── */
 
   const unreadCounts = useMemo(() => {
     const counts = new Map<string, number>()
     for (const ch of ALL_CHANNELS) {
-      const total = (channels.get(ch) ?? []).length
+      const total = appendedCounts.get(ch) ?? 0
       const seen = lastSeen.get(ch) ?? 0
       counts.set(ch, Math.max(0, total - seen))
     }
     return counts
-  }, [channels, lastSeen])
+  }, [appendedCounts, lastSeen])
 
   /* ── Filtered lines (by log level + text filter) ───────────── */
 
@@ -366,9 +371,16 @@ export default function OutputPanel() {
   const [scrollTop, setScrollTop]       = useState(0)
   const [viewportH, setViewportH]       = useState(400)
 
+  // Fixed-height virtual rows only work without wrapping: a wrapped line is
+  // taller than a row and would be drawn over its neighbours. A channel keeps
+  // at most 1000 lines, so with wrapping on every line is rendered at its own
+  // height instead.
+  const virtualize  = !wordWrap
   const totalHeight = lines.length * LINE_HEIGHT
-  const startIdx    = Math.max(0, Math.floor(scrollTop / LINE_HEIGHT) - OVERSCAN)
-  const endIdx      = Math.min(lines.length, Math.ceil((scrollTop + viewportH) / LINE_HEIGHT) + OVERSCAN)
+  const startIdx    = virtualize ? Math.max(0, Math.floor(scrollTop / LINE_HEIGHT) - OVERSCAN) : 0
+  const endIdx      = virtualize
+    ? Math.min(lines.length, Math.ceil((scrollTop + viewportH) / LINE_HEIGHT) + OVERSCAN)
+    : lines.length
   const visibleLines = lines.slice(startIdx, endIdx)
   const offsetY      = startIdx * LINE_HEIGHT
 
@@ -399,12 +411,20 @@ export default function OutputPanel() {
     if (searchMatches.length === 0 || !scrollRef.current) return
     const matchLine = searchMatches[searchMatchIdx]
     if (matchLine === undefined) return
-    const targetTop = matchLine * LINE_HEIGHT
     const el = scrollRef.current
+    if (!virtualize) {
+      // Rows have their own heights: scroll to the row element itself.
+      const row = el.querySelector<HTMLElement>(`[data-line-idx="${matchLine}"]`)
+      if (row && (row.offsetTop < el.scrollTop || row.offsetTop > el.scrollTop + el.clientHeight - LINE_HEIGHT)) {
+        el.scrollTop = row.offsetTop - el.clientHeight / 2
+      }
+      return
+    }
+    const targetTop = matchLine * LINE_HEIGHT
     if (targetTop < el.scrollTop || targetTop > el.scrollTop + el.clientHeight - LINE_HEIGHT) {
       el.scrollTop = targetTop - el.clientHeight / 2
     }
-  }, [searchMatchIdx, searchMatches])
+  }, [searchMatchIdx, searchMatches, virtualize])
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current
@@ -787,8 +807,8 @@ export default function OutputPanel() {
             No results matching current filters
           </div>
         ) : (
-          <div style={{ height: totalHeight, position: 'relative' }}>
-            <div style={{ position: 'absolute', top: offsetY, left: 0, right: 0 }}>
+          <div style={{ height: virtualize ? totalHeight : undefined, position: 'relative' }}>
+            <div style={virtualize ? { position: 'absolute', top: offsetY, left: 0, right: 0 } : undefined}>
               {visibleLines.map((line, i) => {
                 const globalIdx = startIdx + i
                 const isSearchMatch = searchText && searchMatches.includes(globalIdx)
@@ -799,13 +819,16 @@ export default function OutputPanel() {
                 return (
                   <div
                     key={line.id}
+                    data-line-idx={globalIdx}
                     style={{
                       display: 'flex',
-                      height: LINE_HEIGHT,
+                      height: virtualize ? LINE_HEIGHT : undefined,
+                      minHeight: LINE_HEIGHT,
                       padding: '0 10px',
                       whiteSpace: wordWrap ? 'pre-wrap' : 'pre',
                       wordBreak: wordWrap ? 'break-all' : undefined,
-                      alignItems: 'center',
+                      // Wrapped rows grow downwards; keep the marker on the first line.
+                      alignItems: virtualize ? 'center' : 'flex-start',
                       background: isCurrentMatch
                         ? 'var(--output-search-current, rgba(255,200,0,0.15))'
                         : isSearchMatch
@@ -868,6 +891,8 @@ export default function OutputPanel() {
                         background: lineColor,
                         flexShrink: 0,
                         marginRight: 6,
+                        // Centre on the first text line when rows can wrap.
+                        marginTop: virtualize ? 0 : (LINE_HEIGHT - 6) / 2,
                         opacity: 0.7,
                       }}
                     />

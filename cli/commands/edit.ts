@@ -14,6 +14,7 @@ import {
   startSpinner,
   writeFileContent,
   loadProjectContext,
+  cleanAIFileOutput,
   isGitRepo,
   gitAutoCommit,
 } from '../utils.js';
@@ -44,7 +45,7 @@ export interface EditCommandOptions {
 }
 
 export async function editCommand(filePath: string, options?: EditCommandOptions): Promise<void> {
-  const file = readAndValidateFile(filePath);
+  const file = readAndValidateFile(filePath, { strict: true });
   if (!file) {
     process.exit(1);
   }
@@ -97,17 +98,7 @@ export async function editCommand(filePath: string, options?: EditCommandOptions
 
     await askAI(fullSystemPrompt, userMessage, callbacks, { requireComplete: true });
 
-    let modifiedContent = getResponse().trim();
-
-    // Clean up the response (remove potential code fences)
-    if (modifiedContent.startsWith('```')) {
-      const lines = modifiedContent.split('\n');
-      lines.shift();
-      if (lines[lines.length - 1]?.trim() === '```') {
-        lines.pop();
-      }
-      modifiedContent = lines.join('\n');
-    }
+    const modifiedContent = cleanAIFileOutput(getResponse(), file.content);
 
     if (!modifiedContent.trim()) {
       throw new Error('The AI returned an empty file. Nothing was written.');

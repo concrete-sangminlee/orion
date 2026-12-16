@@ -10,6 +10,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { spawnSync } from 'child_process';
 import inquirer from 'inquirer';
 import { askAI } from '../ai-client.js';
 import {
@@ -24,7 +25,7 @@ import {
   writeFileContent,
   detectLanguage,
   loadProjectContext,
-  runShellCommand,
+  cleanAIFileOutput,
 } from '../utils.js';
 import {
   createSilentStreamHandler,
@@ -42,57 +43,147 @@ import { createBackup } from '../backup.js';
 
 // ─── Formatter Definitions ────────────────────────────────────────────────
 
+/** A program and its arguments, run without a shell. */
+export interface FormatterInvocation {
+  /** An npm package whose bin is run with Node, or a program on PATH. */
+  npmPackage?: string;
+  program?: string;
+  args: string[];
+}
+
+/** How a check run ended. */
+export type CheckOutcome = 'clean' | 'needs-formatting' | 'failed';
+
 interface FormatterInfo {
   name: string;
   label: string;
   configFiles: string[];
-  formatCommand: (target: string) => string;
-  checkCommand: (target: string) => string;
+  formatCommand: (target: string) => FormatterInvocation;
+  checkCommand: (target: string) => FormatterInvocation;
+  /** Exit status (and stdout) of a check run → outcome. */
+  interpretCheck: (status: number, stdout: string) => CheckOutcome;
   languages: string[];
 }
 
-const FORMATTERS: FormatterInfo[] = [
+// prettier/eslint/black/rustfmt --check exit 1 when files need changes, and
+// with another code when the tool itself failed (bad config, parse error).
+const exitOneMeansNeedsFormatting = (status: number): CheckOutcome =>
+  status === 0 ? 'clean' : status === 1 ? 'needs-formatting' : 'failed';
+
+// The target is passed as its own argv entry, never through a shell, so a
+// file named `$postId.tsx` or `$(cmd).ts` is just a file name.
+export const FORMATTERS: FormatterInfo[] = [
   {
     name: 'prettier',
     label: 'Prettier',
     configFiles: ['.prettierrc', '.prettierrc.json', '.prettierrc.js', '.prettierrc.cjs', '.prettierrc.yaml', '.prettierrc.yml', '.prettierrc.toml', 'prettier.config.js', 'prettier.config.cjs'],
-    formatCommand: (target: string) => `npx prettier --write "${target}"`,
-    checkCommand: (target: string) => `npx prettier --check "${target}"`,
+    formatCommand: (target: string) => ({ npmPackage: 'prettier', args: ['--write', target] }),
+    checkCommand: (target: string) => ({ npmPackage: 'prettier', args: ['--check', target] }),
+    // prettier --check exits 2 when it could not run (bad config, syntax error).
+    interpretCheck: exitOneMeansNeedsFormatting,
     languages: ['typescript', 'javascript', 'css', 'scss', 'less', 'html', 'json', 'yaml', 'markdown', 'vue', 'svelte'],
   },
   {
     name: 'eslint',
     label: 'ESLint',
     configFiles: ['.eslintrc', '.eslintrc.json', '.eslintrc.js', '.eslintrc.cjs', '.eslintrc.yaml', '.eslintrc.yml', 'eslint.config.js', 'eslint.config.mjs', 'eslint.config.cjs'],
-    formatCommand: (target: string) => `npx eslint --fix "${target}"`,
-    checkCommand: (target: string) => `npx eslint "${target}"`,
+    formatCommand: (target: string) => ({ npmPackage: 'eslint', args: ['--fix', target] }),
+    checkCommand: (target: string) => ({ npmPackage: 'eslint', args: [target] }),
+    // eslint exits 1 for lint problems and 2 for a configuration or internal error.
+    interpretCheck: exitOneMeansNeedsFormatting,
     languages: ['typescript', 'javascript', 'vue', 'svelte'],
   },
   {
     name: 'black',
     label: 'Black',
     configFiles: ['pyproject.toml'],
-    formatCommand: (target: string) => `python -m black "${target}"`,
-    checkCommand: (target: string) => `python -m black --check "${target}"`,
+    formatCommand: (target: string) => ({ program: 'python', args: ['-m', 'black', target] }),
+    checkCommand: (target: string) => ({ program: 'python', args: ['-m', 'black', '--check', target] }),
+    // black --check exits 123 on an internal error.
+    interpretCheck: exitOneMeansNeedsFormatting,
     languages: ['python'],
   },
   {
     name: 'rustfmt',
     label: 'rustfmt',
     configFiles: ['rustfmt.toml', '.rustfmt.toml'],
-    formatCommand: (target: string) => `rustfmt "${target}"`,
-    checkCommand: (target: string) => `rustfmt --check "${target}"`,
+    formatCommand: (target: string) => ({ program: 'rustfmt', args: [target] }),
+    checkCommand: (target: string) => ({ program: 'rustfmt', args: ['--check', target] }),
+    interpretCheck: exitOneMeansNeedsFormatting,
     languages: ['rust'],
   },
   {
     name: 'gofmt',
     label: 'gofmt',
     configFiles: ['go.mod'],
-    formatCommand: (target: string) => `gofmt -w "${target}"`,
-    checkCommand: (target: string) => `gofmt -l "${target}"`,
+    formatCommand: (target: string) => ({ program: 'gofmt', args: ['-w', target] }),
+    checkCommand: (target: string) => ({ program: 'gofmt', args: ['-l', target] }),
+    // gofmt -l exits 0 and lists the files that need formatting; non-zero is an error.
+    interpretCheck: (status: number, stdout: string) =>
+      status !== 0 ? 'failed' : stdout.trim() ? 'needs-formatting' : 'clean',
     languages: ['go'],
   },
 ];
+
+/** The JS file an npm package installs as its bin, found from `cwd` upward. */
+function findPackageBin(pkgName: string, cwd: string): string | null {
+  let dir = path.resolve(cwd);
+  while (true) {
+    const pkgJson = path.join(dir, 'node_modules', pkgName, 'package.json');
+    if (fs.existsSync(pkgJson)) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(pkgJson, 'utf-8'));
+        const bin = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.[pkgName];
+        if (typeof bin === 'string') {
+          const binPath = path.join(path.dirname(pkgJson), bin);
+          if (fs.existsSync(binPath)) return binPath;
+        }
+      } catch { /* unreadable package.json: keep looking */ }
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+/**
+ * The argv to run without a shell. A project-local npm tool runs with this
+ * Node; otherwise npx is used (npx-cli.js under Node on Windows, where
+ * npx.cmd cannot be spawned without a shell).
+ */
+export function resolveInvocation(inv: FormatterInvocation, cwd = process.cwd()): { file: string; args: string[] } {
+  if (inv.npmPackage) {
+    const bin = findPackageBin(inv.npmPackage, cwd);
+    if (bin) return { file: process.execPath, args: [bin, ...inv.args] };
+    if (process.platform === 'win32') {
+      const npxCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npx-cli.js');
+      if (fs.existsSync(npxCli)) {
+        return { file: process.execPath, args: [npxCli, '--no-install', inv.npmPackage, ...inv.args] };
+      }
+      return { file: 'npx.cmd', args: ['--no-install', inv.npmPackage, ...inv.args] };
+    }
+    return { file: 'npx', args: ['--no-install', inv.npmPackage, ...inv.args] };
+  }
+  return { file: inv.program!, args: inv.args };
+}
+
+/** Runs a formatter without a shell. `status` is null when it could not start. */
+export function runFormatter(inv: FormatterInvocation, cwd = process.cwd()): { status: number | null; stdout: string; stderr: string; error?: string } {
+  const { file, args } = resolveInvocation(inv, cwd);
+  const result = spawnSync(file, args, {
+    cwd,
+    encoding: 'utf-8',
+    maxBuffer: 10 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    shell: false,
+  });
+  return {
+    status: result.status,
+    stdout: (result.stdout || '').trim(),
+    stderr: (result.stderr || '').trim(),
+    error: result.error ? `could not run ${path.basename(file)}: ${result.error.message}` : undefined,
+  };
+}
 
 // ─── Style Guides ─────────────────────────────────────────────────────────
 
@@ -232,7 +323,7 @@ Rules:
 // ─── Format Single File with AI ───────────────────────────────────────────
 
 async function aiFormatFile(filePath: string, style?: string): Promise<string> {
-  const { content, language } = readFileContent(filePath);
+  const { content, language } = readFileContent(filePath, { strict: true });
 
   const systemPrompt = buildFormatPrompt(language, style);
   const projectContext = loadProjectContext();
@@ -248,19 +339,9 @@ async function aiFormatFile(filePath: string, style?: string): Promise<string> {
   // The reply replaces the whole file, so a truncated one must not be used.
   await askAI(fullPrompt, userMessage, callbacks, { requireComplete: true });
 
-  let formatted = getResponse().trim();
+  const formatted = cleanAIFileOutput(getResponse(), content);
 
-  // Clean up potential code fences
-  if (formatted.startsWith('```')) {
-    const lines = formatted.split('\n');
-    lines.shift();
-    if (lines[lines.length - 1]?.trim() === '```') {
-      lines.pop();
-    }
-    formatted = lines.join('\n');
-  }
-
-  if (!formatted.trim()) {
+  if (!formatted) {
     throw new Error('The AI returned an empty file. Nothing was written.');
   }
 
@@ -269,27 +350,36 @@ async function aiFormatFile(filePath: string, style?: string): Promise<string> {
 
 // ─── Format with Native Formatter ─────────────────────────────────────────
 
-function nativeFormat(target: string, detected: DetectedFormatter, checkOnly: boolean): { success: boolean; output: string; changed: boolean } {
-  const cmd = checkOnly
-    ? detected.formatter.checkCommand(target)
-    : detected.formatter.formatCommand(target);
+export interface NativeFormatResult {
+  /** The tool ran and did its job (in check mode: reported clean or needs-formatting). */
+  success: boolean;
+  /** Check mode: files need formatting. */
+  needsFormatting: boolean;
+  output: string;
+  exitCode: number | null;
+}
 
-  const result = runShellCommand(cmd);
+export function nativeFormat(target: string, detected: DetectedFormatter, checkOnly: boolean, cwd = process.cwd()): NativeFormatResult {
+  const formatter = detected.formatter;
+  const inv = checkOnly ? formatter.checkCommand(target) : formatter.formatCommand(target);
+  const result = runFormatter(inv, cwd);
+  const output = [result.error, result.stdout, result.stderr].filter(Boolean).join('\n');
+
+  if (result.status === null) {
+    return { success: false, needsFormatting: false, output: output || 'The formatter did not run.', exitCode: null };
+  }
 
   if (checkOnly) {
-    // For check mode, exit code 0 = already formatted, non-zero = needs formatting
+    const outcome = formatter.interpretCheck(result.status, result.stdout);
     return {
-      success: true,
-      output: result.stdout || result.stderr,
-      changed: result.exitCode !== 0,
+      success: outcome !== 'failed',
+      needsFormatting: outcome === 'needs-formatting',
+      output,
+      exitCode: result.status,
     };
   }
 
-  return {
-    success: result.exitCode === 0,
-    output: result.stdout || result.stderr,
-    changed: true,
-  };
+  return { success: result.status === 0, needsFormatting: false, output, exitCode: result.status };
 }
 
 // ─── Formatter Badge ──────────────────────────────────────────────────────
@@ -369,69 +459,86 @@ export async function formatCommand(
   console.log(commandHeader(`Orion Format${checkOnly ? ' (Check)' : ''}`, [
     ['Target', colors.file(relativeTarget) + (isDir ? palette.dim(' (directory)') : '')],
     ['Formatter', formatterBadge(detected ? detected.formatter.name : 'ai-format')],
-    ['Mode', checkOnly ? palette.yellow('check only') : palette.green('format')],
+    ['Mode', checkOnly ? palette.yellow('check only') : pipelineOpts.dryRun ? palette.yellow('dry run') : palette.green('format')],
     ...(style ? [['Style', palette.violet(STYLE_GUIDES[style].label)] as [string, string]] : []),
   ]));
 
   // ─── Native Formatter Path ────────────────────────────────────────────
 
   if (detected && !style) {
-    // Use the native formatter (unless a specific style is requested, which needs AI)
-    const formatSpinner = startSpinner(`Running ${detected.formatter.label}...`);
+    // Use the native formatter (unless a specific style is requested, which needs AI).
+    // --dry-run runs the formatter's check instead, which writes nothing.
+    const dryRun = pipelineOpts.dryRun && !checkOnly;
+    const runCheck = checkOnly || dryRun;
+    const label = detected.formatter.label;
+    const formatSpinner = startSpinner(`Running ${label}${dryRun ? ' (check only, dry run)' : ''}...`);
 
-    try {
-      const result = nativeFormat(resolvedTarget, detected, checkOnly);
-      stopSpinner(formatSpinner, checkOnly
-        ? (result.changed ? 'Formatting issues found' : 'All files formatted correctly')
+    const result = nativeFormat(resolvedTarget, detected, runCheck);
+
+    if (!result.success) {
+      stopSpinner(formatSpinner, `${label} failed${result.exitCode !== null ? ` (exit code ${result.exitCode})` : ''}`, false);
+    } else {
+      stopSpinner(formatSpinner, runCheck
+        ? (result.needsFormatting ? 'Formatting issues found' : 'All files formatted correctly')
         : 'Formatting complete'
       );
+    }
 
-      if (!pipelineOpts.quiet && result.output) {
-        console.log();
-        console.log(divider(`${detected.formatter.label} Output`));
-        console.log();
-        const outputLines = result.output.split('\n').slice(0, 30);
-        for (const line of outputLines) {
-          console.log(`  ${palette.dim(line)}`);
-        }
-        if (result.output.split('\n').length > 30) {
-          console.log(palette.dim(`  ... and more`));
-        }
-        console.log();
-      }
-
-      if (checkOnly) {
-        if (result.changed) {
-          printWarning('Some files need formatting.');
-          printInfo(`Run ${colors.command(`orion format ${relativeTarget}`)} to fix.`);
-        } else {
-          printSuccess('All files are properly formatted.');
-        }
-      } else {
-        printSuccess(`Formatted with ${detected.formatter.label}.`);
-      }
-
+    // A failure's output is the only explanation, so it is shown even with --quiet.
+    if (result.output && (!pipelineOpts.quiet || !result.success)) {
       console.log();
-
-      jsonOutput('format', {
-        target: resolvedTarget,
-        formatter: detected.formatter.name,
-        check: checkOnly,
-        needsFormatting: checkOnly ? result.changed : false,
-        native: true,
-      });
-
-      if (checkOnly && result.changed) {
-        process.exit(1); // Non-zero exit for CI check mode failures
+      console.log(divider(`${label} Output`));
+      console.log();
+      const allLines = result.output.split('\n');
+      for (const line of allLines.slice(0, 30)) {
+        console.log(`  ${palette.dim(line)}`);
       }
-
-      return;
-    } catch (err: any) {
-      stopSpinner(formatSpinner, `${detected.formatter.label} failed, falling back to AI`, false);
-      printWarning(`Native formatter error: ${err.message}`);
-      printInfo('Falling back to AI formatting...');
+      if (allLines.length > 30) {
+        console.log(palette.dim(`  ... and more`));
+      }
       console.log();
     }
+
+    if (!result.success) {
+      printError(checkOnly || dryRun
+        ? `${label} could not check the files. This is a tool error, not a formatting result.`
+        : `${label} failed; the files may be partly formatted.`);
+      if (detected.formatter.name === 'eslint' && !runCheck && result.exitCode === 1) {
+        printInfo('ESLint fixed what it could; the problems above need manual changes.');
+      }
+    } else if (dryRun) {
+      printInfo(result.needsFormatting
+        ? `Dry run: ${label} would change some files. No files were modified.`
+        : `Dry run: all files are already formatted. No files were modified.`);
+    } else if (checkOnly) {
+      if (result.needsFormatting) {
+        printWarning('Some files need formatting.');
+        printInfo(`Run ${colors.command(`orion format ${relativeTarget}`)} to fix.`);
+      } else {
+        printSuccess('All files are properly formatted.');
+      }
+    } else {
+      printSuccess(`Formatted with ${label}.`);
+    }
+
+    console.log();
+
+    jsonOutput('format', {
+      target: resolvedTarget,
+      formatter: detected.formatter.name,
+      check: checkOnly,
+      dryRun,
+      success: result.success,
+      exitCode: result.exitCode,
+      needsFormatting: runCheck && result.success ? result.needsFormatting : false,
+      native: true,
+    });
+
+    if (!result.success || (checkOnly && result.needsFormatting)) {
+      process.exitCode = 1; // Non-zero exit for CI check failures and tool errors
+    }
+
+    return;
   }
 
   // ─── AI Formatter Path ────────────────────────────────────────────────
@@ -450,6 +557,34 @@ export async function formatCommand(
     printInfo(`Found ${files.length} file${files.length > 1 ? 's' : ''} to format.`);
     console.log();
 
+    if (!checkOnly && !pipelineOpts.quiet) {
+      for (const filePath of files.slice(0, 50)) {
+        console.log(`  ${palette.dim('~')} ${colors.file(path.relative(process.cwd(), filePath))}`);
+      }
+      if (files.length > 50) {
+        console.log(palette.dim(`  ... and ${files.length - 50} more`));
+      }
+      console.log();
+    }
+
+    // Every file is sent to the AI and may be rewritten: ask first (unless
+    // --yes), and with --dry-run show the diffs without writing.
+    if (!checkOnly && !pipelineOpts.yes) {
+      const answer = await inquirer.prompt([{
+        type: 'confirm',
+        name: 'proceed',
+        message: pipelineOpts.dryRun
+          ? `Send ${files.length} file(s) to the AI to preview formatting (nothing is written)?`
+          : `Send ${files.length} file(s) to the AI and rewrite them with its formatting (backups are kept)?`,
+        default: false,
+      }]);
+      if (!answer.proceed) {
+        printInfo('Formatting cancelled. No files changed.');
+        console.log();
+        return;
+      }
+    }
+
     let formattedCount = 0;
     let unchangedCount = 0;
     let errorCount = 0;
@@ -459,7 +594,7 @@ export async function formatCommand(
       const relative = path.relative(process.cwd(), filePath);
 
       try {
-        const original = fs.readFileSync(filePath, 'utf-8');
+        const original = readFileContent(filePath, { strict: true }).content;
         const formatted = await aiFormatFile(filePath, style);
 
         if (formatted === original || formatted.trim() === original.trim()) {
@@ -467,7 +602,11 @@ export async function formatCommand(
           continue;
         }
 
-        if (checkOnly) {
+        if (!pipelineOpts.quiet && !checkOnly) {
+          console.log(diffBlock(original, formatted, relative));
+        }
+
+        if (checkOnly || pipelineOpts.dryRun) {
           changedFiles.push(relative);
           formattedCount++;
           continue;
@@ -478,11 +617,9 @@ export async function formatCommand(
         writeFileContent(filePath, formatted);
         changedFiles.push(relative);
         formattedCount++;
-      } catch {
+      } catch (err: any) {
         errorCount++;
-        if (!pipelineOpts.quiet) {
-          printWarning(`Failed to format: ${relative}`);
-        }
+        printWarning(`Failed to format ${relative}: ${err.message}`);
       }
     }
 
@@ -493,7 +630,7 @@ export async function formatCommand(
 
     if (changedFiles.length > 0 && !pipelineOpts.quiet) {
       for (const file of changedFiles.slice(0, 20)) {
-        const icon = checkOnly ? palette.yellow('~') : palette.green('+');
+        const icon = checkOnly || pipelineOpts.dryRun ? palette.yellow('~') : palette.green('+');
         console.log(`  ${icon} ${colors.file(file)}`);
       }
       if (changedFiles.length > 20) {
@@ -512,9 +649,11 @@ export async function formatCommand(
     if (checkOnly && formattedCount > 0) {
       printWarning(`${formattedCount} file${formattedCount > 1 ? 's' : ''} need formatting.`);
       printInfo(`Run ${colors.command(`orion format ${relativeTarget}`)} to fix.`);
+    } else if (pipelineOpts.dryRun) {
+      printInfo(`Dry run: ${formattedCount} file${formattedCount === 1 ? '' : 's'} would change. No files were modified.`);
     } else if (!checkOnly && formattedCount > 0) {
       printSuccess(`Formatted ${formattedCount} file${formattedCount > 1 ? 's' : ''} with AI.`);
-    } else {
+    } else if (errorCount === 0) {
       printSuccess('All files are properly formatted.');
     }
 
@@ -529,10 +668,11 @@ export async function formatCommand(
       filesChanged: formattedCount,
       filesUnchanged: unchangedCount,
       errors: errorCount,
+      dryRun: pipelineOpts.dryRun,
     });
 
-    if (checkOnly && formattedCount > 0) {
-      process.exit(1);
+    if ((checkOnly && formattedCount > 0) || errorCount > 0) {
+      process.exitCode = 1;
     }
 
     return;
@@ -540,7 +680,7 @@ export async function formatCommand(
 
   // ─── Single File AI Format ────────────────────────────────────────────
 
-  const file = readAndValidateFile(target);
+  const file = readAndValidateFile(target, { strict: true });
   if (!file) {
     process.exit(1);
   }

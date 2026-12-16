@@ -38,6 +38,8 @@ export interface AIRequestOptions {
 interface StreamResult {
   text: string;
   truncated: boolean;
+  /** The stream ended without the provider's end marker (connection cut). */
+  interrupted?: boolean;
 }
 
 interface ProviderConfig {
@@ -388,72 +390,78 @@ async function streamOllama(
   callbacks: AIStreamCallbacks
 ): Promise<StreamResult> {
   const baseUrl = config.baseUrl || 'http://localhost:11434';
-  let fullText = '';
-  let truncated = false;
+  const request = (stream: boolean): RequestInit => ({
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: config.model,
+      messages: messages.map(m => ({ role: m.role, content: m.content })),
+      stream,
+      options: { temperature: config.temperature, num_predict: config.maxTokens },
+    }),
+  });
 
+  // Only a failure to start the stream falls back to a non-streaming request.
+  // Once tokens have been handed to the caller, retrying would repeat them.
+  let response: Response | undefined;
   try {
-    const response = await fetch(`${baseUrl}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: config.model,
-        messages: messages.map(m => ({ role: m.role, content: m.content })),
-        stream: true,
-        options: { temperature: config.temperature, num_predict: config.maxTokens },
-      }),
-    });
-
-    if (!response.ok) throw new Error(`${response.status}`);
-
-    const reader = response.body?.getReader();
-    if (!reader) throw new Error('No body');
-
-    const handleLine = (line: string) => {
-      try {
-        const data = JSON.parse(line);
-        if (data.message?.content) {
-          fullText += data.message.content;
-          callbacks.onToken?.(data.message.content);
-        }
-        if (data.done_reason === 'length') truncated = true;
-      } catch { /* skip */ }
-    };
-
-    // A network read can end mid-line; keep the partial line for the next
-    // read, or its tokens (or the final done_reason) would be lost.
-    const decoder = new TextDecoder();
-    let pending = '';
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      pending += decoder.decode(value, { stream: true });
-      const lines = pending.split(/\r?\n/);
-      pending = lines.pop() ?? '';
-      lines.filter(Boolean).forEach(handleLine);
-    }
-    pending += decoder.decode();
-    if (pending.trim()) handleLine(pending);
+    response = await fetch(`${baseUrl}/api/chat`, request(true));
   } catch {
-    const response = await fetch(`${baseUrl}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: config.model,
-        messages: messages.map(m => ({ role: m.role, content: m.content })),
-        stream: false,
-        options: { temperature: config.temperature, num_predict: config.maxTokens },
-      }),
-    });
-
-    if (!response.ok) throw new Error(`Ollama error: ${response.status} ${response.statusText}`);
-
-    const data = await response.json() as { message?: { content?: string }; done_reason?: string };
-    fullText = data.message?.content || '';
-    truncated = data.done_reason === 'length';
-    callbacks.onToken?.(fullText);
+    response = undefined;
   }
 
-  return { text: fullText, truncated };
+  if (!response || !response.ok || !response.body) {
+    const fallback = await fetch(`${baseUrl}/api/chat`, request(false));
+    const data = await fallback.json().catch(() => ({})) as {
+      message?: { content?: string }; done?: boolean; done_reason?: string; error?: string;
+    };
+    if (data.error) throw new Error(`Ollama error: ${data.error}`);
+    if (!fallback.ok) throw new Error(`Ollama error: ${fallback.status} ${fallback.statusText}`);
+    const text = data.message?.content || '';
+    callbacks.onToken?.(text);
+    return { text, truncated: data.done_reason === 'length', interrupted: data.done !== true };
+  }
+
+  let fullText = '';
+  let truncated = false;
+  let finished = false;
+
+  const handleLine = (line: string) => {
+    let data: { message?: { content?: string }; done?: boolean; done_reason?: string; error?: string };
+    try {
+      data = JSON.parse(line);
+    } catch {
+      return; // not a JSON line
+    }
+    // Ollama reports failures mid-stream (model unloaded, out of memory) as
+    // an {"error": ...} line; the reply so far is not the answer.
+    if (data.error) throw new Error(`Ollama error: ${data.error}`);
+    if (data.message?.content) {
+      fullText += data.message.content;
+      callbacks.onToken?.(data.message.content);
+    }
+    if (data.done_reason === 'length') truncated = true;
+    if (data.done === true) finished = true;
+  };
+
+  // A network read can end mid-line; keep the partial line for the next
+  // read, or its tokens (or the final done_reason) would be lost.
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    pending += decoder.decode(value, { stream: true });
+    const lines = pending.split(/\r?\n/);
+    pending = lines.pop() ?? '';
+    lines.filter(Boolean).forEach(handleLine);
+  }
+  pending += decoder.decode();
+  if (pending.trim()) handleLine(pending);
+
+  // Without a final "done": true line the stream was cut off.
+  return { text: fullText, truncated, interrupted: !finished };
 }
 
 // ─── Public API ──────────────────────────────────────────────────────────────
@@ -502,6 +510,11 @@ export async function streamChat(
     trackCost(config.provider, config.model, inputTokens, outputTokens, getActiveCommandName());
     trackTokens(config.provider, inputTokens + outputTokens);
 
+    if (result.interrupted && options.requireComplete) {
+      throw new Error(
+        'The AI response ended before the provider marked it complete (the connection was cut), so it was not used. Try again.'
+      );
+    }
     if (result.truncated && options.requireComplete) {
       throw new Error(
         `The AI response hit the ${config.maxTokens}-token output limit and is incomplete, so it was not used. ` +

@@ -121,12 +121,15 @@ async function performUndo(filePath?: string, chosen?: BackupEntry): Promise<voi
       printInfo(`Run ${colors.command('orion undo --list')} to see available backups.`);
     }
     console.log();
+    // Nothing was undone: a script running `orion undo` must not see success.
+    process.exitCode = 1;
     return;
   }
 
   if (backup.original === '(unknown)') {
     printError(`Backup ${backup.path} does not record which file it belongs to, so it cannot be restored automatically.`);
     console.log();
+    process.exitCode = 1;
     return;
   }
 

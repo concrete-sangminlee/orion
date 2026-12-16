@@ -845,6 +845,7 @@ export async function boilerplateCommand(
     console.log();
     printInfo(`Run ${colors.command('orion boilerplate --list')} for the full list.`);
     console.log();
+    process.exitCode = 1;
     return;
   }
 

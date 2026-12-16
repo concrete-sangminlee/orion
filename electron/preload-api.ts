@@ -34,7 +34,6 @@ import type {
   PrivacySettings,
   LawArticleRequest,
   ApiKeyPatch,
-  TaskRunArgs,
   TerminalShellOptions,
   TerminalSize,
   AppSettings,
@@ -232,6 +231,7 @@ export function createElectronApi(ipc: IpcRendererLike, host?: PreloadHost) {
     termWrite: (id: string, data: string) => send('term:write', id, data),
     termResize: (id: string, cols: number, rows: number) => send('term:resize', id, cols, rows),
     termKill: (id: string) => send('term:kill', id),
+    termAck: (id: string, charCount: number) => send('term:ack', id, charCount),
     onTermData: (callback: (...args: IpcEventArgs<'term:data'>) => void) => subscribe('term:data', callback),
     onTermExit: (callback: (...args: IpcEventArgs<'term:exit'>) => void) => subscribe('term:exit', callback),
 
@@ -272,12 +272,7 @@ export function createElectronApi(ipc: IpcRendererLike, host?: PreloadHost) {
     // =====================================================================
     // Tasks (electron/ipc/tasks.ts)
     // =====================================================================
-    taskRun: (args: TaskRunArgs) => invoke('task:run', args),
-    taskKill: (taskId: string) => invoke('task:kill', taskId),
     taskListScripts: (cwd: string) => invoke('task:list-scripts', cwd),
-    onTaskOutput: (callback: (...args: IpcEventArgs<'task:output'>) => void) => subscribe('task:output', callback),
-    onTaskComplete: (callback: (...args: IpcEventArgs<'task:complete'>) => void) =>
-      subscribe('task:complete', callback),
 
     // =====================================================================
     // Window + app (electron/main.ts)

@@ -245,13 +245,22 @@ export function getStagedFiles(): string[] {
  * (`git commit -- <paths>`); anything else already staged stays staged.
  */
 export function commitWithMessage(message: string, paths?: string[]): string {
-  const tmpFile = path.join(os.tmpdir(), `orion-commit-${Date.now()}.txt`);
-  fs.writeFileSync(tmpFile, message, 'utf-8');
+  // The message goes to git on stdin (`-F -`): a file in the shared temp
+  // directory has a predictable name another local user could plant first.
+  const pathArgs = paths && paths.length > 0 ? ['--', ...paths] : [];
   try {
-    const pathArgs = paths && paths.length > 0 ? ['--', ...paths] : [];
-    return runGitCommand('commit', '-F', tmpFile, ...pathArgs);
-  } finally {
-    try { fs.unlinkSync(tmpFile); } catch {}
+    return execFileSync('git', ['commit', '-F', '-', ...pathArgs], {
+      encoding: 'utf-8',
+      input: message,
+      maxBuffer: 10 * 1024 * 1024,
+      cwd: process.cwd(),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    }).trim();
+  } catch (err: any) {
+    if (err.stderr) {
+      throw new Error(`Git error: ${err.stderr.toString().trim()}`, { cause: err });
+    }
+    throw err;
   }
 }
 
@@ -321,7 +330,29 @@ export function detectLanguage(filePath: string): string {
   return 'text';
 }
 
-export function readFileContent(filePath: string): { content: string; language: string } {
+/**
+ * Decodes a file that is about to be rewritten. A lossy decode (binary data,
+ * Latin-1, UTF-16) would turn every undecodable byte into U+FFFD, and writing
+ * the result back would corrupt the file, so such files are refused. A UTF-8
+ * BOM is kept in the returned text (and so in what is written back).
+ */
+export function decodeUtf8Strict(buffer: Buffer, label: string): string {
+  if (buffer.includes(0)) {
+    throw new Error(`${label} looks like a binary file (it contains NUL bytes). Orion only rewrites UTF-8 text files.`);
+  }
+  const text = buffer.toString('utf-8');
+  if (!Buffer.from(text, 'utf-8').equals(buffer)) {
+    throw new Error(`${label} is not valid UTF-8 text, so rewriting it would corrupt it. Convert it to UTF-8 first.`);
+  }
+  return text;
+}
+
+export interface ReadFileOptions {
+  /** The caller will write the file back: refuse binary and non-UTF-8 files. */
+  strict?: boolean;
+}
+
+export function readFileContent(filePath: string, options: ReadFileOptions = {}): { content: string; language: string } {
   const resolvedPath = path.resolve(filePath);
   if (!fs.existsSync(resolvedPath)) {
     throw new Error(`File not found: ${resolvedPath}`);
@@ -332,9 +363,49 @@ export function readFileContent(filePath: string): { content: string; language: 
     throw new Error(`File too large (${(stat.size / 1024 / 1024).toFixed(1)}MB). Max 1MB.`);
   }
 
-  const content = fs.readFileSync(resolvedPath, 'utf-8');
+  const buffer = fs.readFileSync(resolvedPath);
+  const content = options.strict
+    ? decodeUtf8Strict(buffer, path.basename(resolvedPath))
+    : buffer.toString('utf-8');
   const language = detectLanguage(resolvedPath);
   return { content, language };
+}
+
+/**
+ * Turns an AI reply that holds a whole file into the text to write.
+ *
+ * Removes a surrounding code fence and the blank lines around the code, and
+ * nothing else: `.trim()` also took the indentation off line 1 and the
+ * trailing newline off the file. The original file's final line ending and
+ * UTF-8 BOM are then restored. With `original` null (a new file), the result
+ * ends with a newline. Returns '' when the reply holds no code.
+ */
+export function cleanAIFileOutput(raw: string, original: string | null): string {
+  let lines = raw.replace(/^\uFEFF/, '').split('\n');
+  const isBlank = (line: string | undefined) => line !== undefined && line.trim() === '';
+  const dropBlankEdges = () => {
+    while (lines.length > 0 && isBlank(lines[0])) lines.shift();
+    while (lines.length > 0 && isBlank(lines[lines.length - 1])) lines.pop();
+  };
+
+  dropBlankEdges();
+  if (lines.length > 0 && /^\s*```[\w+#.-]*\s*$/.test(lines[0])) {
+    lines.shift();
+    if (lines.length > 0 && /^\s*```\s*$/.test(lines[lines.length - 1])) lines.pop();
+    dropBlankEdges();
+  }
+  lines = lines.map((line, i) => (i === lines.length - 1 ? line.replace(/\r$/, '') : line));
+
+  const body = lines.join('\n');
+  if (!body.trim()) return '';
+
+  if (original === null) return `${body}\n`;
+
+  let result = body;
+  if (original.endsWith('\r\n')) result += '\r\n';
+  else if (original.endsWith('\n')) result += '\n';
+  if (original.startsWith('\uFEFF')) result = `\uFEFF${result}`;
+  return result;
 }
 
 export function writeFileContent(filePath: string, content: string): void {

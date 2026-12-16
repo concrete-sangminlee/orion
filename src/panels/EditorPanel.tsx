@@ -19,6 +19,8 @@ import {
   onInlineEditCommand,
   registerInlineEditActions,
   requestInlineEdit,
+  trackInlineEditRange,
+  type TrackedInlineEditRange,
 } from '@/utils/inlineEdit'
 import GhostTextProvider from '@/components/GhostTextProvider'
 import EmmetProvider from '@/components/EmmetProvider'
@@ -110,6 +112,8 @@ export default function EditorPanel() {
   const inlineEditSelectionRef = useRef<import('monaco-editor').Selection | null>(null)
   // The model the widget was opened on: the editor swaps models on tab switches.
   const inlineEditModelRef = useRef<MonacoEditor.ITextModel | null>(null)
+  // Follows the opened-on range through edits made while the widget is open.
+  const inlineEditRangeRef = useRef<TrackedInlineEditRange | null>(null)
   const [inlineEditGate] = useState(createRequestGate)
 
   // Decoration refs for active line highlight and git gutter (color swatches come
@@ -461,6 +465,8 @@ export default function EditorPanel() {
       setInlineEditText(selectedText)
       inlineEditSelectionRef.current = selection
       inlineEditModelRef.current = model
+      inlineEditRangeRef.current?.dispose()
+      inlineEditRangeRef.current = trackInlineEditRange(model, selection)
 
       // Capture selection range for display
       if (selectedText) {
@@ -905,7 +911,7 @@ export default function EditorPanel() {
   const handleInlineEditSubmit = async (instruction: string) => {
     const editor = editorRef.current
     const model = inlineEditModelRef.current
-    const selection = inlineEditSelectionRef.current
+    const selection = inlineEditRangeRef.current?.range() ?? null
     if (!editor || !model || !selection || editor.getModel() !== model) return
 
     const requestId = inlineEditGate.start()
@@ -938,6 +944,8 @@ export default function EditorPanel() {
     setInlineEditSelRange(null)
     inlineEditSelectionRef.current = null
     inlineEditModelRef.current = null
+    inlineEditRangeRef.current?.dispose()
+    inlineEditRangeRef.current = null
   }, [inlineEditGate])
 
   // The widget edits the file it was opened on. Left open over another tab,
@@ -947,7 +955,8 @@ export default function EditorPanel() {
   // Accept inline edit: apply the AI code to the editor
   const handleInlineEditAccept = useCallback((newCode: string) => {
     const editor = editorRef.current
-    const sel = inlineEditSelectionRef.current
+    // Where the selected code is now: edits above it since opening moved it.
+    const sel = inlineEditRangeRef.current?.range() ?? null
     if (editor && sel && canApplyInlineEdit(editor.getModel(), inlineEditModelRef.current, sel, inlineEditText)) {
       applyInlineEdit(editor, sel, newCode)
       addToast({ type: 'success', message: 'AI edit applied' })
