@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- Markdown preview: a URL inside a link or image target, title or alt text no longer gets wrapped in a second link, which let a crafted README add event handlers to the preview (and to "Export as HTML").
+- The app now denies web permissions it does not use (camera, microphone, location, notifications and others); only clipboard access is granted, and only to the app's own pages.
 - Removed the unused `task:run`, `task:kill`, `task:output` and `task:complete` IPC channels, which ran any command line in a hidden shell (only reachable from page code: tasks run in a terminal). `task:list-scripts` stays.
 - Workspace files: a dangling symlink inside the workspace (one whose target does not exist yet) passed the path guard, so a write through it created its target outside the workspace; a symlinked `.orion` folder sent workspace settings reads and writes outside it too. Both are refused now.
 - Removed the unused `shell:open-path` IPC channel, which opened any absolute path behind an incomplete list of blocked file types.
@@ -72,6 +74,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CodeLens reference counts read each open file once.** They copied and scanned every open model again for each definition in the file; each model's identifier counts are now computed once and kept until it changes.
 
 ### Fixed
+- Markdown preview: images with relative paths (`./docs/logo.png`) now load from the Markdown file's folder, and an image that fails to load shows a placeholder.
+- Markdown preview: `mailto:` and `tel:` links now open in the mail client or dialer instead of doing nothing.
+- CSV viewer and JSON tree no longer freeze on large files: the CSV viewer shows 1,000 rows at a time with "Show more", the JSON tree shows 100 children at a time, and the JSON filter no longer re-serialises every subtree per keystroke.
+- CSV viewer: rows with more fields than the header now show the extra columns, and files with classic Mac (`\r`) line endings split into rows.
 - Push, pull and fetch no longer hang on a credential or ssh host-key prompt shown in the terminal Orion was started from (or nowhere): git runs with terminal prompts off and ssh in batch mode (unless you configured your own ssh command), so they fail at once with git's message. They also get the same 10-minute limit as commits, so a slow pre-push hook is no longer killed at 2 minutes.
 - Discarding an untracked folder that is a separate git repository said it was discarded while nothing was deleted; it now says Orion does not delete repositories.
 - Switching branch from the status bar now warns before leaving commits on a detached HEAD behind, as the Source Control panel does.

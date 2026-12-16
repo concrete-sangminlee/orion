@@ -38,7 +38,7 @@ const noAnthropic = { getAnthropicKey: () => undefined, createAnthropic: () => {
 
 describe('normalizeCompletionRequest', () => {
   it('keeps the text nearest the caret and clamps maxTokens', () => {
-    const normalized = normalizeCompletionRequest(request({ prefix: 'x'.repeat(20_000) + '\n' + 'x'.repeat(11_999) + 'END', suffix: 'START' + 'y'.repeat(3_995) + '\n' + 'y'.repeat(20_000), maxTokens: 99_999 }))
+    const normalized = normalizeCompletionRequest(request({ prefix: 'x'.repeat(20_000) + '\n' + 'x'.repeat(11_996) + 'END', suffix: 'START' + 'y'.repeat(3_995) + '\n' + 'y'.repeat(20_000), maxTokens: 99_999 }))
     expect(normalized.prefix.endsWith('END')).toBe(true)
     expect(normalized.prefix.length).toBe(12_000)
     expect(normalized.suffix.startsWith('START')).toBe(true)

@@ -581,6 +581,16 @@ describe('untitled buffers and Save As (#41)', () => {
     expect(useEditorStore.getState().openFiles.map((f) => f.path)).toEqual(['/w/copy.ts'])
   })
 
+  it('Save As writes the new file in the encoding of the buffer\'s own file', async () => {
+    openFiles([file('/w/a.ts', 'A edited', { isModified: true })])
+    api.saveFileDialog.mockResolvedValue({ filePath: '/w/copy.ts', language: 'typescript' })
+    await renderPanel()
+
+    await dispatch('orion:save-file-as')
+
+    expect(api.writeFile).toHaveBeenCalledWith('/w/copy.ts', expect.any(String), '/w/a.ts')
+  })
+
   it('Save As onto the buffer\'s own file still asks before overwriting a version changed on disk', async () => {
     openFiles([file('/w/a.ts', 'mine', { isModified: true, hasExternalChange: true })])
     api.saveFileDialog.mockResolvedValue({ filePath: '/w/a.ts', language: 'typescript' })

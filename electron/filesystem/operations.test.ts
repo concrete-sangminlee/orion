@@ -145,6 +145,19 @@ describe('reading and saving', () => {
     expect([...encodeFileContent(at('new.txt'), 'é')]).toEqual([0xc3, 0xa9])
   })
 
+  it('Save As writes a new file in the encoding of the file the buffer came from, and keeps it', async () => {
+    await fs.writeFile(at('legacy.txt'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('a', 'utf16le')]))
+    await readFileContent(at('legacy.txt'))
+    const copy = encodeFileContent(at('copy.txt'), 'b', at('legacy.txt'))
+    expect([...copy]).toEqual([0xff, 0xfe, 0x62, 0x00])
+    // Later saves of the tab, now at the new path, keep that encoding.
+    expect([...encodeFileContent(at('copy.txt'), 'c')]).toEqual([0xff, 0xfe, 0x63, 0x00])
+    // A file the editor has opened keeps its own encoding.
+    await fs.writeFile(at('plain.txt'), 'x')
+    await readFileContent(at('plain.txt'))
+    expect([...encodeFileContent(at('plain.txt'), 'y', at('legacy.txt'))]).toEqual([0x79])
+  })
+
   it('carries the encoding over a rename, also of a parent folder', async () => {
     await fs.mkdir(at('docs'))
     await fs.writeFile(at('docs', 'a.txt'), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('x')]))
