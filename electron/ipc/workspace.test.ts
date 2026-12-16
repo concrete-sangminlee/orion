@@ -49,6 +49,28 @@ describe('workspace settings file', () => {
     expect(JSON.parse(fs.readFileSync(settingsFile(), 'utf8'))).toEqual({ tabSize: 8 })
   })
 
+  it('refuses to read or write through a .orion symlink that leaves the workspace', async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'orion-ws-outside-'))
+    try {
+      fs.writeFileSync(path.join(outside, 'settings.json'), '{ "secret": true }')
+      try {
+        fs.symlinkSync(outside, path.join(root, '.orion'), process.platform === 'win32' ? 'junction' : 'dir')
+      } catch (err: any) {
+        if (err?.code === 'EPERM' || err?.code === 'EACCES' || err?.code === 'ENOTSUP') {
+          console.warn('Skipping .orion symlink test: insufficient privileges')
+          return
+        }
+        throw err
+      }
+
+      await expect(read()).resolves.toMatchObject({ settings: null, error: expect.stringContaining('outside workspace root') })
+      await expect(write({ tabSize: 2 })).resolves.toMatchObject({ success: false, error: expect.stringContaining('outside workspace root') })
+      expect(fs.readFileSync(path.join(outside, 'settings.json'), 'utf8')).toBe('{ "secret": true }')
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true })
+    }
+  })
+
   it('reports a top-level value that is not an object', () => {
     expect(parseWorkspaceSettings('[1, 2]')).toEqual({ error: 'Workspace settings must be a JSON object' })
     expect(parseWorkspaceSettings('null')).toEqual({ error: 'Workspace settings must be a JSON object' })

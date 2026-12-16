@@ -281,4 +281,91 @@ describe.runIf(hasGit())('git IPC handlers against a real repository', () => {
       setProjectPath(work)
     }
   })
+
+  describe('file paths', () => {
+    const write = (rel: string, content: string) => fs.writeFileSync(path.join(work, rel), content)
+    const read = (rel: string) => fs.readFileSync(path.join(work, rel), 'utf8')
+
+    it('discards and stages only the named file when its name looks like a glob', async () => {
+      write('i.tsx', 'i\n')
+      git(['add', 'i.tsx'])
+      git(['commit', '-q', '-m', 'i'])
+      write('i.tsx', 'edited\n')
+      write('[id].tsx', 'page\n')
+      write('d.tsx', 'untracked\n')
+      await call('git:stage', '[id].tsx')
+      expect(git(['diff', '--cached', '--name-only'])).toBe('[id].tsx')
+      await call('git:unstage', '[id].tsx')
+      await call('git:discard', '[id].tsx')
+      expect(fs.existsSync(path.join(work, '[id].tsx'))).toBe(false)
+      expect(read('i.tsx')).toBe('edited\n')
+      expect(read('d.tsx')).toBe('untracked\n')
+    })
+
+    it('works from a workspace folder inside the repository', async () => {
+      fs.mkdirSync(path.join(work, 'pkg'), { recursive: true })
+      write('pkg/p.txt', 'p\n')
+      git(['add', 'pkg/p.txt'])
+      git(['commit', '-q', '-m', 'pkg'])
+      write('pkg/p.txt', 'changed\n')
+      write('a.txt', 'outside\n')
+      const sub = path.join(work, 'pkg')
+      const inSub = <T>(channel: string, ...args: unknown[]) => handlers.get(channel)!({}, sub, ...args) as Promise<T>
+      const status = await inSub<GitStatusResult>('git:status')
+      expect(status.unstaged.map((f) => f.path).sort()).toEqual(['../a.txt', 'p.txt'])
+      await expect(inSub<string>('git:diff', 'p.txt')).resolves.toContain('+changed')
+      await inSub('git:stage', 'p.txt')
+      expect(git(['diff', '--cached', '--name-only'])).toBe('pkg/p.txt')
+      await inSub('git:unstage', 'p.txt')
+      await inSub('git:discard', '../a.txt')
+      expect(read('a.txt')).toBe('one\n')
+      expect(git(['status', '--porcelain'])).toBe('M pkg/p.txt')
+    })
+
+    it('unstages both sides of a staged rename', async () => {
+      git(['mv', 'a.txt', 'b.txt'])
+      const status = await call<GitStatusResult>('git:status')
+      const renamed = status.staged.find((f) => f.state === 'renamed')!
+      expect(renamed).toEqual({ path: 'b.txt', state: 'renamed', origPath: 'a.txt' })
+      await call('git:unstage', renamed.path, renamed.origPath)
+      expect(git(['diff', '--cached', '--name-only'])).toBe('')
+    })
+
+    it('lists conflicts by their real names', async () => {
+      git(['checkout', '-q', '-b', 'side'])
+      write('é.txt', 'side\n')
+      git(['add', 'é.txt'])
+      git(['commit', '-q', '-m', 'side'])
+      git(['checkout', '-q', 'main'])
+      write('é.txt', 'main\n')
+      git(['add', 'é.txt'])
+      git(['commit', '-q', '-m', 'main'])
+      try {
+        expect(() => git(['merge', '-q', 'side'])).toThrow()
+        await expect(call<string[]>('git:conflict-files')).resolves.toEqual(['é.txt'])
+        const status = await call<GitStatusResult>('git:status')
+        expect(status.conflicted.map((f) => f.path)).toEqual(['é.txt'])
+        expect(status.staged).toEqual([])
+      } finally {
+        git(['merge', '--abort'])
+        git(['reset', '-q', '--hard', 'HEAD~1'])
+        git(['branch', '-q', '-D', 'side'])
+      }
+    })
+
+    it('counts every changed line of a commit, however long the path', async () => {
+      const deep = 'pkg/' + 'very-long-directory-name/'.repeat(4) + 'file.txt'
+      fs.mkdirSync(path.dirname(path.join(work, deep)), { recursive: true })
+      write(deep, Array.from({ length: 500 }, (_, i) => `line ${i}`).join('\n') + '\n')
+      git(['add', '-A'])
+      git(['commit', '-q', '-m', 'big'])
+      try {
+        const show = await call<{ filesChanged: { file: string; insertions: number | null; deletions: number | null }[]; summary: string }>('git:show', git(['rev-parse', 'HEAD']))
+        expect(show.filesChanged).toEqual([expect.objectContaining({ file: deep, insertions: 500, deletions: 0 })])
+        expect(show.summary).toContain('1 file changed, 500 insertions(+)')
+      } finally {
+        git(['reset', '-q', '--hard', 'HEAD~1'])
+      }
+    })
+  })
 })

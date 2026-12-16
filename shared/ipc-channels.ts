@@ -99,7 +99,6 @@ export const IPC = {
   // Shell
   SHELL_OPEN_EXTERNAL: 'shell:open-external',
   SHELL_SHOW_ITEM_IN_FOLDER: 'shell:show-item-in-folder',
-  SHELL_OPEN_PATH: 'shell:open-path',
 
   // Tasks
   TASK_RUN: 'task:run',
@@ -193,7 +192,6 @@ export const IPC_INVOKE_CHANNELS = channelList({
   'clipboard:write-text': true,
   'shell:open-external': true,
   'shell:show-item-in-folder': true,
-  'shell:open-path': true,
   'git:status': true,
   'git:diff': true,
   'git:log': true,

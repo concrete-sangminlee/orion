@@ -2,14 +2,18 @@ import fs from 'fs/promises'
 import path from 'path'
 import { IPC } from '../../shared/ipc-channels'
 import type { WorkspaceSettingsFile } from '../../shared/ipc-contract'
-import { resolveActiveWorkspacePath } from './workspace-path-guard'
+import { resolveActiveWorkspacePath, resolveWorkspacePath } from './workspace-path-guard'
 import { handle } from './typed-ipc'
 
 const SETTINGS_DIR = '.orion'
 const SETTINGS_FILE = 'settings.json'
 
-function settingsPath(rootPath: string): string {
-  return path.join(rootPath, SETTINGS_DIR, SETTINGS_FILE)
+/**
+ * Resolve `.orion/settings.json` through the path guard so a symlinked
+ * `.orion` (or settings file) cannot point the handlers outside the workspace.
+ */
+function settingsPath(rootPath: string): Promise<string> {
+  return resolveWorkspacePath(rootPath, path.join(rootPath, SETTINGS_DIR, SETTINGS_FILE), 'workspace settings file')
 }
 
 /** Parse settings text; editors on Windows often save JSON with a UTF-8 byte-order mark. */
@@ -38,7 +42,7 @@ export function registerWorkspaceHandlers() {
         return { settings: null, error: err.message }
       }
       try {
-        const filePath = settingsPath(safeRootPath)
+        const filePath = await settingsPath(safeRootPath)
         const result = parseWorkspaceSettings(await fs.readFile(filePath, 'utf-8'))
         return 'error' in result ? { settings: null, error: result.error } : { settings: result.settings }
       } catch (err: any) {
@@ -65,9 +69,9 @@ export function registerWorkspaceHandlers() {
         return { success: false, error: err.message }
       }
       try {
-        const dirPath = path.join(safeRootPath, SETTINGS_DIR)
+        const dirPath = await resolveWorkspacePath(safeRootPath, path.join(safeRootPath, SETTINGS_DIR), 'workspace settings directory')
         await fs.mkdir(dirPath, { recursive: true })
-        const filePath = settingsPath(safeRootPath)
+        const filePath = await settingsPath(safeRootPath)
         // Never replace a file this handler cannot read back as settings: it
         // holds the user's hand edits (a typo, JSON with comments).
         const existing = await fs.readFile(filePath, 'utf-8').catch((err) => (err.code === 'ENOENT' ? null : Promise.reject(err)))

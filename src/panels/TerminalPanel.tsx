@@ -845,32 +845,23 @@ export default function TerminalPanel({ sessionId, shellPath, shellArgs, initial
 
   /* ── Close tab (unmounting its SingleTerminal kills the pty) ── */
   const closeTab = useCallback((id: string) => {
-    setTabs(prev => {
-      const closing = prev.find(t => t.id === id)
-      let next: TerminalTab[]
-      if (closing?.splitParentId) {
-        // Closing a split child - just remove it
-        next = prev.filter(t => t.id !== id)
-      } else {
-        // Closing a parent - also remove its splits
-        next = prev.filter(t => t.id !== id && t.splitParentId !== id)
-      }
-      if (next.length === 0) {
-        // Always keep at least one terminal
-        const fallback: TerminalTab = {
-          id: nextTabId(),
-          name: 'Terminal 1',
-          shellIcon: getShellIcon(undefined),
-        }
-        setActiveTabId(fallback.id)
-        return [fallback]
-      }
-      if (activeTabId === id) {
-        setActiveTabId(next[0].id)
-      }
-      return next
-    })
-  }, [activeTabId])
+    const closing = tabs.find(t => t.id === id)
+    // Closing a split child removes just it; closing a parent also removes its splits
+    let next = closing?.splitParentId
+      ? tabs.filter(t => t.id !== id)
+      : tabs.filter(t => t.id !== id && t.splitParentId !== id)
+    if (next.length === 0) {
+      // Always keep at least one terminal
+      next = [{ id: nextTabId(), name: 'Terminal 1', shellIcon: getShellIcon(undefined) }]
+    }
+    setTabs(next)
+    // The active tab may be gone (it was closed, or it was a split of the closed parent):
+    // prefer the closed split's parent, else the first remaining tab.
+    if (!next.some(t => t.id === activeTabId)) {
+      const parent = closing?.splitParentId && next.find(t => t.id === closing.splitParentId)
+      setActiveTabId(parent ? parent.id : next[0].id)
+    }
+  }, [tabs, activeTabId])
 
   /* ── Split terminal ─────────────────────────────────── */
   const splitTerminal = useCallback(() => {

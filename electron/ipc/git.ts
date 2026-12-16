@@ -215,7 +215,7 @@ async function getGitLogPage(cwd: string, options?: GitLogPageOptions) {
     args.push(`--grep=${search}`, '--regexp-ignore-case')
   }
   if (file) {
-    args.push('--', file)
+    args.push('--', literalPath(file, 'file'))
   }
 
   const raw = await runGitOrEmpty(cwd, args)
@@ -259,6 +259,43 @@ async function diffUntracked(cwd: unknown, pathspec: string): Promise<string> {
 /** Git's well-known id of the empty tree. */
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 
+/**
+ * A file path as a pathspec that matches only that file. Without `:(literal)`
+ * git reads `*`, `?` and `[...]` as patterns, so staging or discarding
+ * `[id].tsx` also hit `i.tsx` and `d.tsx`.
+ */
+function literalPath(value: unknown, label?: string): string {
+  return `:(literal)${normalizeGitPathspec(value, label)}`
+}
+
+/** The workspace folder's path inside its repository, e.g. `packages/app/` ('' at the root). */
+async function repoPrefix(cwd: unknown): Promise<string> {
+  return await runGitOrEmpty(cwd, ['rev-parse', '--show-prefix'])
+}
+
+/** One file's insertions and deletions from `--numstat -z` output. */
+export function parseNumstatZ(raw: string): { file: string; changes: string; insertions: number | null; deletions: number | null }[] {
+  const out: { file: string; changes: string; insertions: number | null; deletions: number | null }[] = []
+  const fields = raw.split('\0')
+  for (let i = 0; i < fields.length; i++) {
+    // "<added>\t<deleted>\t<path>", or "<added>\t<deleted>\t" followed by
+    // the source and destination paths as two fields for a rename.
+    const m = fields[i].replace(/^\n+/, '').match(/^(-|\d+)\t(-|\d+)\t([\s\S]*)$/)
+    if (!m) continue
+    let file = m[3]
+    if (file === '') {
+      const fromPath = fields[++i] ?? ''
+      const toPath = fields[++i] ?? ''
+      file = `${fromPath} → ${toPath}`
+    }
+    const binary = m[1] === '-' || m[2] === '-'
+    const insertions = binary ? null : Number(m[1])
+    const deletions = binary ? null : Number(m[2])
+    out.push({ file, changes: binary ? 'binary' : `+${insertions} -${deletions}`, insertions, deletions })
+  }
+  return out
+}
+
 export function registerGitHandlers() {
   handle('git:status', async (_, cwd: string) => {
     const branch = await runGitOrEmpty(cwd, ['branch', '--show-current'])
@@ -268,11 +305,13 @@ export function registerGitHandlers() {
     if (!isRepo) {
       const check = await runGitOrEmpty(cwd, ['rev-parse', '--is-inside-work-tree'])
       if (check !== 'true') {
-        return { isRepo: false, branch: '', detached: false, head: '', upstream: '', files: [], staged: [], unstaged: [], ahead: 0, behind: 0 }
+        return { isRepo: false, branch: '', detached: false, head: '', upstream: '', files: [], staged: [], unstaged: [], conflicted: [], ahead: 0, behind: 0 }
       }
     }
 
-    const { files, staged, unstaged } = parseGitPorcelainStatusZ(statusRaw)
+    // Porcelain paths are relative to the repository root; every other handler
+    // takes paths relative to the workspace folder, which may be a subfolder.
+    const { files, staged, unstaged, conflicted } = parseGitPorcelainStatusZ(statusRaw, await repoPrefix(cwd))
 
     // `branch --show-current` prints nothing on a detached HEAD (it does name
     // an unborn branch). Reporting 'main' there hid that new commits would be
@@ -293,13 +332,13 @@ export function registerGitHandlers() {
       }
     }
 
-    return { isRepo: true, branch: detached ? 'HEAD' : branch, detached, head, upstream, files, staged, unstaged, ahead, behind }
+    return { isRepo: true, branch: detached ? 'HEAD' : branch, detached, head, upstream, files, staged, unstaged, conflicted, ahead, behind }
   })
 
   handle('git:diff', async (_, cwd: string, rawFilePath?: unknown, staged?: unknown) => {
     const cached = staged === true ? ['--cached'] : []
     if (rawFilePath === undefined || rawFilePath === '') return await runGitOrEmpty(cwd, ['diff', ...cached])
-    const filePath = normalizeGitPathspec(rawFilePath)
+    const filePath = literalPath(rawFilePath)
     const diff = await runGitOrEmpty(cwd, ['diff', ...cached, '--', filePath])
     if (diff || staged === true) return diff
     return await diffUntracked(cwd, filePath)
@@ -392,28 +431,17 @@ export function registerGitHandlers() {
     const SEP = '\x1f'
     const format = `%H${SEP}%h${SEP}%an${SEP}%ae${SEP}%ai${SEP}%s`
     const headerRaw = await runGitOrEmpty(cwd, ['show', safeHash, '--quiet', `--pretty=format:${format}`])
-    const statRaw = await runGitOrEmpty(cwd, ['show', safeHash, '--stat', '--format='])
+    // --stat fits its output to 80 columns: it scales the +/- bar and
+    // shortens long paths, so the counts read from it were wrong.
+    const numstatRaw = await runGitOrEmpty(cwd, ['show', safeHash, '--numstat', '-z', '--format='], { raw: true })
+    const statRaw = await runGitOrEmpty(cwd, ['show', safeHash, '--shortstat', '--format='])
 
     if (!headerRaw) return null
 
     const parts = headerRaw.trim().split(SEP)
-    const filesChanged: { file: string; changes: string }[] = []
-    let summary = ''
-
-    if (statRaw) {
-      const statLines = statRaw.trim().split('\n')
-      for (const sl of statLines) {
-        // Match file stat lines like: " src/file.ts | 10 ++++----"
-        const fileMatch = sl.match(/^\s*(.+?)\s+\|\s+(.+)$/)
-        if (fileMatch) {
-          filesChanged.push({ file: fileMatch[1].trim(), changes: fileMatch[2].trim() })
-        }
-        // Match summary line like: " 3 files changed, 10 insertions(+), 5 deletions(-)"
-        if (sl.match(/\d+\s+file/)) {
-          summary = sl.trim()
-        }
-      }
-    }
+    const filesChanged = parseNumstatZ(numstatRaw)
+    // " 3 files changed, 10 insertions(+), 5 deletions(-)"
+    const summary = statRaw.trim()
 
     return {
       fullHash: parts[0] || '',
@@ -428,12 +456,16 @@ export function registerGitHandlers() {
   })
 
   handle('git:stage', async (_, cwd: string, filePath: unknown) => {
-    await runGitMutation(cwd, ['add', '--', normalizeGitPathspec(filePath)])
+    await runGitMutation(cwd, ['add', '--', literalPath(filePath)])
     return true
   })
 
-  handle('git:unstage', async (_, cwd: string, filePath: unknown) => {
-    await runGitMutation(cwd, ['reset', '-q', 'HEAD', '--', normalizeGitPathspec(filePath)])
+  handle('git:unstage', async (_, cwd: string, filePath: unknown, origPath?: unknown) => {
+    // A staged rename is unstaged as a whole: resetting only its new path
+    // left the deletion of the old one staged.
+    const paths = [literalPath(filePath)]
+    if (origPath !== undefined && origPath !== '') paths.push(literalPath(origPath, 'original path'))
+    await runGitMutation(cwd, ['reset', '-q', 'HEAD', '--', ...paths])
     return true
   })
 
@@ -468,7 +500,7 @@ export function registerGitHandlers() {
   })
 
   handle('git:discard', async (_, cwd: string, rawFilePath: unknown) => {
-    const filePath = normalizeGitPathspec(rawFilePath)
+    const filePath = literalPath(rawFilePath)
     const tracked = await runGitOrEmpty(cwd, ['ls-files', '--', filePath])
     if (tracked) {
       await runGitMutation(cwd, ['checkout', '--', filePath])
@@ -503,7 +535,7 @@ export function registerGitHandlers() {
 
   // Return parsed diff hunks for a specific file (used for git gutter decorations)
   handle('git:file-diff', async (_, cwd: string, filePath: string) => {
-    const raw = await runGitOrEmpty(cwd, ['diff', '-U0', '--', filePath])
+    const raw = await runGitOrEmpty(cwd, ['diff', '-U0', '--', literalPath(filePath)])
     if (!raw) return []
 
     const hunks: { type: 'added' | 'modified' | 'deleted'; startLine: number; count: number }[] = []
@@ -539,7 +571,7 @@ export function registerGitHandlers() {
     const hasHead = (await runGitOrEmpty(cwd, ['rev-parse', '--verify', '-q', 'HEAD'])).trim() !== ''
     // Before the first commit, everything is new: compare with the empty tree.
     const base = hasHead ? 'HEAD' : EMPTY_TREE
-    const combined = await runGitOrEmpty(cwd, ['diff', '-U0', base, '--', filePath])
+    const combined = await runGitOrEmpty(cwd, ['diff', '-U0', base, '--', literalPath(filePath)])
     if (!combined) return []
 
     const hunks: { type: 'added' | 'modified' | 'deleted'; startLine: number; count: number }[] = []
@@ -748,9 +780,11 @@ export function registerGitHandlers() {
   })
 
   handle('git:conflict-files', async (_, cwd: string) => {
-    const raw = await runGitOrEmpty(cwd, ['diff', '--name-only', '--diff-filter=U'])
+    // From status, not `diff --name-only`, whose paths were C-quoted (é.txt
+    // came back as "\303\251.txt") and relative to the repository root.
+    const raw = await runGitOrEmpty(cwd, ['status', '--porcelain=v1', '-z'], { raw: true })
     if (!raw) return []
-    return raw.split('\n').filter(Boolean)
+    return parseGitPorcelainStatusZ(raw, await repoPrefix(cwd)).conflicted.map((f) => f.path)
   })
 
   handle('git:merge-abort', async (_, cwd: string) => {

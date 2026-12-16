@@ -1615,8 +1615,10 @@ export default function EditorPanel() {
       const detail = (e as CustomEvent).detail
       if (detail?.line && editorRef.current) {
         const lineNumber = detail.line as number
+        // Problems and terminal links also send the column
+        const column = typeof detail.column === 'number' && detail.column > 0 ? detail.column : 1
         editorRef.current.revealLineInCenter(lineNumber)
-        editorRef.current.setPosition({ lineNumber, column: 1 })
+        editorRef.current.setPosition({ lineNumber, column })
         editorRef.current.focus()
       } else {
         setGoToLineOpen(true)

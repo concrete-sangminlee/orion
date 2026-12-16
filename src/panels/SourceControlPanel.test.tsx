@@ -48,7 +48,7 @@ const confirm = vi.fn(() => confirmAnswer)
 function statusWith(overrides: Partial<GitStatusResult> = {}): GitStatusResult {
   return {
     isRepo: true, branch: 'main', detached: false, head: '', upstream: 'origin/main',
-    files: [], staged: [], unstaged: [], ahead: 0, behind: 0, ...overrides,
+    files: [], staged: [], unstaged: [], conflicted: [], ahead: 0, behind: 0, ...overrides,
   }
 }
 
@@ -170,6 +170,7 @@ describe('merge conflicts', () => {
   beforeEach(() => {
     merging = true
     conflicts = ['src/a.ts']
+    status = statusWith({ conflicted: [{ path: 'src/a.ts', state: 'modified' }] })
     disk = { '/w/src/a.ts': '<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feature\n' }
   })
 
@@ -188,6 +189,31 @@ describe('merge conflicts', () => {
     expect(screen.queryByTitle('Accept Current')).toBeNull()
     expect(screen.queryByTitle('Accept Incoming')).toBeNull()
     expect(screen.queryByTitle('Accept Both')).toBeNull()
+  })
+})
+
+describe('switching folders', () => {
+  it('shows that a folder is not a repository instead of the previous one\'s changes', async () => {
+    status = statusWith({ unstaged: [{ path: 'a.ts', state: 'modified' }] })
+    await renderPanel()
+    await screen.findByTitle('a.ts')
+    status = { ...statusWith(), isRepo: false, branch: '', upstream: '' }
+    await act(async () => { useFileStore.setState({ rootPath: '/other' }) })
+    await screen.findByText('This folder is not a git repository.')
+    expect(screen.queryByTitle('a.ts')).toBeNull()
+  })
+
+  it('ignores a status answer for the folder that was open before', async () => {
+    let answerOld!: (s: GitStatusResult) => void
+    api.gitStatus.mockImplementationOnce(() => new Promise<GitStatusResult>((resolve) => { answerOld = resolve }))
+    render(<SourceControlPanel />)
+    await waitFor(() => expect(api.gitStatus).toHaveBeenCalledTimes(1))
+    status = statusWith({ unstaged: [{ path: 'new.ts', state: 'modified' }] })
+    await act(async () => { useFileStore.setState({ rootPath: '/other' }) })
+    await screen.findByTitle('new.ts')
+    await act(async () => { answerOld(statusWith({ unstaged: [{ path: 'old.ts', state: 'modified' }] })) })
+    expect(screen.queryByTitle('old.ts')).toBeNull()
+    expect(screen.getByTitle('new.ts')).toBeTruthy()
   })
 })
 

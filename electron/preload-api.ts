@@ -157,7 +157,6 @@ export function createElectronApi(ipc: IpcRendererLike, host?: PreloadHost) {
     // =====================================================================
     shellOpenExternal: (url: string) => invoke('shell:open-external', url),
     shellShowItemInFolder: (filePath: string) => invoke('shell:show-item-in-folder', filePath),
-    shellOpenPath: (filePath: string) => invoke('shell:open-path', filePath),
 
     // =====================================================================
     // Git (electron/ipc/git.ts)
@@ -170,7 +169,7 @@ export function createElectronApi(ipc: IpcRendererLike, host?: PreloadHost) {
       invoke('git:diff-commits', cwd, commitA, commitB),
     gitDiff: (cwd: string, filePath?: string, staged?: boolean) => invoke('git:diff', cwd, filePath, staged),
     gitStage: (cwd: string, filePath: string) => invoke('git:stage', cwd, filePath),
-    gitUnstage: (cwd: string, filePath: string) => invoke('git:unstage', cwd, filePath),
+    gitUnstage: (cwd: string, filePath: string, origPath?: string) => invoke('git:unstage', cwd, filePath, origPath),
     gitCommit: (cwd: string, message: string, amend = false) => invoke('git:commit', cwd, message, amend),
     gitCommitAmend: (cwd: string, message?: string) => invoke('git:commit-amend', cwd, message),
     gitDiscard: (cwd: string, filePath: string) => invoke('git:discard', cwd, filePath),

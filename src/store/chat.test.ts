@@ -191,6 +191,39 @@ describe('saving a streaming reply', () => {
       vi.useRealTimers()
     }
   })
+  it('keeps a streamed reply when New Chat clears the view before its save is due', () => {
+    vi.useFakeTimers()
+    try {
+      const first = useChatHistoryStore.getState().activeConversationId!
+      const id = start()
+      useChatStore.getState().beginReply(id)
+      useChatStore.getState().appendReply(id, 'streamed')
+      // ChatPanel's New Chat: a fresh conversation, then an empty view
+      useChatHistoryStore.getState().createConversation()
+      useChatStore.getState().clearMessages()
+      vi.advanceTimersByTime(1000)
+      expect(useChatHistoryStore.getState().conversations.find((c) => c.id === first)?.messages.map((m) => m.content))
+        .toEqual(['question', 'streamed'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not let a stopped reply\'s pending save overwrite the next question', () => {
+    vi.useFakeTimers()
+    try {
+      const id = start()
+      useChatStore.getState().beginReply(id)
+      useChatStore.getState().appendReply(id, 'partial')
+      useChatStore.getState().cancelTurn()
+      useChatStore.getState().sendTurn({ text: 'again' })
+      vi.advanceTimersByTime(1000)
+      expect(useChatHistoryStore.getState().getActiveConversation()?.messages.map((m) => m.content))
+        .toEqual(['question', 'partial', 'again'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('chosen model', () => {
