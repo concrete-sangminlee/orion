@@ -365,18 +365,26 @@ export function registerCodeActionProviders(monaco: Monaco) {
         const consoleLogMatch = lineContent.match(
           /^(\s*)console\.(log|warn|error|info|debug)\s*\(/,
         )
-        if (consoleLogMatch) {
+        // The whole statement, which may span lines; deleting lines past the
+        // last one removes it up to the end of the file.
+        const getLine = (n: number) => model.getLineContent(n)
+        const deleteLines = (first: number, last: number) =>
+          last < totalLines || first === 1
+            ? makeEdit(first, 1, last + 1, 1, '')
+            : makeEdit(first - 1, model.getLineContent(first - 1).length + 1, last, model.getLineContent(last).length + 1, '')
+        const consoleEnd = consoleLogMatch ? statementEndLine(getLine, totalLines, lineNumber) : -1
+        if (consoleLogMatch && consoleEnd !== -1) {
           actions.push({
             title: `Remove console.${consoleLogMatch[2]} statement`,
             kind: 'quickfix',
-            edit: makeEdit(lineNumber, 1, lineNumber + 1, 1, ''),
+            edit: deleteLines(lineNumber, consoleEnd),
           })
         }
 
         // ── 4. Unused variable (prefix with _ or remove) ────────────
-        const unusedVarMatch = lineContent.match(/^\s*(?:const|let|var)\s+(\w+)\s*=/)
+        const unusedVarMatch = lineContent.match(/^(\s*(?:const|let|var)\s+)(\w+)\s*=/)
         if (unusedVarMatch) {
-          const varName = unusedVarMatch[1]
+          const varName = unusedVarMatch[2]
           const nameRegex = new RegExp(
             `\\b${varName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`,
             'g',
@@ -384,7 +392,7 @@ export function registerCodeActionProviders(monaco: Monaco) {
           const allMatches = fullText.match(nameRegex)
           const count = allMatches ? allMatches.length : 0
           if (count <= 1) {
-            const varStart = lineContent.indexOf(varName)
+            const varStart = unusedVarMatch[1].length
             actions.push({
               title: `Prefix unused variable '${varName}' with underscore`,
               kind: 'quickfix',
@@ -396,12 +404,15 @@ export function registerCodeActionProviders(monaco: Monaco) {
                 `_${varName}`,
               ),
             })
-            actions.push({
-              title: `Remove unused variable '${varName}'`,
-              kind: 'quickfix',
-              isPreferred: true,
-              edit: makeEdit(lineNumber, 1, lineNumber + 1, 1, ''),
-            })
+            const declEnd = statementEndLine(getLine, totalLines, lineNumber)
+            if (declEnd !== -1) {
+              actions.push({
+                title: `Remove unused variable '${varName}'`,
+                kind: 'quickfix',
+                isPreferred: true,
+                edit: deleteLines(lineNumber, declEnd),
+              })
+            }
           }
         }
 
@@ -816,6 +827,7 @@ export function registerCodeActionProviders(monaco: Monaco) {
         if (objectLiteralMatch) {
           const indent = objectLiteralMatch[1]
           const varName = objectLiteralMatch[2]
+          const nameEndCol = (lineContent.match(/^\s*(?:export\s+)?(?:const|let|var)\s+\w+/)?.[0].length ?? 0) + 1
           const interfaceName = varName.charAt(0).toUpperCase() + varName.slice(1)
           // Collect properties until closing brace
           const props: { name: string; value: string }[] = []
@@ -853,11 +865,12 @@ export function registerCodeActionProviders(monaco: Monaco) {
               edit: makeMultiEdit(
                 { startLine: lineNumber, startCol: 1, endLine: lineNumber, endCol: 1, text: interfaceDecl },
                 // Add type annotation to the variable
+                // Replaces any annotation between the name and '='.
                 {
                   startLine: lineNumber,
-                  startCol: lineContent.indexOf('='),
+                  startCol: nameEndCol,
                   endLine: lineNumber,
-                  endCol: lineContent.indexOf('='),
+                  endCol: lineContent.indexOf('=', nameEndCol - 1) + 1,
                   text: `: ${interfaceName} `,
                 },
               ),
@@ -1246,41 +1259,65 @@ export function registerCodeActionProviders(monaco: Monaco) {
         }
 
         // ── 29. Inline variable ──────────────────────────────────────
+        // Replaces the uses up to the end of the enclosing block, skipping
+        // strings, comments and property names; not offered when the variable
+        // is reassigned or used inside a template literal.
         const inlineVarMatch = lineContent.match(
           /^(\s*)(?:const|let|var)\s+(\w+)\s*=\s*(.+?)\s*;?\s*$/,
         )
-        if (inlineVarMatch) {
+        if (inlineVarMatch && statementEndLine(getLine, totalLines, lineNumber) === lineNumber) {
           const varName = inlineVarMatch[2]
           const value = inlineVarMatch[3]
-          // Check if variable is used in subsequent lines
-          const nameRegex = new RegExp(
-            `\\b${varName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`,
-            'g',
-          )
-          const afterDecl = fullText.substring(
-            model.getOffsetAt({ lineNumber: lineNumber + 1, column: 1 }),
-          )
-          const usages = afterDecl.match(nameRegex)
-          if (usages && usages.length >= 1 && usages.length <= 5) {
-            // Build edits: remove the declaration line and replace each usage with value
-            const edits: { startLine: number; startCol: number; endLine: number; endCol: number; text: string }[] = [
-              { startLine: lineNumber, startCol: 1, endLine: lineNumber + 1, endCol: 1, text: '' },
-            ]
-            // Replace usages in subsequent lines
-            for (let i = lineNumber + 1; i <= totalLines; i++) {
-              const lContent = model.getLineContent(i)
-              if (nameRegex.test(lContent)) {
-                nameRegex.lastIndex = 0
-                const replaced = lContent.replace(nameRegex, value)
-                edits.push({
-                  startLine: i,
-                  startCol: 1,
-                  endLine: i,
-                  endCol: lContent.length + 1,
-                  text: replaced,
-                })
+          const replacement = isSimpleExpression(value) ? value : `(${value})`
+          const nameRegex = new RegExp(`\\b${varName}\\b`, 'g')
+          const nameUsed = (text: string) => new RegExp(nameRegex.source).test(text)
+          const edits: { startLine: number; startCol: number; endLine: number; endCol: number; text: string }[] = [
+            { startLine: lineNumber, startCol: 1, endLine: lineNumber + 1, endCol: 1, text: '' },
+          ]
+          const state: ScanState = { mode: 'code' }
+          let depth = 0
+          let usages = 0
+          let blocked = false
+          for (let i = lineNumber + 1; i <= totalLines && !blocked; i++) {
+            const l = model.getLineContent(i)
+            let out = ''
+            let blockEnds = false
+            let restFrom = l.length
+            for (const seg of lineSegments(l, state)) {
+              const text = l.slice(seg.start, seg.end)
+              if (seg.kind !== 'code') {
+                if (seg.kind === 'template' && nameUsed(text)) blocked = true
+                out += text
+                continue
               }
+              let cut = text.length
+              for (let j = 0; j < text.length; j++) {
+                if (text[j] === '{') depth++
+                else if (text[j] === '}' && --depth < 0) { cut = j; blockEnds = true; break }
+              }
+              const code = text.slice(0, cut)
+              out += code.replace(nameRegex, (m: string, off: number) => {
+                if (code[off - 1] === '.' && code[off - 2] !== '.') return m
+                const after = code.slice(off + m.length)
+                const before = code.slice(0, off)
+                const reassigned =
+                  /^\s*(?:(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?!=)|\+\+|--)/.test(after) || /(?:\+\+|--)\s*$/.test(before)
+                // An object key, label or annotation, or shorthand `{ a }`.
+                const notAValue =
+                  (/^\s*:/.test(after) && !/\?\s*$/.test(before)) ||
+                  (/\{\s*$/.test(before) && /^\s*[,}]/.test(after)) ||
+                  (/,\s*$/.test(before) && /^\s*\}/.test(after))
+                if (reassigned || notAValue) blocked = true
+                usages++
+                return replacement
+              }) + text.slice(cut)
+              if (blockEnds) { restFrom = seg.end; break }
             }
+            out += l.slice(restFrom)
+            if (out !== l) edits.push({ startLine: i, startCol: 1, endLine: i, endCol: l.length + 1, text: out })
+            if (blockEnds) break
+          }
+          if (!blocked && usages >= 1 && usages <= 5) {
             actions.push({
               title: `Inline variable '${varName}'`,
               kind: 'refactor.inline',
@@ -1306,60 +1343,31 @@ export function registerCodeActionProviders(monaco: Monaco) {
         }
 
         // ── 31. Organize imports (source action) ─────────────────────
-        // Find and clean up imports: remove duplicates, sort, group
+        // Remove duplicates, sort, and group packages before local imports.
         {
-          let importStart = -1
-          let importEnd = -1
-          const importLines: string[] = []
-          for (let i = 1; i <= totalLines; i++) {
-            const l = model.getLineContent(i).trim()
-            if (l.startsWith('import ')) {
-              if (importStart === -1) importStart = i
-              importEnd = i
-              importLines.push(model.getLineContent(i))
-            } else if (importStart !== -1 && l !== '' && !l.startsWith('//')) {
-              break
-            }
-          }
-          if (importStart >= 1 && importLines.length > 1) {
-            // Remove exact duplicates
-            const uniqueImports = [...new Set(importLines)]
-            // Sort: packages first (no . prefix), then local (with . prefix)
-            const packageImports = uniqueImports
-              .filter((l) => {
-                const mod = l.match(/from\s+['"`]([^'"`]+)['"`]/)?.[1] || ''
-                return !mod.startsWith('.')
-              })
-              .sort((a, b) => {
-                const pathA = a.match(/from\s+['"`]([^'"`]+)['"`]/)?.[1] || a
-                const pathB = b.match(/from\s+['"`]([^'"`]+)['"`]/)?.[1] || b
-                return pathA.localeCompare(pathB)
-              })
-            const localImports = uniqueImports
-              .filter((l) => {
-                const mod = l.match(/from\s+['"`]([^'"`]+)['"`]/)?.[1] || ''
-                return mod.startsWith('.')
-              })
-              .sort((a, b) => {
-                const pathA = a.match(/from\s+['"`]([^'"`]+)['"`]/)?.[1] || a
-                const pathB = b.match(/from\s+['"`]([^'"`]+)['"`]/)?.[1] || b
-                return pathA.localeCompare(pathB)
-              })
+          const block = parseImportBlock((n) => model.getLineContent(n), totalLines)
+          const statements = block ? block.groups.flat() : []
+          if (block && statements.length > 1) {
+            const uniqueImports = [...new Set(statements)]
+            const byPath = (x: string, y: string) => importPath(x).localeCompare(importPath(y))
+            const packageImports = uniqueImports.filter((st) => !importPath(st).startsWith('.')).sort(byPath)
+            const localImports = uniqueImports.filter((st) => importPath(st).startsWith('.')).sort(byPath)
             const organized = packageImports.length > 0 && localImports.length > 0
               ? [...packageImports, '', ...localImports].join('\n')
               : [...packageImports, ...localImports].join('\n')
 
-            const current = importLines.join('\n')
-            if (organized !== current) {
+            const current: string[] = []
+            for (let i = block.start; i <= block.end; i++) current.push(model.getLineContent(i))
+            if (organized !== current.join('\n')) {
               actions.push({
                 title: 'Organize imports',
                 kind: 'source.organizeImports',
                 isPreferred: true,
                 edit: makeEdit(
-                  importStart,
+                  block.start,
                   1,
-                  importEnd,
-                  model.getLineContent(importEnd).length + 1,
+                  block.end,
+                  model.getLineContent(block.end).length + 1,
                   organized,
                 ),
               })
