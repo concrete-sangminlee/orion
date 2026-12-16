@@ -623,6 +623,7 @@ export default function BottomPanel() {
           borderBottom: '1px solid var(--border)',
         }}
       >
+        <div role="tablist" aria-label="Panel views" className="flex items-center" style={{ height: '100%' }}>
         {orderedTabs.map(({ id, label, Icon, shortcutLabel }) => {
           const isActive = activeTab === id
           const badge = getBadge(id)
@@ -637,6 +638,9 @@ export default function BottomPanel() {
           return (
             <button
               key={id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
               data-tab-button
               draggable
               onDragStart={(e) => handleTabDragStart(e, id)}
@@ -713,6 +717,7 @@ export default function BottomPanel() {
             </button>
           )
         })}
+        </div>
 
         {/* ── Separator ────────────────────────────────────── */}
         <div
@@ -731,6 +736,8 @@ export default function BottomPanel() {
             <>
               {/* Terminal instance tabs */}
               <div
+                role="tablist"
+                aria-label="Terminals"
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -757,7 +764,23 @@ export default function BottomPanel() {
                       key={t.id}
                       className="bp-term-tab"
                       data-active={isActive}
+                      role="tab"
+                      aria-label={t.name}
+                      aria-selected={isActive}
+                      tabIndex={0}
                       onClick={() => setActiveTerminal(t.id)}
+                      onKeyDown={(e) => {
+                        // Only the tab itself; keys typed in the rename box or on
+                        // the close button are theirs.
+                        if (e.target !== e.currentTarget) return
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setActiveTerminal(t.id)
+                        } else if (e.key === 'F2') {
+                          e.preventDefault()
+                          startRename(t.id, t.name)
+                        }
+                      }}
                       onDoubleClick={() => startRename(t.id, t.name)}
                       onContextMenu={(e) => {
                         e.preventDefault()
@@ -801,7 +824,9 @@ export default function BottomPanel() {
                       {hasSplits && (
                         <Columns2 size={9} style={{ flexShrink: 0, opacity: 0.4 }} />
                       )}
-                      <span
+                      <button
+                        type="button"
+                        aria-label={`Kill ${t.name}`}
                         onClick={e => { e.stopPropagation(); closeTerminal(t.id) }}
                         style={{
                           display: 'flex', alignItems: 'center',
@@ -809,6 +834,10 @@ export default function BottomPanel() {
                           transition: 'opacity 0.1s',
                           padding: 1,
                           borderRadius: 2,
+                          border: 'none',
+                          background: 'transparent',
+                          color: 'inherit',
+                          font: 'inherit',
                         }}
                         className="bp-close-x"
                         onMouseEnter={e => {
@@ -821,7 +850,7 @@ export default function BottomPanel() {
                         }}
                       >
                         <X size={10} />
-                      </span>
+                      </button>
                     </div>
                   )
                 })}
@@ -1109,12 +1138,14 @@ export default function BottomPanel() {
                             </span>
                           )}
                           <span style={{ flex: 1 }} />
-                          <span
+                          <button
+                            type="button"
+                            aria-label={`Close split ${t.name}`}
                             onClick={e => { e.stopPropagation(); closeTerminal(t.id) }}
                             className="bp-toolbar-btn"
                             style={{
                               display: 'flex', alignItems: 'center', justifyContent: 'center',
-                              width: 18, height: 18,
+                              width: 18, height: 18, padding: 0,
                               borderRadius: 3,
                               cursor: 'pointer',
                               color: 'var(--text-muted)',
@@ -1124,7 +1155,7 @@ export default function BottomPanel() {
                             title="Close split"
                           >
                             <X size={10} />
-                          </span>
+                          </button>
                         </div>
                       )}
                       <div style={{ height: group.length > 1 ? 'calc(100% - 24px)' : '100%' }}>
@@ -1311,6 +1342,8 @@ export default function BottomPanel() {
       <style>{`
         .bp-term-tab:hover .bp-close-x { opacity: 0.5 !important; }
         .bp-term-tab .bp-close-x:hover { opacity: 1 !important; }
+        .bp-term-tab:focus-visible .bp-close-x { opacity: 0.5 !important; }
+        .bp-term-tab .bp-close-x:focus-visible { opacity: 1 !important; }
       `}</style>
     </div>
   )

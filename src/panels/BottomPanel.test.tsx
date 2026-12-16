@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   FakeTerminal, fireResizeObservers, installTerminalApi, liveTerminals, mockLayoutFromDisplay, resetFakes,
@@ -232,5 +232,38 @@ describe('BottomPanel terminal names', () => {
 
     act(() => term.emitTitle('user@host: ~/project'))
     expect(screen.getAllByText('server')).toHaveLength(1)
+  })
+})
+
+describe('BottomPanel keyboard access', () => {
+  it('exposes the panel views as tabs with the selected one marked', async () => {
+    await renderPanel()
+    const views = screen.getByRole('tablist', { name: 'Panel views' })
+    const terminalTab = within(views).getByRole('tab', { name: /^Terminal/ })
+    expect(terminalTab.getAttribute('aria-selected')).toBe('true')
+    const problemsTab = within(views).getByRole('tab', { name: /^Problems/ })
+    expect(problemsTab.getAttribute('aria-selected')).toBe('false')
+    fireEvent.click(problemsTab)
+    expect(problemsTab.getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('terminal instance tabs are focusable tabs switched with Enter or Space and killed by a named button', async () => {
+    await renderPanel()
+    fireEvent.click(screen.getByTitle('New Terminal (Ctrl+Shift+`)'))
+    const list = screen.getByRole('tablist', { name: 'Terminals' })
+    const first = within(list).getByRole('tab', { name: 'Terminal 1' })
+    const second = within(list).getByRole('tab', { name: 'Terminal 2' })
+    expect(first.tabIndex).toBe(0)
+    expect(second.getAttribute('aria-selected')).toBe('true')
+    expect(first.getAttribute('aria-selected')).toBe('false')
+
+    fireEvent.keyDown(first, { key: 'Enter' })
+    expect(first.getAttribute('aria-selected')).toBe('true')
+    fireEvent.keyDown(second, { key: ' ' })
+    expect(second.getAttribute('aria-selected')).toBe('true')
+
+    fireEvent.click(within(list).getByRole('button', { name: 'Kill Terminal 2' }))
+    expect(within(list).queryByRole('tab', { name: 'Terminal 2' })).toBeNull()
+    expect(api.termKill).toHaveBeenCalledTimes(1)
   })
 })

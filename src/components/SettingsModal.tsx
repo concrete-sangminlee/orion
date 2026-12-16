@@ -365,6 +365,9 @@ export default function SettingsModal({ open, onClose }: Props) {
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-modal-title"
         className="anim-scale-in"
         onClick={(e) => e.stopPropagation()}
         style={{
@@ -383,10 +386,12 @@ export default function SettingsModal({ open, onClose }: Props) {
           borderBottom: '1px solid var(--border)',
         }}>
           <Settings size={16} style={{ color: 'var(--accent)', marginRight: 10 }} />
-          <h2 style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>
+          <h2 id="settings-modal-title" style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>
             Settings
           </h2>
           <button
+            type="button"
+            aria-label="Close settings"
             onClick={onClose}
             style={{
               marginLeft: 'auto', padding: 4, borderRadius: 4,

@@ -219,3 +219,16 @@ describe('theme hover preview', () => {
     expect(useThemeStore.getState().activeThemeId).toBe(before)
   })
 })
+
+describe('Settings dialog semantics', () => {
+  it('is a modal dialog named by its heading with a named close button', async () => {
+    const onClose = vi.fn()
+    await act(async () => {
+      render(<SettingsModal open onClose={onClose} />)
+    })
+    const dialog = screen.getByRole('dialog', { name: 'Settings' })
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    await click(screen.getByRole('button', { name: 'Close settings' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})

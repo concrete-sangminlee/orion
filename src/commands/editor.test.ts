@@ -122,6 +122,15 @@ describe('symbol actions from the Outline panel', () => {
     expect(b.action.run).toHaveBeenCalledTimes(1)
   })
 
+  it('finds the symbol as a whole word, not inside a keyword or a longer name', async () => {
+    const b = fakeEditor('/ws/b.ts', { lines: ['const valid = t + useT(id)'] })
+    useEditors(b)
+    await runEditorActionAtSymbol('editor.action.rename', 'Rename Symbol', 't', 1)
+    expect(b.setSelection).toHaveBeenCalledWith({ startLineNumber: 1, startColumn: 15, endLineNumber: 1, endColumn: 15 })
+    await runEditorActionAtSymbol('editor.action.rename', 'Rename Symbol', 'id', 1)
+    expect(b.setSelection).toHaveBeenLastCalledWith({ startLineNumber: 1, startColumn: 24, endLineNumber: 1, endColumn: 24 })
+  })
+
   it('does not rename whatever is at column 1 when the symbol moved', async () => {
     const b = fakeEditor('/ws/b.ts', { lines: ['const other = 1'] })
     useEditors(b)

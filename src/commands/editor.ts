@@ -60,7 +60,13 @@ export async function runEditorActionAtSymbol(actionId: string, title: string, n
     info(`${title}: open a file in the editor first`)
     return
   }
-  const index = line >= 1 && line <= model.getLineCount() ? model.getLineContent(line).indexOf(name) : -1
+  // As a whole identifier: a plain substring search put `t` (in
+  // `const t = useT()`) inside `const`, where Monaco cannot rename.
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = line >= 1 && line <= model.getLineCount()
+    ? new RegExp(`(?<![\\w$])${escaped}(?![\\w$])`).exec(model.getLineContent(line))
+    : null
+  const index = match ? match.index : -1
   if (index < 0) {
     info(`${title}: ${name} is no longer on line ${line}`)
     return

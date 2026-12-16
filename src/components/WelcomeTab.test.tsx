@@ -153,3 +153,18 @@ describe('WelcomeTab', () => {
     expect(JSON.parse(localStorage.getItem('orion-editor-settings') || '{}')).toEqual({ fontSize: 19, minimap: false })
   })
 })
+
+describe('WelcomeTab keyboard access', () => {
+  afterEach(() => cleanup())
+
+  it('recent files are buttons', () => {
+    useRecentFilesStore.setState({
+      recentFiles: [{ path: '/w/src/app.ts', name: 'app.ts', timestamp: Date.now() }],
+    })
+    render(<WelcomeTab {...props} />)
+    const item = screen.getByTitle('/w/src/app.ts')
+    expect(item.tagName).toBe('BUTTON')
+    expect(item.getAttribute('type')).toBe('button')
+    expect(screen.getByRole('button', { name: /app\.ts/ })).toBe(item)
+  })
+})

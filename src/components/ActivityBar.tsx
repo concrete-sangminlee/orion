@@ -507,7 +507,8 @@ export default function ActivityBar({ activeView, onViewChange, onSettingsClick 
               onClick={() => onViewChange(view)}
               onContextMenu={(e) => handleContextMenu(e, view, label)}
               className="activity-bar-item relative flex items-center justify-center"
-              aria-label={label}
+              aria-label={badgeCount ? `${label} (${badgeCount})` : label}
+              aria-pressed={isActive}
               title="" /* prevent native tooltip, we render our own */
               style={{
                 width: 48,

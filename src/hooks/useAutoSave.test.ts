@@ -193,6 +193,8 @@ describe('useAutoSave', () => {
       return value
     })
 
+    // The refreshed file is open with unsaved edits, as it is when typed in.
+    useEditorStore.setState({ openFiles: [{ path: '/workspace/file-1.ts', name: 'file-1.ts', content: 'v1-updated', language: 'typescript', isModified: true, aiModified: false }] })
     const { result, unmount } = renderHook(() => useAutoSave())
 
     act(() => {
@@ -261,6 +263,18 @@ describe('recovery copies of discarded edits', () => {
       useEditorStore.getState().confirmCloseRequest()
     })
     expect(getRecoveryEntries().map((e) => e.path)).toEqual(['/workspace/b.ts'])
+  })
+
+  it('does not bring a buffer closed with Don\'t Save back when the typing pause ends', () => {
+    const { result } = renderHook(() => useAutoSave())
+    act(() => {
+      result.current.scheduleAutoSave('/workspace/a.ts', 'discard')
+      result.current.scheduleAutoSave('/workspace/a.ts', 'discard me')
+      useEditorStore.getState().closeFile('/workspace/a.ts')
+      useEditorStore.getState().confirmCloseRequest()
+    })
+    act(() => { vi.advanceTimersByTime(5000) })
+    expect(getRecoveryEntries().map((e) => e.path)).not.toContain('/workspace/a.ts')
   })
 
   it('keeps the copy the last session left when a clean tab of that file is closed', () => {

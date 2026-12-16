@@ -391,7 +391,9 @@ function injectStyles() {
       text-align: left;
       transition: all 0.12s ease;
       width: 100%;
+      margin: 0;
       font-family: inherit;
+      line-height: inherit;
       position: relative;
     }
     .owt-recent-item:hover {
@@ -1057,7 +1059,8 @@ function RecentSection() {
               {items.map((item) => {
                 const { icon: FileIcon, color } = getFileIcon(item.name)
                 return (
-                  <div
+                  <button
+                    type="button"
                     key={item.path}
                     className="owt-recent-item"
                     title={item.path}
@@ -1092,7 +1095,7 @@ function RecentSection() {
                     }}>
                       {formatTimestamp(item.timestamp)}
                     </span>
-                  </div>
+                  </button>
                 )
               })}
             </div>
