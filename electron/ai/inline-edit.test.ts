@@ -130,6 +130,20 @@ describe('createInlineEditor', () => {
     expect(options.systemPrompt).toBe(INLINE_EDIT_SYSTEM_PROMPT)
   })
 
+  it('refuses a selection that cuts a resident number in half, so neither half leaves unmasked', async () => {
+    const callModel = replying('x')
+    const result = await createInlineEditor({ callModel }).edit(request({ before: 'const id = "900101-12', code: '34568"\n', after: '' }))
+
+    expect(result).toEqual({ error: expect.stringContaining('starts or ends inside a 주민등록번호') })
+    expect(callModel).not.toHaveBeenCalled()
+  })
+
+  it('accepts a selection that holds a whole identifier (the gate masks it)', async () => {
+    const callModel = replying('x')
+    await createInlineEditor({ callModel }).edit(request({ before: 'const id = ', code: '"900101-1234568"\n', after: '' }))
+    expect(callModel).toHaveBeenCalledTimes(1)
+  })
+
   it('returns validation errors without calling a model', async () => {
     const callModel = replying('x')
     await expect(createInlineEditor({ callModel }).edit({ code: 'x' })).resolves.toEqual({ error: 'An instruction is required' })

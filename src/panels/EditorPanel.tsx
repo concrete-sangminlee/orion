@@ -1200,14 +1200,10 @@ export default function EditorPanel() {
       // The buffer this write saves, the save's own trim and format included.
       const writtenBuffer = bufferOf(file.path)
       useFileHistoryStore.getState().addSnapshot(targetPath, content, 'Saved')
-      if (targetPath !== file.path && !needsSaveLocation(file.path)) {
-        // Save As writes the new file in the encoding of the buffer's own file
-        // (UTF-16, BOM): unknown to the main process under the new name.
-        const result = await window.api.writeFile(targetPath, content, file.path)
-        if (!result?.success) throw new Error(result?.error || `Save ${name} failed`)
-      } else {
-        await writeFileChecked(targetPath, content, `Save ${name}`)
-      }
+      // Save As writes the new file in the encoding of the buffer's own file
+      // (UTF-16, BOM): unknown to the main process under the new name.
+      const encodingFrom = targetPath !== file.path && !needsSaveLocation(file.path) ? file.path : undefined
+      await writeFileChecked(targetPath, content, `Save ${name}`, encodingFrom)
       if (targetPath !== file.path) {
         renamePath(file.path, targetPath, language)
         setSplitFilePath((current) => (current === file.path ? targetPath : current))

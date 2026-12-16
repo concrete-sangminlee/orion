@@ -6,7 +6,7 @@
  * (ai-client.ts completeAI) with the model picked in the chat and no chat history.
  */
 import type { InlineEditRequest, InlineEditResult } from '../../shared/ipc-contract'
-import { headAtBoundary, tailAtBoundary } from '../../shared/pii'
+import { findPii, headAtBoundary, PII_LABELS, tailAtBoundary } from '../../shared/pii'
 import { completeAI, type AICompletion } from '../omo-bridge/ai-client'
 import { PrivacyBlockedError } from '../privacy/gate'
 import { handle } from '../ipc/typed-ipc'
@@ -57,6 +57,20 @@ export function normalizeInlineEditRequest(raw: unknown): Required<InlineEditReq
 }
 
 /** Appended to the chat's system prompt for this call only. */
+/**
+ * A personal identifier cut by the selection's edge, e.g. `900101-12` before
+ * the selection and `34567` inside it. The message puts a `<selection>` tag
+ * between the halves, so the privacy gate would see neither half as an
+ * identifier and send both; and masking it whole would put the placeholder on
+ * one side of the edge. The user is asked to select the whole value instead.
+ */
+export function identifierCutBySelection(request: Pick<InlineEditRequest, 'code'> & { before: string; after: string }): string | null {
+  const text = request.before + request.code + request.after
+  const edges = [request.before.length, request.before.length + request.code.length]
+  const cut = findPii(text).find((m) => edges.some((edge) => m.start < edge && edge < m.end))
+  return cut ? PII_LABELS[cut.kind] : null
+}
+
 export const INLINE_EDIT_SYSTEM_PROMPT = `This request comes from the editor's inline edit, not the chat. The user message is a file in which <selection> and </selection> mark the code to change, or <cursor/> marks where new code goes, followed by an instruction. Reply with ONLY the code that replaces the selection (or is inserted at the cursor), exactly as it should appear in the file: no explanation, no markdown fences, and nothing from outside the selection. Keep the surrounding indentation and code style.`
 
 export function buildInlineEditUserMessage(request: Required<InlineEditRequest>): string {
@@ -115,6 +129,10 @@ export function createInlineEditor(deps: InlineEditorDeps): InlineEditor {
         request = normalizeInlineEditRequest(rawRequest)
       } catch (err) {
         return { error: (err as Error).message }
+      }
+      const cutKind = identifierCutBySelection(request)
+      if (cutKind) {
+        return { error: `The selection starts or ends inside a ${cutKind}. Select all of it, or none of it, so it can be masked before it is sent.` }
       }
 
       inFlight.get(key)?.abort()
