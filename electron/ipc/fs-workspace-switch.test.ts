@@ -9,8 +9,8 @@ vi.mock('electron', () => ({ shell: {}, clipboard: {} }))
 vi.mock('./typed-ipc', () => ({
   handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler),
   listen: () => {},
+  emit: () => {},
 }))
-vi.mock('../filesystem/watcher', () => ({ startWatching: () => {}, stopWatching: () => {}, recordKnownContent: () => {} }))
 
 const { registerFilesystemHandlers } = await import('./filesystem')
 const { setProjectPath } = await import('../workspace/project-path')

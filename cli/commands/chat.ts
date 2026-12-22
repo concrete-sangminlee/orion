@@ -46,6 +46,8 @@ import {
   trackSession,
   type ChatSession,
 } from '../utils.js';
+import { createBackup } from '../backup.js';
+import { getPipelineOptions } from '../pipeline.js';
 import { renderMarkdown } from '../markdown.js';
 import {
   providerStatusList,
@@ -168,10 +170,20 @@ export async function chatCommand(): Promise<void> {
   const cfg = readConfig();
   if (cfg.provider) {
     const pref = available.find(p => p.provider === cfg.provider);
-    if (pref) {
-      activeProvider = pref.provider;
-      activeModel = pref.model;
+    if (!pref) {
+      // Falling back would send the conversation to a provider the user did
+      // not choose, e.g. to a paid cloud API because Ollama is not running.
+      const reason = providers.find(p => p.provider === cfg.provider)?.reason ?? 'Unknown provider';
+      console.log(errorDisplay(`The configured provider (${cfg.provider}) is not available: ${reason}`, [
+        cfg.provider === 'ollama' ? 'Start Ollama (ollama serve)' : 'Set its API key',
+        'Or choose another provider: orion config',
+      ]));
+      console.log();
+      process.exit(1);
+      return;
     }
+    activeProvider = pref.provider;
+    activeModel = pref.model;
   }
 
   // Show available providers with premium status display
@@ -522,7 +534,7 @@ ${colors.label('Model Shortcuts:')}
           console.log(`    ${colors.command(name.padEnd(18))} ${display.color(display.name.padEnd(8))} ${chalk.dim(info.model)}`);
         }
         // Show locally installed Ollama models
-        listOllamaModels().then(models => {
+        await listOllamaModels().then(models => {
           if (models.length > 0) {
             console.log(`\n${colors.label('  Installed Ollama Models:')}`);
             for (const m of models) {
@@ -538,7 +550,7 @@ ${colors.label('Model Shortcuts:')}
 
       case '/providers': {
         console.log(`\n${colors.label('  Provider Status:')}`);
-        getAvailableProviders().then(provs => {
+        await getAvailableProviders().then(provs => {
           for (const p of provs) {
             const display = getProviderDisplay(p.provider);
             const status = p.available ? chalk.green('\u25CF available') : chalk.red(`\u25CB ${p.reason || 'unavailable'}`);
@@ -595,7 +607,7 @@ ${colors.label('Model Shortcuts:')}
         const beforeCount = history.length;
         const beforeTokens = estimateTokens(history);
         const compactSpinner = startSpinner('Compacting conversation history...');
-        compactHistory(history).then(compacted => {
+        await compactHistory(history).then(compacted => {
           stopSpinner(compactSpinner, 'History compacted');
           history.length = 0;
           history.push(...compacted);
@@ -725,11 +737,16 @@ ${colors.label('Model Shortcuts:')}
         }
         const codeContent = matches[matches.length - 1][1];
         const resolvedWrite = path.resolve(writeTarget);
+        if (getPipelineOptions().dryRun) {
+          printInfo(`Dry run: would write ${codeContent.split('\n').length} lines to ${colors.file(resolvedWrite)}`);
+          prompt();
+          return true;
+        }
         try {
-          // Create backup if file exists
+          // One backup per write: a single <file>.bak lost the original on
+          // the second /write. `orion undo` restores these.
           if (fileExists(resolvedWrite)) {
-            const backupPath = resolvedWrite + '.bak';
-            fs.copyFileSync(resolvedWrite, backupPath);
+            const backupPath = createBackup(resolvedWrite);
             printInfo(`Backup created: ${chalk.dim(backupPath)}`);
           }
           writeFileContent(resolvedWrite, codeContent);
@@ -887,7 +904,7 @@ ${colors.label('Model Shortcuts:')}
           return true;
         }
         const spinner = startSpinner(`Fetching ${fetchUrlArg}...`);
-        fetchUrl(fetchUrlArg).then(result => {
+        await fetchUrl(fetchUrlArg).then(result => {
           stopSpinner(spinner);
           if (result.error) {
             printError(`Failed to fetch: ${result.error}`);
@@ -1009,7 +1026,7 @@ ${colors.label('Model Shortcuts:')}
             // Support {{selection}} placeholder - empty in interactive mode
             template = template.replace(/\{\{selection\}\}/g, '');
             printInfo(`Running custom command: ${colors.command('/' + customCmdName)}`);
-            processInput(template);
+            await processInput(template);
             return true;
           }
 
@@ -1139,11 +1156,19 @@ ${colors.label('Model Shortcuts:')}
   // Start
   prompt();
 
+  // One message at a time: a pasted block arrives as many lines at once, and
+  // concurrent requests mixed up the history and the replies.
+  let queue: Promise<void> = Promise.resolve();
   rl.on('line', (line: string) => {
-    processInput(line);
+    queue = queue.then(() => processInput(line)).catch((err: any) => {
+      printError(err?.message || String(err));
+    });
   });
 
-  rl.on('close', () => {
+  rl.on('close', async () => {
+    // Piped input closes right after its last line: answer it before leaving.
+    // On a terminal this is Ctrl+C or Ctrl+D, which must not wait.
+    if (!process.stdin.isTTY) await queue;
     // Auto-save on close (Ctrl+C, etc.)
     if (hasUnsavedMessages()) {
       try {

@@ -27,6 +27,66 @@ export function recordKnownContent(filePath: string, content: string | Buffer) {
   knownPaths.add(path.resolve(filePath))
 }
 
+/** Forget what `itemPath` (a file, or a folder and everything in it) held: it was deleted. */
+export function forgetKnownContent(itemPath: string): void {
+  const target = path.resolve(itemPath)
+  for (const key of [...knownPaths]) {
+    if (key !== target && !key.startsWith(target + path.sep)) continue
+    knownPaths.delete(key)
+    ownWrites.forget(key)
+  }
+}
+
+/** Whether `bytes`, just read from the file, are not what the editor last read or wrote there. */
+export function differsFromKnownContent(filePath: string, bytes: Buffer): boolean {
+  return !savesInFlight.has(path.resolve(filePath)) && ownWrites.has(filePath) && !ownWrites.isOwnWrite(filePath, bytes)
+}
+
+/**
+ * Whether the file changed on disk since the editor last read or wrote it, in
+ * a way the editor has not been told about. The watcher covers only the open
+ * workspace, minus generated folders, and reports a moment late, so a save
+ * checks this itself. False when the editor's version is not known, when the
+ * file is gone, and when it already holds `next`, the bytes about to be saved.
+ *
+ * The version found counts as known afterwards: the caller reports it, and
+ * the save the user then confirms goes through.
+ */
+export async function takeUnseenChange(filePath: string, next: Buffer): Promise<boolean> {
+  if (!ownWrites.has(filePath)) return false
+  let bytes: Buffer
+  try {
+    bytes = await fs.readFile(filePath)
+  } catch {
+    return false
+  }
+  if (!differsFromKnownContent(filePath, bytes)) return false
+  recordKnownContent(filePath, bytes)
+  return !bytes.equals(next)
+}
+
+/** Files being saved right now: whatever they hold meanwhile is the app's own doing. */
+const savesInFlight = new Set<string>()
+
+/** Run `write`, which saves `bytes` to `filePath`, keeping what the editor knows of the file right. */
+export async function trackSave(filePath: string, bytes: Buffer, write: () => Promise<void>): Promise<void> {
+  const key = path.resolve(filePath)
+  savesInFlight.add(key)
+  try {
+    await write()
+    recordKnownContent(filePath, bytes)
+  } catch (err) {
+    // The file holds whatever the attempt left, not what was to be saved.
+    // Otherwise the next attempt would take that for someone else's change.
+    const left = await fs.readFile(filePath).catch(() => null)
+    if (left) recordKnownContent(filePath, left)
+    else forgetKnownContent(filePath)
+    throw err
+  } finally {
+    savesInFlight.delete(key)
+  }
+}
+
 /**
  * Carry the known-content records of `oldPath` and everything under it over to
  * `newPath`, after a rename or move. Otherwise the watcher's 'add' events for
@@ -71,8 +131,8 @@ function sendDebouncedChange(
     pendingChanges.delete(normalized)
     if (changeType !== 'delete') {
       try {
-        // The file now holds exactly what the app saved: our own write.
-        if (ownWrites.isOwnWrite(filePath, await fs.readFile(filePath))) return
+        // The file now holds exactly what the app saved, or is being saved: our own write.
+        if (savesInFlight.has(path.resolve(filePath)) || ownWrites.isOwnWrite(filePath, await fs.readFile(filePath))) return
       } catch {
         // Unreadable (e.g. removed meanwhile): report the change.
       }

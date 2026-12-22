@@ -212,30 +212,35 @@ function scanEnvVars(files: string[]): Map<string, EnvVarUsage> {
 
 // ─── .env File Parser ────────────────────────────────────────────────────────
 
-function parseEnvFile(filePath: string): EnvEntry[] {
+export function parseEnvFile(filePath: string): EnvEntry[] {
   if (!fs.existsSync(filePath)) return [];
 
-  const content = fs.readFileSync(filePath, 'utf-8');
+  const lines = fs.readFileSync(filePath, 'utf-8').replace(/^\uFEFF/, '').split(/\r?\n/);
   const entries: EnvEntry[] = [];
 
-  for (const line of content.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    // Skip empty lines and comments
-    if (!trimmed || trimmed.startsWith('#')) continue;
+  // Values can span lines (PEM keys, JSON). Their later lines are skipped with
+  // the value: read as entries, they put parts of a secret in .env.example.
+  for (let i = 0; i < lines.length; i++) {
+    const match = lines[i].match(/^\s*(?:export\s+)?([A-Za-z_][\w.-]*)\s*=\s*(.*)$/);
+    if (!match) continue; // comment, blank line or anything else
+    const key = match[1];
+    let value = match[2].trim();
 
-    const eqIdx = trimmed.indexOf('=');
-    if (eqIdx === -1) continue;
-
-    const key = trimmed.substring(0, eqIdx).trim();
-    const value = trimmed.substring(eqIdx + 1).trim();
-
-    // Remove surrounding quotes
-    const cleanValue = value.replace(/^['"](.*)['"]$/, '$1');
+    const quoted = /^["'`]/.test(value)
+      ? [value, ...lines.slice(i + 1)].join('\n').match(/^(["'`])((?:\\[^]|(?!\1)[^])*)\1/)
+      : null;
+    if (quoted) {
+      value = quoted[2];
+      i += value.split('\n').length - 1;
+    } else if (value.includes('-----BEGIN') && !value.includes('-----END')) {
+      // An unquoted (or unterminated) key block: skip to its last line
+      while (i + 1 < lines.length && !lines[++i].includes('-----END')) { /* skip */ }
+    }
 
     entries.push({
       key,
-      value: cleanValue,
-      hasValue: cleanValue.length > 0,
+      value,
+      hasValue: value.length > 0,
     });
   }
 

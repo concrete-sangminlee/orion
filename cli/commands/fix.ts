@@ -59,8 +59,8 @@ export interface FixCommandOptions {
 }
 
 export async function fixCommand(filePath?: string, options?: FixCommandOptions): Promise<void> {
-  // Check for piped stdin data
-  const stdinData = await readStdin();
+  // Check for piped stdin data (a named target does not need it)
+  const stdinData = filePath ? null : await readStdin();
   const isStdinMode = !filePath && !!stdinData;
 
   let originalContent: string;

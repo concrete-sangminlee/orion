@@ -55,13 +55,13 @@ import {
   NVIDIA_BASE_URL,
   callAI,
   EXHAUSTED_NOTICE,
-  TRUNCATED_NOTICE,
   callAIStreaming,
   checkOllama,
   completeAI,
   resolveModel,
   setCustomPrompts,
 } from './ai-client'
+import { INTERRUPTED_NOTICE, TRUNCATED_NOTICE } from '../../shared/markdown-fences'
 import { DEFAULT_PRIVACY_SETTINGS, PrivacyBlockedError, createPrivacyGate, setPrivacyGate } from '../privacy/gate'
 
 const ALL_KEYS = { anthropic: 'sk-ant', openai: 'sk-oai', kimi: 'sk-kimi', gemini: 'gm-key', nvidia: 'nv-key' }
@@ -467,6 +467,24 @@ describe('completeAI', () => {
 
     sdk.openaiCreate.mockResolvedValue({ choices: [{ message: { content: '' }, finish_reason: 'length' }] })
     await expect(callAI('Kimi K3.1 Pro', 'q', ALL_KEYS, null)).resolves.toEqual({ content: EXHAUSTED_NOTICE, model: 'kimi-k3.1-pro' })
+  })
+
+  it('says when a streamed reply broke off, apart from the output cap', async () => {
+    const streaming = (...finish: Array<string | null>) => (async function* () {
+      for (const finish_reason of finish) yield { choices: [{ delta: { content: 'x' }, finish_reason }] }
+    })()
+    const ask = () => callAIStreaming('Kimi K3.1 Pro', 'q', ALL_KEYS, null, () => {}).then((r) => r?.content)
+    sdk.openaiCreate.mockResolvedValue(streaming(null, null))
+    expect(await ask()).toBe('xx' + INTERRUPTED_NOTICE)
+    sdk.openaiCreate.mockResolvedValue(streaming(null, 'content_filter'))
+    expect(await ask()).toBe('xx' + INTERRUPTED_NOTICE)
+    sdk.openaiCreate.mockResolvedValue(streaming(null, 'length'))
+    expect(await ask()).toBe('xx' + TRUNCATED_NOTICE)
+    sdk.openaiCreate.mockResolvedValue(streaming(null, 'stop'))
+    expect(await ask()).toBe('xx')
+
+    sdk.openaiCreate.mockResolvedValue({ choices: [{ message: { content: 'half' }, finish_reason: 'content_filter' }] })
+    await expect(completeAI('Kimi K3.1 Pro', 'q', ALL_KEYS, null)).resolves.toEqual({ content: 'half', truncated: true })
   })
 
   it('returns an empty completion as empty, while the chat still shows its notice', async () => {

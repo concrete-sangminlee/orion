@@ -12,10 +12,8 @@ vi.mock('./typed-ipc', () => ({
   listen: () => {},
   emit: () => {},
 }))
-vi.mock('../filesystem/watcher', () => ({
-  startWatching: () => {},
-  stopWatching: () => {},
-  recordKnownContent: () => {},
+vi.mock('../filesystem/watcher', async (original) => ({
+  ...await original<typeof import('../filesystem/watcher')>(),
   moveKnownContent,
 }))
 

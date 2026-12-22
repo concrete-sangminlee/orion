@@ -30,8 +30,8 @@ Use simple language. Be thorough but not verbose.
 Format using markdown for readability.`;
 
 export async function explainCommand(filePath?: string): Promise<void> {
-  // Check for piped stdin data
-  const stdinData = await readStdin();
+  // Check for piped stdin data (a named target does not need it)
+  const stdinData = filePath ? null : await readStdin();
 
   let userMessage: string;
 

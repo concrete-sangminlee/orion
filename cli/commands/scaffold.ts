@@ -153,6 +153,11 @@ function generatePackageJson(opts: ScaffoldOptions): string {
     devDependencies: {} as Record<string, string>,
   };
 
+  // The entry file is .js when TypeScript was declined.
+  const ext = opts.typescript ? 'ts' : 'js';
+  // These templates are written, and compiled, as ES modules.
+  if (['react', 'vue', 'svelte', 'express', 'fastify'].includes(opts.template)) pkg.type = 'module';
+
   switch (opts.template) {
     case 'react':
       pkg.scripts = {
@@ -173,7 +178,7 @@ function generatePackageJson(opts: ScaffoldOptions): string {
     case 'next':
       pkg.scripts = { dev: 'next dev', build: 'next build', start: 'next start', lint: 'next lint' };
       pkg.dependencies = { next: '^14.2.0', react: '^18.3.0', 'react-dom': '^18.3.0' };
-      pkg.devDependencies = { eslint: '^9.0.0', 'eslint-config-next': '^14.2.0' };
+      pkg.devDependencies = { eslint: '^8.57.0', 'eslint-config-next': '^14.2.0' };
       if (opts.typescript) {
         pkg.devDependencies['typescript'] = '^5.5.0';
         pkg.devDependencies['@types/node'] = '^20.0.0';
@@ -193,7 +198,7 @@ function generatePackageJson(opts: ScaffoldOptions): string {
 
     case 'svelte':
       pkg.scripts = { dev: 'vite dev', build: 'vite build', preview: 'vite preview' };
-      pkg.devDependencies = { '@sveltejs/kit': '^2.5.0', svelte: '^4.2.0', vite: '^5.4.0' };
+      pkg.devDependencies = { '@sveltejs/adapter-auto': '^3.2.0', '@sveltejs/kit': '^2.5.0', '@sveltejs/vite-plugin-svelte': '^3.1.0', svelte: '^4.2.0', vite: '^5.4.0' };
       if (opts.typescript) {
         pkg.devDependencies['typescript'] = '^5.5.0';
         pkg.devDependencies['svelte-check'] = '^3.8.0';
@@ -201,7 +206,7 @@ function generatePackageJson(opts: ScaffoldOptions): string {
       break;
 
     case 'express':
-      pkg.scripts = { dev: 'tsx watch src/index.ts', build: 'tsc', start: 'node dist/index.js', lint: 'eslint src/' };
+      pkg.scripts = { dev: `tsx watch src/index.${ext}`, build: 'tsc', start: 'node dist/index.js', lint: 'eslint src/' };
       pkg.dependencies = { express: '^4.19.0', cors: '^2.8.5', helmet: '^7.1.0', 'express-validator': '^7.0.0' };
       pkg.devDependencies = { tsx: '^4.15.0', eslint: '^9.0.0' };
       if (opts.typescript) {
@@ -213,7 +218,7 @@ function generatePackageJson(opts: ScaffoldOptions): string {
       break;
 
     case 'fastify':
-      pkg.scripts = { dev: 'tsx watch src/index.ts', build: 'tsc', start: 'node dist/index.js' };
+      pkg.scripts = { dev: `tsx watch src/index.${ext}`, build: 'tsc', start: 'node dist/index.js' };
       pkg.dependencies = { fastify: '^4.28.0', '@fastify/cors': '^9.0.0', '@fastify/swagger': '^8.14.0' };
       pkg.devDependencies = { tsx: '^4.15.0' };
       if (opts.typescript) {
@@ -224,9 +229,15 @@ function generatePackageJson(opts: ScaffoldOptions): string {
 
     case 'nestjs':
       pkg.scripts = { dev: 'nest start --watch', build: 'nest build', start: 'node dist/main.js', lint: 'eslint src/' };
-      pkg.dependencies = { '@nestjs/core': '^10.3.0', '@nestjs/common': '^10.3.0', '@nestjs/platform-express': '^10.3.0', 'reflect-metadata': '^0.2.0', rxjs: '^7.8.0' };
+      pkg.dependencies = { '@nestjs/core': '^10.3.0', '@nestjs/common': '^10.3.0', '@nestjs/platform-express': '^10.3.0', 'class-transformer': '^0.5.1', 'class-validator': '^0.14.1', 'reflect-metadata': '^0.2.0', rxjs: '^7.8.0' };
       pkg.devDependencies = { '@nestjs/cli': '^10.3.0', '@nestjs/schematics': '^10.1.0', typescript: '^5.5.0', '@types/node': '^20.0.0' };
       break;
+  }
+
+  if (!opts.typescript && ['express', 'fastify'].includes(opts.template)) {
+    // Nothing to compile
+    delete pkg.scripts.build;
+    pkg.scripts.start = 'node src/index.js';
   }
 
   if (opts.testing && tpl.language !== 'python' && tpl.language !== 'go' && tpl.language !== 'rust') {
@@ -240,7 +251,13 @@ function generatePackageJson(opts: ScaffoldOptions): string {
 
 function generateTsConfig(opts: ScaffoldOptions): string {
   const tpl = TEMPLATES[opts.template];
-  if (!opts.typescript || !tpl || !['typescript', 'javascript'].includes(tpl.language)) return '';
+  // NestJS is always written in TypeScript.
+  if ((!opts.typescript && opts.template !== 'nestjs') || !tpl || !['typescript', 'javascript'].includes(tpl.language)) return '';
+
+  if (opts.template === 'svelte') {
+    // SvelteKit generates the paths and file list on `vite dev`.
+    return JSON.stringify({ extends: './.svelte-kit/tsconfig.json', compilerOptions: { strict: true, skipLibCheck: true } }, null, 2);
+  }
 
   const base: Record<string, any> = {
     compilerOptions: {
@@ -270,6 +287,9 @@ function generateTsConfig(opts: ScaffoldOptions): string {
   }
 
   if (opts.template === 'nestjs') {
+    // Nest runs the compiled files as CommonJS.
+    base.compilerOptions.module = 'CommonJS';
+    base.compilerOptions.moduleResolution = 'node';
     base.compilerOptions.emitDecoratorMetadata = true;
     base.compilerOptions.experimentalDecorators = true;
   }
@@ -582,7 +602,7 @@ use std::net::SocketAddr;
 
 #[tokio::main]
 async fn main() {
-    tracing_subscriber::init();
+    tracing_subscriber::fmt::init();
 
     let app = Router::new()
         .route("/health", get(health))
@@ -615,9 +635,205 @@ async fn root() -> Json<Value> {
   }
 }
 
+/** The files the entry file needs before the printed next steps work. */
+function generateSupportFiles(opts: ScaffoldOptions): { filename: string; content: string }[] {
+  const ext = opts.typescript ? 'ts' : 'js';
+  const tsx = opts.typescript ? 'tsx' : 'jsx';
+
+  const indexHtml = (mountId: string, script: string) => ({
+    filename: 'index.html',
+    content: `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${opts.projectName}</title>
+  </head>
+  <body>
+    <div id="${mountId}"></div>
+    <script type="module" src="/${script}"></script>
+  </body>
+</html>
+`,
+  });
+  const viteConfig = (importLine: string, plugin: string) => ({
+    filename: `vite.config.${ext}`,
+    content: `import { defineConfig } from 'vite';
+${importLine}
+
+export default defineConfig({
+  plugins: [${plugin}],
+});
+`,
+  });
+
+  switch (opts.template) {
+    case 'react':
+      return [
+        indexHtml('root', `src/main.${tsx}`),
+        viteConfig("import react from '@vitejs/plugin-react';", 'react()'),
+        {
+          filename: `src/main.${tsx}`,
+          content: `import React from 'react';
+import { createRoot } from 'react-dom/client';
+import App from './App';
+
+createRoot(document.getElementById('root')${opts.typescript ? '!' : ''}).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>
+);
+`,
+        },
+      ];
+
+    case 'next':
+      return [{
+        filename: `app/layout.${tsx}`,
+        content: `export const metadata = {
+  title: '${opts.projectName}',
+};
+
+export default function RootLayout({ children }${opts.typescript ? ': { children: React.ReactNode }' : ''}) {
+  return (
+    <html lang="en">
+      <body>{children}</body>
+    </html>
+  );
+}
+`,
+      }];
+
+    case 'vue':
+      return [
+        indexHtml('app', `src/main.${ext}`),
+        viteConfig("import vue from '@vitejs/plugin-vue';", 'vue()'),
+        {
+          filename: `src/main.${ext}`,
+          content: `import { createApp } from 'vue';
+import App from './App.vue';
+
+createApp(App).mount('#app');
+`,
+        },
+      ];
+
+    case 'svelte':
+      return [
+        viteConfig("import { sveltekit } from '@sveltejs/kit/vite';", 'sveltekit()'),
+        {
+          filename: 'svelte.config.js',
+          content: `import adapter from '@sveltejs/adapter-auto';
+import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+
+export default {
+  preprocess: vitePreprocess(),
+  kit: {
+    adapter: adapter(),
+  },
+};
+`,
+        },
+        {
+          filename: 'src/app.html',
+          content: `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>${opts.projectName}</title>
+    %sveltekit.head%
+  </head>
+  <body>
+    <div style="display: contents">%sveltekit.body%</div>
+  </body>
+</html>
+`,
+        },
+      ];
+
+    case 'nestjs':
+      return [
+        {
+          filename: 'src/app.module.ts',
+          content: `import { Module } from '@nestjs/common';
+import { AppController } from './app.controller';
+
+@Module({
+  controllers: [AppController],
+})
+export class AppModule {}
+`,
+        },
+        {
+          filename: 'src/app.controller.ts',
+          content: `import { Controller, Get } from '@nestjs/common';
+
+@Controller()
+export class AppController {
+  @Get()
+  root() {
+    return { message: 'Welcome to ${opts.projectName} API' };
+  }
+
+  @Get('health')
+  health() {
+    return { status: 'ok' };
+  }
+}
+`,
+        },
+      ];
+
+    case 'python-flask':
+      return [{
+        filename: 'app/routes/__init__.py',
+        content: `"""API routes."""
+
+from flask import Blueprint
+
+api_bp = Blueprint("api", __name__)
+
+
+@api_bp.route("/")
+def index():
+    """Root API endpoint."""
+    return {"message": "Welcome to ${opts.projectName} API"}
+`,
+      }];
+
+    case 'python-fastapi':
+      return [{ filename: 'app/__init__.py', content: '' }];
+
+    default:
+      return [];
+  }
+}
+
+/** The commands that install and start the project, for the README and the summary. */
+function nextStepCommands(template: string): [install: string, run: string] {
+  switch (TEMPLATES[template].language) {
+    case 'python':
+      return ['pip install -r requirements.txt', template === 'python-flask'
+        ? 'python -m flask --app app run --debug'
+        : 'python -m uvicorn app.main:app --reload'];
+    case 'go':
+      return ['go mod tidy', 'go run .'];
+    case 'rust':
+      return ['cargo build', 'cargo run'];
+    default:
+      return ['npm install', 'npm run dev'];
+  }
+}
+
 function generateReadme(opts: ScaffoldOptions): string {
   const tpl = TEMPLATES[opts.template];
   if (!tpl) return '';
+
+  const sourceFiles = [generateEntryFile(opts), ...generateSupportFiles(opts)].map(file => file.filename).sort();
+  const langConfig = generateLanguageConfig(opts);
+  sourceFiles.push(langConfig ? langConfig.filename : 'package.json');
+  if (generateTsConfig(opts)) sourceFiles.push('tsconfig.json');
 
   return `# ${opts.projectName}
 
@@ -635,14 +851,14 @@ ${opts.cicd ? '- **CI/CD:** GitHub Actions' : ''}
 
 \`\`\`bash
 cd ${opts.projectName}
-${tpl.language === 'python' ? 'pip install -r requirements.txt\npython -m app' : tpl.language === 'go' ? 'go mod tidy\ngo run .' : tpl.language === 'rust' ? 'cargo build\ncargo run' : 'npm install\nnpm run dev'}
+${nextStepCommands(opts.template).join('\n')}
 \`\`\`
 
 ## Project Structure
 
 \`\`\`
 ${opts.projectName}/
-${tpl.language === 'python' ? '├── app/\n│   ├── __init__.py\n│   ├── main.py\n│   └── routes/\n├── tests/\n├── requirements.txt' : tpl.language === 'go' ? '├── main.go\n├── handlers/\n├── models/\n├── go.mod' : tpl.language === 'rust' ? '├── src/\n│   └── main.rs\n├── Cargo.toml' : '├── src/\n│   └── index.' + (opts.typescript ? 'ts' : 'js') + '\n├── package.json\n├── tsconfig.json'}
+${sourceFiles.map(file => `├── ${file}`).join('\n')}
 ├── .orion/
 │   └── context.md
 └── README.md
@@ -670,7 +886,9 @@ COPY . .
 
 EXPOSE 8000
 
-CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ${opts.template === 'python-flask'
+  ? '["python", "-m", "flask", "--app", "app", "run", "--host", "0.0.0.0", "--port", "8000"]'
+  : '["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]'}
 `;
   }
 
@@ -713,8 +931,7 @@ CMD ["./${opts.projectName}"]
   }
 
   // Node.js-based projects
-  if (tpl.category === 'frontend' || tpl.category === 'fullstack') {
-    return `FROM node:20-alpine AS builder
+  const nodeBuilder = `FROM node:20-alpine AS builder
 
 WORKDIR /app
 COPY package*.json ./
@@ -722,7 +939,27 @@ RUN npm ci
 
 COPY . .
 RUN npm run build
+`;
 
+  if (opts.template === 'react' || opts.template === 'vue') {
+    return `${nodeBuilder}
+FROM nginx:alpine
+COPY --from=builder /app/dist /usr/share/nginx/html
+
+EXPOSE 80
+`;
+  }
+
+  if (opts.template === 'svelte') {
+    return `${nodeBuilder}
+EXPOSE 3000
+
+CMD ["npm", "run", "preview", "--", "--host", "0.0.0.0", "--port", "3000"]
+`;
+  }
+
+  if (tpl.category === 'frontend' || tpl.category === 'fullstack') {
+    return `${nodeBuilder}
 FROM node:20-alpine
 WORKDIR /app
 COPY --from=builder /app/.next ./.next
@@ -735,17 +972,18 @@ CMD ["npm", "start"]
 `;
   }
 
-  return `FROM node:20-alpine
+  const compiled = opts.typescript || opts.template === 'nestjs';
+  return `${compiled ? `${nodeBuilder}\n` : ''}FROM node:20-alpine
 
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci --production
+RUN npm ci --omit=dev
 
-COPY dist ./dist
+${compiled ? 'COPY --from=builder /app/dist ./dist' : 'COPY src ./src'}
 
 EXPOSE 3000
 
-CMD ["node", "dist/index.js"]
+CMD ["npm", "start"]
 `;
 }
 
@@ -1022,6 +1260,11 @@ function writeScaffoldFiles(opts: ScaffoldOptions): string[] {
   const entry = generateEntryFile(opts);
   writeFileContent(path.join(projectDir, entry.filename), entry.content);
   createdFiles.push(entry.filename);
+
+  for (const file of generateSupportFiles(opts)) {
+    writeFileContent(path.join(projectDir, file.filename), file.content);
+    createdFiles.push(file.filename);
+  }
 
   // README
   const readme = generateReadme(opts);
@@ -1331,23 +1574,13 @@ export async function scaffoldCommand(
   console.log(`  ${palette.dim('Next steps:')}`);
   console.log(`    ${palette.dim('1.')} ${colors.command(`cd ${opts.projectName}`)}`);
 
-  if (['typescript', 'javascript'].includes(tpl.language)) {
-    console.log(`    ${palette.dim('2.')} ${colors.command('npm install')}`);
-    console.log(`    ${palette.dim('3.')} ${colors.command('npm run dev')}`);
-  } else if (tpl.language === 'python') {
-    console.log(`    ${palette.dim('2.')} ${colors.command('pip install -r requirements.txt')}`);
-    console.log(`    ${palette.dim('3.')} ${colors.command('python -m uvicorn app.main:app --reload')}`);
-  } else if (tpl.language === 'go') {
-    console.log(`    ${palette.dim('2.')} ${colors.command('go mod tidy')}`);
-    console.log(`    ${palette.dim('3.')} ${colors.command('go run .')}`);
-  } else if (tpl.language === 'rust') {
-    console.log(`    ${palette.dim('2.')} ${colors.command('cargo build')}`);
-    console.log(`    ${palette.dim('3.')} ${colors.command('cargo run')}`);
-  }
+  const [installCommand, startCommand] = nextStepCommands(opts.template);
+  console.log(`    ${palette.dim('2.')} ${colors.command(installCommand)}`);
+  console.log(`    ${palette.dim('3.')} ${colors.command(startCommand)}`);
 
   console.log();
-  console.log(`    ${palette.dim('Orion AI:')} ${colors.command(`orion review ${opts.projectName}/`)} to review the code`);
-  console.log(`    ${palette.dim('Orion AI:')} ${colors.command(`orion edit ${opts.projectName}/`)} to customize with AI`);
+  console.log(`    ${palette.dim('Orion AI:')} ${colors.command(`cd ${opts.projectName} && orion review`)} to review the code`);
+  console.log(`    ${palette.dim('Orion AI:')} ${colors.command(`orion edit ${opts.projectName}/${generateEntryFile(opts).filename}`)} to customize with AI`);
   console.log();
 
   jsonOutput('scaffold', {

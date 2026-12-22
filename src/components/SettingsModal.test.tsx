@@ -196,6 +196,53 @@ describe('About links', () => {
   })
 })
 
+describe('typed number settings', () => {
+  /** Type `text` one key at a time, each key acting on what the field shows by then. */
+  const type = (input: HTMLInputElement, text: string) => {
+    fireEvent.change(input, { target: { value: '' } })
+    for (const key of text) fireEvent.change(input, { target: { value: input.value + key } })
+  }
+  const field = (name: string) => screen.getByRole('spinbutton', { name }) as HTMLInputElement
+
+  it.each([
+    ['AI / Models', 'Completion Delay', '500', SETTINGS_STORAGE_KEYS.ai, 'completionDelay'],
+    ['Terminal', 'Scrollback', '25000', SETTINGS_STORAGE_KEYS.terminal, 'scrollback'],
+  ])('%s > %s can be typed through values below its minimum', async (category, name, text, key, setting) => {
+    await openSettings()
+    await tab(category)
+    type(field(name), text)
+    expect(field(name).value).toBe(text)
+    await click(screen.getByRole('button', { name: 'Save' }))
+    expect(stored(key)[setting]).toBe(Number(text))
+  })
+
+  it('are clamped to their range on leaving the field, and restored when emptied', async () => {
+    await openSettings()
+    await tab('AI / Models')
+    type(field('Completion Delay'), '9999')
+    fireEvent.blur(field('Completion Delay'))
+    expect(field('Completion Delay').value).toBe('3000')
+    type(field('Completion Delay'), '7')
+    fireEvent.keyDown(field('Completion Delay'), { key: 'Enter' })
+    expect(field('Completion Delay').value).toBe('50')
+    type(field('Completion Delay'), '')
+    fireEvent.blur(field('Completion Delay'))
+    expect(field('Completion Delay').value).toBe('50')
+  })
+})
+
+describe('theme code preview', () => {
+  it('shows the sample code, coloured, without any markup in it', async () => {
+    await openSettings()
+    await tab('Appearance')
+    const line = (n: number) => screen.getByText('preview.tsx').parentElement!.nextElementSibling!.children[n - 1].children[1]
+    expect(line(1).textContent).toBe("import { useState } from 'react'")
+    expect(line(9).textContent).toBe('// Fetch user data from API')
+    expect(line(18).textContent).toBe('  return <div onClick={() => setCount(c => c + 1)}>{msg}</div>')
+    expect([...line(1).children].map((span) => span.textContent)).toEqual(['import', 'useState', 'from', "'react'"])
+  })
+})
+
 describe('theme hover preview', () => {
   it('is undone when Settings closes while a theme card is hovered', async () => {
     const { useThemeStore } = await import('@/store/theme')

@@ -1,8 +1,10 @@
-import type { Dirent } from 'fs'
+import { randomBytes } from 'crypto'
+import { constants, type Dirent } from 'fs'
 import fs from 'fs/promises'
 import path from 'path'
 import type { FileNode } from '../../shared/types'
 import { decodeText, encodeText, MAX_EDITABLE_FILE_BYTES, UnsupportedTextFileError, type TextEncoding } from './text-encoding'
+import { isSaveTempFile, SAVE_TEMP_PREFIX, SAVE_TEMP_SUFFIX } from './watch-rules'
 
 // Hidden at every depth. Build output (dist, out, …) is listed like any
 // folder: hiding it made a folder the user created named "dist" vanish.
@@ -104,9 +106,65 @@ export function encodeFileContent(filePath: string, content: string, encodingFro
   return encodeText(content, encoding)
 }
 
+/**
+ * Save `bytes` to `filePath`. An existing file is replaced in one step: writing
+ * in place empties it first, so a crash, power loss or full disk during a save
+ * lost the old text along with the new.
+ */
 export async function writeFileBytes(filePath: string, bytes: Buffer): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true })
+  if (await replaceFile(filePath, bytes)) return
   await fs.writeFile(filePath, bytes)
+}
+
+/** The disk cannot take the new bytes: writing in place would then lose the old ones too. */
+const DISK_WRITE_ERRORS = new Set(['ENOSPC', 'EDQUOT', 'EIO', 'EFBIG'])
+
+/**
+ * Write `bytes` to a temporary file beside `filePath` and rename it over the
+ * file. False, with the file untouched, when that is not possible or would
+ * change more than the content, so the caller writes in place.
+ */
+async function replaceFile(filePath: string, bytes: Buffer): Promise<boolean> {
+  let target: string
+  let original: Awaited<ReturnType<typeof fs.stat>>
+  try {
+    // Through a symlink: the rename must replace the file, not the link.
+    target = await fs.realpath(filePath)
+    original = await fs.stat(target)
+    // A rename would also replace a read-only file, which a save must refuse.
+    await fs.access(target, constants.W_OK)
+  } catch {
+    return false // Not there yet, or not writable: the in-place write creates it or reports why.
+  }
+  // Other names of a hard-linked file would keep the old content.
+  if (!original.isFile() || original.nlink > 1) return false
+
+  const temp = path.join(path.dirname(target), `${SAVE_TEMP_PREFIX}${randomBytes(6).toString('hex')}${SAVE_TEMP_SUFFIX}`)
+  let created = false
+  try {
+    // Private until it has the original's mode.
+    const file = await fs.open(temp, 'wx', 0o600)
+    created = true
+    try {
+      const own = await file.stat()
+      if (own.uid !== original.uid || own.gid !== original.gid) await file.chown(original.uid, original.gid)
+      await file.chmod(original.mode & 0o7777)
+      await file.writeFile(bytes)
+      // On disk before the rename, or a power loss could leave the new name empty.
+      await file.sync()
+    } finally {
+      await file.close()
+    }
+    await fs.rename(temp, target)
+    return true
+  } catch (err) {
+    if (created) await fs.rm(temp, { force: true }).catch(() => {})
+    if (DISK_WRITE_ERRORS.has((err as NodeJS.ErrnoException).code ?? '')) throw err
+    // No rights in the folder, the owner cannot be kept, another program holds
+    // the file open (Windows), a bind mount, ...
+    return false
+  }
 }
 
 export async function writeFileContent(filePath: string, content: string): Promise<void> {
@@ -246,7 +304,7 @@ export async function buildFileTree(dirPath: string, isRoot = true, ancestors: R
   }
 
   // Siblings are read a few at a time rather than one by one.
-  const listed = entries.filter((entry) => !IGNORED.has(entry.name))
+  const listed = entries.filter((entry) => !IGNORED.has(entry.name) && !isSaveTempFile(entry.name))
   for (let i = 0; i < listed.length; i += TREE_SIBLING_CONCURRENCY) {
     nodes.push(...await Promise.all(listed.slice(i, i + TREE_SIBLING_CONCURRENCY).map(toNode)))
   }

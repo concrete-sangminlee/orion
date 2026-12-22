@@ -21,16 +21,17 @@ function normalizePathInput(value: unknown, label: string): string {
     throw new WorkspacePathAccessError(`Invalid ${label}: expected a string`)
   }
 
-  const trimmed = value.trim()
-  if (!trimmed) {
+  if (!value.trim()) {
     throw new WorkspacePathAccessError(`Invalid ${label}: empty path`)
   }
 
-  if (CONTROL_CHARACTER_RE.test(trimmed)) {
+  if (CONTROL_CHARACTER_RE.test(value)) {
     throw new WorkspacePathAccessError(`Invalid ${label}: control characters are not allowed`)
   }
 
-  return trimmed
+  // Not trimmed: `notes ` and `notes` are different files on macOS and Linux,
+  // and deleting or saving the first acted on the second.
+  return value
 }
 
 async function realpathIfPresent(targetPath: string): Promise<string | null> {

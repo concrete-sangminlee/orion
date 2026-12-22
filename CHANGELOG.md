@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- Personal-data masking covers the whole email, phone or account number when part of it is one of your custom terms, and a type you turned off no longer hides one that is on.
+- `orion chat` stops with the reason when the configured provider is unavailable, instead of sending the conversation to another provider; `orion session resume` uses the provider and model the session was created with.
+- `orion env` no longer copies parts of multi-line secrets into `.env.example`.
 - Inline edit refuses a selection that starts or ends inside a personal identifier (e.g. half of a resident registration number before the selection, half inside it): the `<selection>` tag between the halves hid both from masking, so both were sent as written.
 - Client-data masking: two different values that share their digits (for example `kim2024@naver.com` and `lee2024@daum.net`, or passports `M12345678` and `S12345678`) got the same placeholder, so the AI's reply could put one person's value where the other's belonged. Each value now gets its own placeholder.
 - Client-data masking: the same number written two ways (`010-1234-5678` and `01012345678`, a card number with spaces and with dashes) shared one placeholder and the reply restored both as the first spelling. Each spelling is now restored exactly as written.
@@ -81,6 +84,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CodeLens reference counts read each open file once.** They copied and scanned every open model again for each definition in the file; each model's identifier counts are now computed once and kept until it changes.
 
 ### Fixed
+- Saving replaces the file in one step, so a crash or a full disk during a save no longer loses the old text.
+- Saving, auto-save and Apply no longer overwrite a file that changed on disk without asking, including files outside the open folder.
+- Tabs from a folder opened through a symlink can still be saved after switching to another folder.
+- If an item cannot be moved to the trash, Orion asks before deleting it permanently.
+- A slow regular expression in Search no longer freezes the app; the search stops with a message.
+- Opening a second folder while a large one is still loading no longer switches back to the first.
+- Files whose names begin or end with a space are opened, saved and deleted correctly.
+- The chat sends the active file's content, the editor selection and the cursor line; it showed the file as "Attached" but sent only its imports and signatures. A long file is sent around the cursor and marked as a part.
+- A chat reply that was cut off or stopped inside a code block can no longer be applied to a file, and its notice is shown outside the code. A reply that breaks off (lost connection, content filter) says it is incomplete.
+- Applying code from the chat keeps the file's line endings and final newline.
+- "Insert code" on a chat message inserts the code whatever the block's language label, never the text between two blocks; code blocks containing shorter fences are shown whole.
+- Files attached to a chat question are sent up to 60,000 characters (it was 3,000, silently), and are sent again by Regenerate and Edit.
+- Enter while composing a Korean, Japanese or Chinese character no longer sends the chat message or submits the search, replace or file name box early.
+- Reloading or closing the window stops AI replies still in progress, so they no longer use up tokens unseen.
+- Replace in Files no longer replaces the previous search's matches when the query, options or file filters changed first; changing an option searches again.
+- Search results and the replace preview show the right text for regular expressions with groups.
+- Renaming a self-closing tag such as `<div />` no longer renames its parent's closing tag.
+- The Outline and breadcrumbs no longer list function calls as methods.
+- Emmet no longer offers HTML for expressions such as `i*2`, `a+b` or `user.name` in JavaScript and TypeScript code; it supports climbing several levels (`^^`) and numbering in classes and ids (`li.item$*3`).
+- "Emmet: Wrap with Abbreviation" works, from the editor's context menu or Shift+Alt+W, and keeps the selected text exactly as it was.
+- Closing the file shown in the split pane closes the split instead of leaving the editor at half width.
+- Side, chat and bottom panels follow the pointer when dragged slowly instead of sticking at snap points.
+- Completion Delay and Scrollback can be typed normally in Settings, Reset Zoom returns to the font size chosen there, and the theme preview shows its sample code correctly.
+- Imported VS Code snippets are available in every language of their scope, not only the first.
+- `orion undo` respects `--dry-run`, and in a copied or moved project restores files there instead of in the original.
+- `/write` in `orion chat` keeps a separate backup for every write, restorable with `orion undo`, and respects `--dry-run`.
+- `orion chat` answers pasted or piped lines one at a time, and finishes answering piped input before exiting.
+- CLI commands wait up to 30 seconds for slow piped input, and `orion review` no longer reviews the whole directory when that input is late or empty.
+- `orion learn` backs up the existing `patterns.md` and no longer replaces it with a cut-off or empty reply.
+- `orion security` lists critical findings first instead of last.
+- `orion scaffold` templates include every file they need to start, and the printed commands, README and Dockerfile match the template.
 - Renaming a folder no longer shows a false "changed on disk" banner on the modified tabs inside it, and their auto-save keeps working.
 - Renaming a file to the name of a file that is still open in a tab is refused with a message, instead of leaving two tabs on one path where saving the old one overwrote the renamed file.
 - Renaming a file with unsaved edits no longer recreates the old file when an auto-save lands during the rename.
@@ -277,6 +311,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `CHANGELOG.md` and `SECURITY.md` are now shipped in the published npm tarball via the `files` manifest.
 
 ### Changed
+- Dependencies: Electron 45.8, Vite 8.4.4, the Anthropic and OpenAI SDKs, inquirer 15 and others. `plist` is overridden to 5.x, which fixes uncontrolled recursion in its binary parser (GHSA-rwwr-mcmf-whxp).
 - **TypeScript 5.9 → 6.0** (the newest typescript-eslint supports; TypeScript 7 is not yet supported by it). `baseUrl`, deprecated in 6.0 and removed in 7.0, is gone: `paths` are relative to each tsconfig. TypeScript 6 no longer includes every `@types` package, so each project names what it uses (`node`, plus `vite/client` for the renderer); the CLI had been getting Node's types only through another package's reference.
 - **Monaco 0.52 → 0.58.** Its new `exports` map moved the worker entry points (`monaco-editor/editor/editor.worker`, `monaco-editor/language/*/…worker`) and the TypeScript, CSS and JSON language APIs (top-level `typescript`, `css`, `json` instead of `languages.typescript` etc., which are now stubs); `freeInlineCompletions` is `disposeInlineCompletions`. `@monaco-editor/react` 4.7 still imports Monaco's types from the old `editor.api` path, so `tsconfig.json` maps it, or every Monaco type it exposes would be `any`. The smoke test now checks that the editor's TypeScript and JSON settings reach those services.
 - **Anthropic SDK 0.78 → 1.16** (CLI and app). SDK 1.x sends API version 2026-10-21, which rejects `temperature`, `top_p` and `top_k` on every model, so Claude requests no longer carry the configured temperature (before, only older models such as Sonnet 4.6 and Haiku 4.5 got it; Claude 4.7 and later already ignored it). The temperature setting now applies to OpenAI and Ollama, and `orion config` says so. The SDK sends the API key as `Authorization: Bearer` instead of `X-Api-Key`: a proxy or gateway in front of the API that reads `X-Api-Key` needs updating.

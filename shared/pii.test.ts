@@ -246,3 +246,21 @@ describe('performance', () => {
     expect(kinds(`${'x'.repeat(10_000)} hong@example.com`)).toEqual(['email:hong@example.com'])
   })
 })
+
+describe('identifiers that overlap a custom term', () => {
+  it.each([
+    ['담당자 hong.gildong@acme.co.kr', ['acme'], '담당자 [이메일-1]'],
+    ['담당자 kim2024@naver.com', ['kim'], '담당자 [이메일-1]'],
+    ['acme 010-1234-5678', ['acme 010'], '[전화번호-1]'],
+    ['고객 kim@a.co 님', ['고객 kim@a.co 님'], '[지정어-1]'],
+  ])('%s', (text, customTerms, masked) => {
+    const vault = new PiiVault()
+    const result = maskPii(text, vault, { customTerms })
+    expect(result.text).toBe(masked)
+    expect(restorePii(result.text, vault)).toBe(text)
+  })
+
+  it('a kind that is off does not hide one that is on', () => {
+    expect(maskPii('국민은행 110-12-34567', new PiiVault(), { kinds: new Set(['account']) }).text).toBe('국민은행 [계좌번호-1]')
+  })
+})

@@ -153,14 +153,6 @@ const bottomConstraints: ResizerConstraints = {
   snapPoints: BOTTOM_PANEL_SNAP_POINTS, snapThreshold: 5,
 }
 
-const applySnap = (value: number, c: ResizerConstraints): number => {
-  if (!c.snapPoints) return value
-  for (const sp of c.snapPoints) {
-    if (Math.abs(value - sp) <= (c.snapThreshold ?? 5)) return sp
-  }
-  return value
-}
-
 export default function App() {
   const [splashDone, setSplashDone] = useState(false)
   const [activeView, setActiveView] = useState<PanelView>('explorer')
@@ -349,6 +341,7 @@ export default function App() {
   const openWorkspacePath = useCallback(async (folderPath: string, successMessage?: string) => {
     try {
       const tree = await window.api.openWorkspace(folderPath)
+      if (!tree) return false // A folder opened after this one is already shown.
       await applyWorkspaceTree(folderPath, tree, successMessage)
       return true
     } catch (err) {
@@ -400,6 +393,7 @@ export default function App() {
         try {
           // Try to read as directory first
           const tree = await window.api.openWorkspace(filePath)
+          if (!tree) return // A folder opened after this one is already shown.
           await applyWorkspaceTree(filePath, tree, `Opened folder: ${droppedFile.name}`)
           return
         } catch {
@@ -456,6 +450,7 @@ export default function App() {
     }
   }, [applyWorkspaceTree])
 
+  // The Resizer snaps; snapping each of its steps here again pulled a slow drag back.
   const handleSideResize = useCallback((delta: number) => {
     setSidePanelWidth((w) => {
       const raw = w + delta
@@ -464,8 +459,7 @@ export default function App() {
         setSidebarVisible(false)
         return DEFAULT_SIDE_PANEL_WIDTH
       }
-      const snapped = applySnap(raw, sideConstraints)
-      return Math.min(SIDE_PANEL_MAX, Math.max(SIDE_PANEL_MIN, snapped))
+      return Math.min(SIDE_PANEL_MAX, raw)
     })
   }, [])
   const handleRightResize = useCallback((delta: number) => {
@@ -475,8 +469,7 @@ export default function App() {
         setChatVisible(false)
         return DEFAULT_RIGHT_PANEL_WIDTH
       }
-      const snapped = applySnap(raw, rightConstraints)
-      return Math.min(RIGHT_PANEL_MAX, Math.max(RIGHT_PANEL_MIN, snapped))
+      return Math.min(RIGHT_PANEL_MAX, raw)
     })
   }, [])
   const handleBottomResize = useCallback((delta: number) => {
@@ -486,8 +479,7 @@ export default function App() {
         setBottomVisible(false)
         return DEFAULT_BOTTOM_PANEL_HEIGHT
       }
-      const snapped = applySnap(raw, bottomConstraints)
-      return Math.min(BOTTOM_PANEL_MAX, Math.max(BOTTOM_PANEL_MIN, snapped))
+      return Math.min(BOTTOM_PANEL_MAX, raw)
     })
   }, [])
 
@@ -1040,6 +1032,7 @@ export default function App() {
             <Resizer
               direction="vertical"
               onResize={handleBottomResize}
+              invert
               currentSize={bottomPanelHeight}
               constraints={bottomConstraints}
               onCollapse={() => setBottomVisible(false)}
@@ -1072,6 +1065,7 @@ export default function App() {
             <Resizer
               direction="horizontal"
               onResize={handleRightResize}
+              invert
               currentSize={rightPanelWidth}
               constraints={rightConstraints}
               onCollapse={() => setChatVisible(false)}

@@ -338,7 +338,7 @@ async function performSave(filePath: string, content: string) {
   try {
     // Take auto-save snapshot (throttled to 5 min intervals in the store)
     useFileHistoryStore.getState().addSnapshot(filePath, content, 'Auto-saved')
-    await writeFileChecked(filePath, content, 'Auto-save')
+    await writeFileChecked(filePath, content, 'Auto-save', { onConflict: 'fail' })
     saveSucceeded(filePath)
     // Edits typed while the write was in flight are still unsaved.
     const current = useEditorStore.getState().openFiles.find((f) => f.path === filePath)
@@ -363,7 +363,7 @@ async function saveAllModified() {
   await Promise.all(
     modified.map(async (f) => {
       try {
-        await writeFileChecked(f.path, f.content, `Auto-save ${f.name}`)
+        await writeFileChecked(f.path, f.content, `Auto-save ${f.name}`, { onConflict: 'fail' })
         saveSucceeded(f.path)
         // Edits typed while the write was in flight are still unsaved.
         if (useEditorStore.getState().openFiles.find((o) => o.path === f.path)?.content !== f.content) return

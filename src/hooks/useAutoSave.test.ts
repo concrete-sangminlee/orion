@@ -78,6 +78,21 @@ describe('useAutoSave', () => {
     expect(apiWrite).not.toHaveBeenCalled()
   })
 
+  it('stops when the main process finds the file changed on disk', async () => {
+    const { result } = renderHook(() => useAutoSave())
+    const apiWrite = (globalThis as unknown as { api: { writeFile: ReturnType<typeof vi.fn> } }).api.writeFile
+    apiWrite.mockResolvedValue({ success: false, conflict: true, error: 'changed' })
+    const confirm = vi.spyOn(window, 'confirm')
+    for (const edit of ['one', 'two']) {
+      act(() => result.current.scheduleAutoSave('/workspace/a.ts', edit))
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    }
+    expect(apiWrite).toHaveBeenCalledTimes(1)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(useEditorStore.getState().openFiles[0]).toMatchObject({ hasExternalChange: true, isModified: true })
+    confirm.mockRestore()
+  })
+
   it('keeps an untitled buffer for an explicit Save As instead of writing a relative path', async () => {
     openModifiedFiles('untitled-1700000000000')
     const { result } = renderHook(() => useAutoSave())

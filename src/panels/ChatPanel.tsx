@@ -21,6 +21,9 @@ import { getCurrentContext, buildSystemPrompt, getContextSummary, type CodeConte
 import { getLanguageId } from '@/utils/fileTypes'
 import { ipcErrorMessage, writeFileChecked } from '@/utils/ipcResult'
 import { confirmOverwriteIfChangedOnDisk, needsSaveLocation } from '@/utils/saveGuards'
+import { activeCodeEditor } from '@/commands/editor'
+import { isImeComposing } from '@/utils/ime'
+import { fenced, fencedBlocks, isFenceOpening, readFencedBlock, REPLY_NOTICES } from '@shared/markdown-fences'
 import { REVIEW_PROMPT } from '@/documents/commands'
 
 /* ── Model definitions ─────────────────────────────────── */
@@ -79,18 +82,17 @@ export function renderMarkdown(text: string): ReactNode[] {
     const line = lines[i]
 
     // Fenced code blocks
-    if (line.trimStart().startsWith('```')) {
-      const lang = line.trimStart().slice(3).trim()
-      const codeLines: string[] = []
-      i++
-      while (i < lines.length && !lines[i].trimStart().startsWith('```')) {
-        codeLines.push(lines[i])
-        i++
-      }
-      i++ // skip closing ```
+    const fence = readFencedBlock(lines, i)
+    if (fence) {
+      // A reply cut off inside a block carries the cut-off notice in the
+      // block; it is about the reply, not part of the code.
+      const notice = fence.closed ? undefined : REPLY_NOTICES.find((n) => fence.code.endsWith(n))
+      const code = notice ? fence.code.slice(0, -notice.length) : fence.code
       blocks.push(
-        <CodeBlock key={blockKey++} language={lang} code={codeLines.join('\n')} />
+        <CodeBlock key={blockKey++} language={fence.language} code={code} complete={fence.closed} />
       )
+      if (notice) blocks.push(...renderMarkdown(notice.trim()).map((node) => <div key={blockKey++}>{node}</div>))
+      i = fence.next
       continue
     }
 
@@ -193,7 +195,7 @@ export function renderMarkdown(text: string): ReactNode[] {
     while (
       i < lines.length &&
       lines[i].trim() !== '' &&
-      !lines[i].trimStart().startsWith('```') &&
+      !isFenceOpening(lines[i]) &&
       !HEADING_RE.test(lines[i]) &&
       !/^[\s]*[-*]\s/.test(lines[i]) &&
       !/^\d+\.\s/.test(lines[i])
@@ -320,7 +322,36 @@ export function openCodeInNewTab(code: string, language: string): void {
   })
 }
 
-function CodeBlock({ language, code }: { language: string; code: string }) {
+/** Most of an attached file that is sent. Long enough for ordinary sources, short enough for the models' context. */
+export const ATTACHED_FILE_MAX_CHARS = 60_000
+
+/** An attached file as the model receives it. A file sent in part says so, or the model takes the rest for missing. */
+function attachedFileText(name: string, content: string | undefined): string {
+  if (content === undefined) return `[File: ${name}]\n(content unavailable)`
+  if (content.length <= ATTACHED_FILE_MAX_CHARS) return `[File: ${name}]\n${fenced(content)}`
+  return `[File: ${name}, first ${ATTACHED_FILE_MAX_CHARS} of ${content.length} characters; the rest is not included]\n${fenced(content.slice(0, ATTACHED_FILE_MAX_CHARS))}`
+}
+
+/** Selection and cursor of the active file's editor, read when a question is sent. */
+function editorPlace(): { selectionText: string | null; cursorLine: number | null } {
+  const editor = activeCodeEditor()
+  const selection = editor?.getSelection()
+  return {
+    selectionText: (selection && !selection.isEmpty() && editor?.getModel()?.getValueInRange(selection)) || null,
+    // The context counts lines from 0.
+    cursorLine: selection ? selection.positionLineNumber - 1 : null,
+  }
+}
+
+/** `code` with the line endings and final newline of the file it replaces. */
+export function matchFileFormat(code: string, original: string): string {
+  let text = code.replace(/\r\n/g, '\n')
+  if (original.endsWith('\n') && !text.endsWith('\n')) text += '\n'
+  return original.includes('\r\n') ? text.replace(/\n/g, '\r\n') : text
+}
+
+/** `complete` is false for a block that never closed: the reply was stopped or cut off, or is still arriving. */
+function CodeBlock({ language, code, complete }: { language: string; code: string; complete: boolean }) {
   const [copied, setCopied] = useState(false)
   const [applied, setApplied] = useState(false)
   const [showDiffPreview, setShowDiffPreview] = useState(false)
@@ -350,13 +381,14 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
     const filename = file.name || file.path.split(/[\\/]/).pop() || file.path
     // Writing over a version that changed on disk needs the same consent as Save.
     if (!needsSaveLocation(file.path) && !confirmOverwriteIfChangedOnDisk(file)) return
-    editor.updateFileContent(file.path, code)
+    const content = matchFileFormat(code, file.content)
+    editor.updateFileContent(file.path, content)
     if (needsSaveLocation(file.path)) {
       // An untitled buffer has no file yet; Save asks where it goes.
       addToast({ type: 'success', message: `Code applied to ${filename} (not saved yet)` })
     } else {
       try {
-        await writeFileChecked(file.path, code, 'Apply code')
+        await writeFileChecked(file.path, content, 'Apply code')
       } catch (err: unknown) {
         // The buffer keeps the applied code and stays marked unsaved.
         addToast({ type: 'error', message: err instanceof Error ? err.message : 'Failed to apply code' })
@@ -364,7 +396,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
       }
       // Edits typed while the write was in flight are still unsaved.
       const now = useEditorStore.getState().openFiles.find((f) => f.path === file.path)
-      if (now?.content === code) useEditorStore.getState().markSaved(file.path)
+      if (now?.content === content) useEditorStore.getState().markSaved(file.path)
       addToast({ type: 'success', message: `Code applied to ${filename}` })
     }
     setApplied(true)
@@ -447,14 +479,16 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
         <div className="flex items-center gap-0.5">
           <button
             onClick={handleApplyClick}
+            disabled={!complete}
             className="flex items-center gap-1 transition-colors duration-100"
-            title="Apply code to active file (shows diff preview)"
+            title={complete ? 'Apply code to active file (shows diff preview)' : 'This code is incomplete, so it cannot replace the file'}
             style={{
               fontSize: 10,
               color: applied ? 'var(--accent-green)' : 'var(--accent)',
               background: 'transparent',
               border: 'none',
-              cursor: 'pointer',
+              cursor: complete ? 'pointer' : 'not-allowed',
+              opacity: complete ? 1 : 0.45,
               padding: '3px 8px',
               borderRadius: 4,
             }}
@@ -542,7 +576,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
       {/* Diff preview panel */}
       {showDiffPreview && (() => {
         const currentContent = previewContent
-        const currentLines = currentContent.split('\n')
+        const currentLines = currentContent.split(/\r?\n/)
         const newLines = code.split('\n')
         return (
           <div style={{
@@ -868,13 +902,12 @@ function MessageBubble({
       addToast({ type: 'error', message: 'No file open to insert code' })
       return
     }
-    const codeBlockRegex = /```[\w]*\n([\s\S]*?)```/g
-    const matches = [...message.content.matchAll(codeBlockRegex)]
-    if (matches.length === 0) {
-      addToast({ type: 'info', message: 'No code blocks found in message' })
+    const blocks = fencedBlocks(message.content).filter((block) => block.closed)
+    if (blocks.length === 0) {
+      addToast({ type: 'info', message: 'No complete code blocks found in message' })
       return
     }
-    const allCode = matches.map((m) => m[1].trim()).join('\n\n')
+    const allCode = blocks.map((block) => block.code).join('\n\n')
     window.dispatchEvent(
       new CustomEvent('orion:insert-at-cursor', {
         detail: { code: allCode, filePath: activeFilePath },
@@ -1188,6 +1221,7 @@ function MessageBubble({
                   value={editContent}
                   onChange={(e) => setEditContent(e.target.value)}
                   onKeyDown={(e) => {
+                    if (isImeComposing(e)) return
                     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSubmitEdit() }
                     if (e.key === 'Escape') handleCancelEdit()
                   }}
@@ -2199,11 +2233,11 @@ export default function ChatPanel() {
   const activeFile = openFiles.find((f) => f.path === activeFilePath)
 
   const [includeContext, setIncludeContext] = useState(true)
-  const [selectionText, setSelectionText] = useState<string | null>(null)
   const [codeContext, setCodeContext] = useState<CodeContext | null>(null)
   const [contextSummary, setContextSummary] = useState<string | null>(null)
+  const [contextTokens, setContextTokens] = useState(0)
 
-  // Refresh code context when active file or selection changes
+  // Refresh the shown context when the active file changes (what is sent is built at send time)
   useEffect(() => {
     if (!includeContext) {
       setCodeContext(null)
@@ -2213,12 +2247,13 @@ export default function ChatPanel() {
     // `openFiles` changes with every keystroke in the editor; building the
     // context parses the file's imports, so wait for typing to pause.
     const timer = setTimeout(() => {
-      const ctx = getCurrentContext({ selectionText })
+      const ctx = getCurrentContext()
       setCodeContext(ctx)
+      setContextTokens(Math.ceil(buildSystemPrompt(ctx).length / 4))
       setContextSummary(getContextSummary(ctx))
     }, 300)
     return () => clearTimeout(timer)
-  }, [activeFilePath, selectionText, includeContext, openFiles])
+  }, [activeFilePath, includeContext, openFiles])
   const [showMentionDropdown, setShowMentionDropdown] = useState(false)
   const [mentionQuery, setMentionQuery] = useState('')
   const [mentionedFiles, setMentionedFiles] = useState<string[]>([])
@@ -2249,23 +2284,6 @@ export default function ChatPanel() {
       c.command.includes(slashQuery.toLowerCase()) || c.label.toLowerCase().includes(slashQuery.toLowerCase())
     )
   }, [slashQuery, SLASH_COMMANDS])
-
-  // Listen for selection context from editor
-  useEffect(() => {
-    const handler = (e: Event) => {
-      const detail = (e as CustomEvent<{ text: string }>).detail
-      if (detail?.text) {
-        setSelectionText(detail.text)
-      }
-    }
-    window.addEventListener('orion:selection-for-chat', handler)
-    return () => window.removeEventListener('orion:selection-for-chat', handler)
-  }, [])
-
-  // Clear selection when active file changes
-  useEffect(() => {
-    setSelectionText(null)
-  }, [activeFilePath])
 
   // Close mention dropdown on outside click
   useEffect(() => {
@@ -2329,7 +2347,7 @@ export default function ChatPanel() {
   const turnSystemPrompt = (): string | undefined => {
     const custom = systemPrompt.trim()
     if (!includeContext) return custom || undefined
-    const built = buildSystemPrompt(getCurrentContext({ selectionText }))
+    const built = buildSystemPrompt(getCurrentContext(editorPlace()))
     return custom ? `${built}\n\n--- User custom instructions ---\n${custom}` : built
   }
 
@@ -2342,24 +2360,28 @@ export default function ChatPanel() {
     const mentionedFileContents = mentionedFiles
       .map((path) => openFiles.find((f) => f.path === path))
       .filter(Boolean)
-      .map((f) => `[Referenced file: ${f!.name}]\n\`\`\`${f!.language}\n${f!.content}\n\`\`\``)
+      .map((f) => `[Referenced file: ${f!.name}]\n${fenced(f!.content, f!.language)}`)
       .join('\n\n')
     const attachedFileContents = attachedFiles
-      .map((f) => `[File: ${f.name}]\n\`\`\`\n${f.content?.substring(0, 3000) || '(content unavailable)'}\n\`\`\``)
+      .map((f) => attachedFileText(f.name, f.content))
       .join('\n\n')
     const extraFileContext = [mentionedFileContents, attachedFileContents].filter(Boolean).join('\n\n')
 
     // A turn is already waiting for its reply: keep the draft.
     const sent = sendTurn({
       text: userText,
-      ...(extraFileContext ? { prompt: `${extraFileContext}\n\nUser question: ${userText}` } : {}),
+      ...(extraFileContext ? { attachments: extraFileContext } : {}),
       systemPrompt: turnSystemPrompt(),
     })
     if (!sent) return
+    for (const file of attachedFiles) {
+      if ((file.content?.length ?? 0) > ATTACHED_FILE_MAX_CHARS) {
+        addToast({ type: 'warning', message: `${file.name} is long: only its first ${ATTACHED_FILE_MAX_CHARS.toLocaleString()} characters were sent` })
+      }
+    }
     setInput('')
     setMentionedFiles([])
     setAttachedFiles([])
-    setSelectionText(null)
     // Reset textarea height
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto'
@@ -2437,6 +2459,7 @@ export default function ChatPanel() {
   }, [createConversation, loadMessages, addToast])
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (isImeComposing(e)) return
     if (showMentionDropdown && allMentionResults.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
@@ -2964,7 +2987,7 @@ export default function ChatPanel() {
                   }}
                   title="Estimated tokens in context"
                 >
-                  ~{Math.ceil((activeFile.content?.length || 0) / 4).toLocaleString()} ctx tokens
+                  ~{contextTokens.toLocaleString()} ctx tokens
                 </span>
               )}
 
@@ -3024,39 +3047,6 @@ export default function ChatPanel() {
                 <Star size={7} style={{ opacity: 0.6 }} aria-label="Active file" />
               </span>
 
-              {/* Selection indicator */}
-              {selectionText && (
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 3,
-                    fontSize: 9,
-                    padding: '1px 6px',
-                    borderRadius: 10,
-                    background: 'rgba(188,140,255,0.1)',
-                    color: 'var(--accent-purple)',
-                    border: '1px solid rgba(188,140,255,0.2)',
-                  }}
-                >
-                  <TextCursorInput size={8} />
-                  Selection ({selectionText.split('\n').length} lines)
-                  <button
-                    onClick={() => setSelectionText(null)}
-                    style={{
-                      background: 'transparent',
-                      border: 'none',
-                      cursor: 'pointer',
-                      color: 'var(--accent-purple)',
-                      padding: 0,
-                      display: 'flex',
-                      alignItems: 'center',
-                    }}
-                  >
-                    <X size={8} />
-                  </button>
-                </span>
-              )}
 
               {/* Related file chips from imports */}
               {codeContext?.relatedFiles.slice(0, 4).map((f) => (

@@ -10,7 +10,7 @@ import * as os from 'os';
 import chalk from 'chalk';
 import inquirer from 'inquirer';
 import { getPipelineOptions } from '../pipeline.js';
-import { streamChat, type AIMessage, getProviderInfo } from '../ai-client.js';
+import { streamChat, type AIMessage, type AIProvider, getProviderInfo } from '../ai-client.js';
 import {
   colors,
   printInfo,
@@ -196,6 +196,13 @@ async function resumeSession(name: string): Promise<void> {
     process.exit(1);
   }
 
+  // A session created while no provider was available has none recorded yet.
+  if (!session.model || session.model === 'none') {
+    const providerInfo = await getProviderInfo();
+    session.provider = providerInfo.provider;
+    session.model = providerInfo.model;
+  }
+
   trackSession();
 
   console.log(commandHeader(`Session: ${session.name}`, [
@@ -304,7 +311,9 @@ async function resumeSession(name: string): Promise<void> {
         onError(error: Error) {
           stopSpinner(spinner, error.message, false);
         },
-      });
+        // The provider shown above, not whatever the config says today: a
+        // session held with a local model must not go to a cloud API.
+      }, session.provider as AIProvider, session.model === 'none' ? undefined : session.model);
 
       // Add assistant message to history
       session.messages.push({ role: 'assistant', content: fullResponse });

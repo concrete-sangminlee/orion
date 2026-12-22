@@ -1,5 +1,6 @@
 import { useEditorStore } from '@/store/editor'
 import type { OpenFile } from '@shared/types'
+import { fenced } from '@shared/markdown-fences'
 
 /* ── Types ────────────────────────────────────────────── */
 
@@ -82,6 +83,10 @@ interface CachedContext<T> {
 
 const DEFAULT_TOKEN_BUDGET = 8000
 const CHARS_PER_TOKEN_ESTIMATE = 4
+/** Labels a type definition found in the active file itself. */
+const IN_FILE_TYPE_LABEL = 'Type definition'
+/** Share of the token budget the active file itself may take. */
+const ACTIVE_FILE_SHARE = 0.75
 
 const PRIORITY_WEIGHTS: Record<ContextPriority, number> = {
   'current-selection': 0.40,
@@ -165,6 +170,41 @@ function truncateToTokenBudget(text: string, maxTokens: number): string {
   const truncated = text.substring(0, maxChars)
   const lastNewline = truncated.lastIndexOf('\n')
   return (lastNewline > 0 ? truncated.substring(0, lastNewline) : truncated) + '\n// ... (truncated to fit token budget)'
+}
+
+/**
+ * The active file for the prompt: whole when it fits, else the lines around
+ * the cursor. A part says which lines it is, so the model does not take it for
+ * the file.
+ */
+export function activeFileExcerpt(content: string, cursorLine: number | null, maxTokens: number): { label: string; text: string; whole: boolean } {
+  const maxChars = maxTokens * CHARS_PER_TOKEN_ESTIMATE
+  if (content.length <= maxChars) return { label: 'Current file content', text: content, whole: true }
+  const lines = content.split('\n')
+  const center = Math.min(Math.max(cursorLine ?? 0, 0), lines.length - 1)
+  let start = center
+  let end = center + 1
+  let used = lines[center].length
+  // Grow a line at a time in both directions; past an end of the file, or a
+  // line that does not fit, the other side gets the rest.
+  let up = true
+  let down = true
+  while (up || down) {
+    if (up) {
+      up = start > 0 && used + lines[start - 1].length + 1 <= maxChars
+      if (up) used += lines[--start].length + 1
+    }
+    if (down) {
+      down = end < lines.length && used + lines[end].length + 1 <= maxChars
+      if (down) used += lines[end++].length + 1
+    }
+  }
+  return {
+    label: `Part of the current file (lines ${start + 1}-${end} of ${lines.length}; the file is too long to include whole)`,
+    // Only a single line longer than the budget is still over it.
+    text: lines.slice(start, end).join('\n').slice(0, maxChars),
+    whole: false,
+  }
 }
 
 /* ── Import parsing ───────────────────────────────────── */
@@ -800,7 +840,7 @@ export function buildSmartContextChunks(
   for (const typeDef of typeDefs) {
     chunks.push(scoreContextChunk({
       source: 'type-definitions',
-      label: 'Type definition',
+      label: IN_FILE_TYPE_LABEL,
       content: typeDef,
       estimatedTokens: estimateTokens(typeDef),
       relevanceScore: 0.8,
@@ -1135,7 +1175,7 @@ export function getCurrentContext(options?: {
   const content = activeFile?.content || null
   const language = activeFile?.language || (activeFilePath ? extToLanguage(activeFilePath) : null)
   const selectionText = options?.selectionText || null
-  const cursorLine = options?.cursorLine || null
+  const cursorLine = options?.cursorLine ?? null
 
   // Extract surrounding lines around cursor
   let surroundingLines: string | null = null
@@ -1320,7 +1360,19 @@ export function buildSystemPrompt(context: CodeContext, tokenBudget?: number): s
       parts.push('Current selection: none')
     }
 
-    const typeChunks = grouped.get('type-definitions')
+    if (context.cursorLine !== null) {
+      parts.push(`(The cursor is on line ${context.cursorLine + 1}.)`)
+    }
+
+    const file = activeFileExcerpt(
+      context.activeFileContent,
+      context.cursorLine,
+      Math.floor(budget.total * ACTIVE_FILE_SHARE),
+    )
+    parts.push(`\n${file.label}:\n${fenced(file.text, context.activeFileLanguage || '')}`)
+
+    // With the whole file above, only what comes from other files adds anything.
+    const typeChunks = grouped.get('type-definitions')?.filter((c) => !file.whole || c.label !== IN_FILE_TYPE_LABEL)
     if (typeChunks && typeChunks.length > 0) {
       parts.push('\nRelevant type definitions:')
       let remainingTypeTokens = budget.allocations['type-definitions']
@@ -1332,7 +1384,7 @@ export function buildSystemPrompt(context: CodeContext, tokenBudget?: number): s
       }
     }
 
-    const importChunks = grouped.get('imports-and-types')
+    const importChunks = file.whole ? undefined : grouped.get('imports-and-types')
     if (importChunks && importChunks.length > 0) {
       parts.push('\nImports:')
       for (const chunk of importChunks) {
@@ -1341,7 +1393,7 @@ export function buildSystemPrompt(context: CodeContext, tokenBudget?: number): s
       }
     }
 
-    const outlineChunks = grouped.get('file-outline')
+    const outlineChunks = file.whole ? undefined : grouped.get('file-outline')
     if (outlineChunks && outlineChunks.length > 0) {
       parts.push('\nFile structure:')
       for (const chunk of outlineChunks) {
@@ -1350,7 +1402,7 @@ export function buildSystemPrompt(context: CodeContext, tokenBudget?: number): s
       }
     }
 
-    const editChunks = grouped.get('recent-edits')
+    const editChunks = file.whole ? undefined : grouped.get('recent-edits')
     if (editChunks && editChunks.length > 0) {
       parts.push('\nRecent edit regions:')
       for (const chunk of editChunks) {

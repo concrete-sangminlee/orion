@@ -60,6 +60,11 @@ const LANGUAGE_ALIASES: Record<string, string[]> = {
   yaml: ['yaml', 'yml'],
 }
 
+/** The Snippet Manager's language for `id`; an id it has no alias for stays as it is. */
+function canonicalLanguage(id: string): string {
+  return Object.keys(LANGUAGE_ALIASES).find((language) => LANGUAGE_ALIASES[language].includes(id)) ?? id
+}
+
 let _nextId = 1
 function genId(): string {
   return `snippet_${Date.now()}_${_nextId++}`
@@ -1456,24 +1461,25 @@ function parseVSCodeFormat(data: VSCodeSnippetFormat, defaultLanguage: string = 
     // The file is untrusted: skip entries the manager could not render.
     if (prefixes.length === 0 || typeof body !== 'string' || !body) continue
 
-    // Parse scope to language — VS Code uses comma-separated scope
-    let language = defaultLanguage
-    if (typeof entry.scope === 'string' && entry.scope) {
-      const scopeParts = entry.scope.split(',').map((s) => s.trim().toLowerCase())
-      // Use first scope as language
-      if (scopeParts.length > 0 && scopeParts[0]) {
-        language = scopeParts[0]
-      }
-    }
+    // VS Code's scope lists every language the snippet is for; a snippet here
+    // has one, so each language in the scope gets its own copy.
+    const scopes = typeof entry.scope === 'string'
+      ? entry.scope.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
+      : []
+    const languages = new Set(scopes.length > 0 ? scopes.map(canonicalLanguage) : [defaultLanguage])
+    // TypeScript files are offered the JavaScript snippets as well.
+    if (languages.has('javascript')) languages.delete('typescript')
 
-    for (const prefix of prefixes) {
-      result.push({
-        name,
-        prefix,
-        body,
-        description: typeof entry.description === 'string' && entry.description ? entry.description : name,
-        language,
-      })
+    for (const language of languages) {
+      for (const prefix of prefixes) {
+        result.push({
+          name,
+          prefix,
+          body,
+          description: typeof entry.description === 'string' && entry.description ? entry.description : name,
+          language,
+        })
+      }
     }
   }
   return result

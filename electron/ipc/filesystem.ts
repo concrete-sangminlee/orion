@@ -14,14 +14,24 @@ import {
   buildFileTree,
   detectLanguage,
 } from '../filesystem/operations'
-import { startWatching, stopWatching, recordKnownContent, moveKnownContent } from '../filesystem/watcher'
+import {
+  startWatching,
+  stopWatching,
+  recordKnownContent,
+  moveKnownContent,
+  forgetKnownContent,
+  differsFromKnownContent,
+  takeUnseenChange,
+  trackSave,
+} from '../filesystem/watcher'
+import { createRegexMatcher, matchLines, type RegexMatcher } from './search-matcher'
 import { setProjectPath } from '../workspace/project-path'
 import { resolveActiveWorkspacePath, resolveWorkspaceRootPath, WorkspacePathAccessError } from './workspace-path-guard'
 import { grantFileAccess, isGrantedFile, isMissingGrantedFile } from '../workspace/granted-files'
 import { grantWorkspaceRoot, isGrantedWorkspaceRoot } from '../workspace/granted-roots'
 import { rememberSessionFile, resolveSessionFile } from '../workspace/session-files'
 import { isSafeRevealPath } from '../../shared/path-safety'
-import { handle, listen } from './typed-ipc'
+import { emit, handle, listen } from './typed-ipc'
 
 /** Workspace search skips files larger than this, and binaries (a NUL byte in the first 8 KB). */
 export const SEARCH_MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -75,7 +85,7 @@ function startSearchFor(sender: WebContents | undefined): AbortSignal {
 async function resolveEditableFilePath(filePath: unknown): Promise<string> {
   try {
     const safe = await resolveActiveWorkspacePath(filePath, 'file path')
-    rememberSessionFile(filePath as string, safe)
+    rememberSessionFile(safe)
     return safe
   } catch (err) {
     if (err instanceof WorkspacePathAccessError && isGrantedFile(filePath)) {
@@ -97,18 +107,26 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
   // Rejects on failure. It used to resolve with `{ content: '' }`, and since
   // every caller handles errors with try/catch, an unreadable file was opened
   // as an empty buffer that a subsequent save could write back.
-  handle(IPC.FS_READ_FILE, async (_event, filePath: unknown) => {
+  handle(IPC.FS_READ_FILE, async (event, filePath: unknown) => {
     const safeFilePath = await resolveEditableFilePath(filePath)
     // Also rejects for binary files and text that is not UTF-8/UTF-16: showing
     // those as mangled text let a save destroy the original bytes.
     const { content, binary, bytes } = await readFileForEditor(safeFilePath)
-    if (bytes) recordKnownContent(safeFilePath, bytes)
+    if (bytes) {
+      // Changed since the editor last had it, outside what the watcher covers.
+      // The reader may not be the file's tab (an AI prompt quoting it, say),
+      // and this version now counts as known, so the tab has to be told here.
+      if (differsFromKnownContent(safeFilePath, bytes)) {
+        emit(event.sender, IPC.FS_EXTERNAL_CHANGE, { path: (filePath as string).replace(/\\/g, '/'), type: 'change' })
+      }
+      recordKnownContent(safeFilePath, bytes)
+    }
     return binary
       ? { content, language: 'plaintext', binary: true }
       : { content, language: detectLanguage(safeFilePath) }
   })
 
-  handle(IPC.FS_WRITE_FILE, async (_event, filePath: unknown, content: unknown, encodingFrom?: unknown) => {
+  handle(IPC.FS_WRITE_FILE, async (_event, filePath: unknown, content: unknown, encodingFrom?: unknown, force?: unknown) => {
     try {
       if (typeof content !== 'string') {
         return { success: false, error: 'Invalid file content: expected a string' }
@@ -121,11 +139,11 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
         : await resolveEditableFilePath(encodingFrom).catch(() => undefined)
       // Written in the encoding the file was opened in (BOM, UTF-16).
       const bytes = encodeFileContent(safeFilePath, content, safeEncodingFrom)
-      recordKnownContent(safeFilePath, bytes)
-      await writeFileBytes(safeFilePath, bytes)
-      // Again once the bytes are on disk: a watcher event that fired mid-write
-      // saw other content and dropped the record.
-      recordKnownContent(safeFilePath, bytes)
+      // Never over a version the user has not seen, unless they said so.
+      if (force !== true && (await takeUnseenChange(safeFilePath, bytes))) {
+        return { success: false, conflict: true, error: `"${path.basename(safeFilePath)}" was changed on disk after it was opened` }
+      }
+      await trackSave(safeFilePath, bytes, () => writeFileBytes(safeFilePath, bytes))
       return { success: true }
     } catch (err: any) {
       console.error('Failed to write file:', err.message)
@@ -137,6 +155,7 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
     try {
       const safeItemPath = await resolveActiveWorkspacePath(itemPath, 'item path')
       await deleteItem(safeItemPath)
+      forgetKnownContent(safeItemPath)
       return { success: true }
     } catch (err: any) {
       return { success: false, error: err.message }
@@ -163,7 +182,10 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
   // Both listing handlers reject on failure. They used to resolve with `[]`,
   // which the renderer cannot tell from an empty folder: a dropped file was
   // accepted as a workspace, and a failed refresh emptied the explorer.
+  let opens = 0
+  let openedLast = 0
   handle(IPC.FS_OPEN_WORKSPACE, async (_event, rootPath: string) => {
+    const turn = ++opens
     // Only folders the user chose through the main process (dialog, menu,
     // command line, drop, earlier sessions): otherwise the renderer could make
     // any folder, e.g. ~/.ssh, "the workspace" and then read and write in it.
@@ -172,6 +194,9 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
     }
     const safeRootPath = await resolveWorkspaceRootPath(rootPath)
     const tree = await buildFileTree(safeRootPath)
+    // A folder that lists slowly must not replace one opened after it.
+    if (turn < openedLast) return null
+    openedLast = turn
     setProjectPath(safeRootPath)
     return tree
   })
@@ -190,6 +215,7 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
       const safeFilePath = await resolveActiveWorkspacePath(filePath, 'file path')
       // Fails if the file exists: creating must never empty an existing file.
       await createNewFile(safeFilePath, content)
+      recordKnownContent(safeFilePath, content)
       return { success: true }
     } catch (err: any) {
       return { success: false, error: err.message }
@@ -239,61 +265,76 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
     const exclude = opts.exclude.map(searchPathGlob).filter((m) => m !== null)
     const excluded = (relPath: string) => exclude.some((matches) => matches(relPath))
 
-    async function searchDir(dir: string) {
-      try {
-        if (signal.aborted) return
-        const entries = await fs.readdir(dir, { withFileTypes: true })
-        for (const entry of entries) {
-          if (truncated) return
-          if (signal.aborted) {
-            truncated = true
-            return
-          }
-          if (ignore.has(entry.name) || entry.name.startsWith('.')) continue
-          const fullPath = path.join(dir, entry.name)
-          const relPath = path.relative(safeRootPath, fullPath).split(path.sep).join('/')
-          // Filters apply before the limit: filtering the first 200 hits
-          // afterwards found nothing when they all came from other files.
-          if (excluded(relPath)) continue
-          if (entry.isDirectory()) {
-            await searchDir(fullPath)
-            continue
-          }
-          if (include.length > 0 && !include.some((matches) => matches(relPath))) continue
-          if (opts.extensions.length > 0 && !opts.extensions.some((ext) => entry.name.endsWith(ext))) continue
-          try {
-            const text = await readSearchableText(fullPath)
-            if (text === null) continue
-            const lines = text.split(/\r?\n/)
-            for (let i = 0; i < lines.length; i++) {
-              if (!pattern.test(lines[i])) continue
-              if (matches.length >= maxResults) {
-                truncated = true
-                return
-              }
-              matches.push({ file: fullPath, line: i + 1, content: lines[i].trim().substring(0, 200) })
-            }
-          } catch {}
-        }
-      } catch {}
+    // Started with the first file searched; literal queries need no worker.
+    let matcher: RegexMatcher | null = null
+    const matchesIn = async (text: string, limit: number) => {
+      if (!opts.regex) return matchLines(pattern, text, limit)
+      matcher ??= createRegexMatcher(pattern, signal)
+      return matcher.match(text, limit)
     }
 
-    await searchDir(safeRootPath)
+    async function searchDir(dir: string) {
+      if (signal.aborted) return
+      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
+      for (const entry of entries) {
+        if (truncated) return
+        if (signal.aborted) {
+          truncated = true
+          return
+        }
+        if (ignore.has(entry.name) || entry.name.startsWith('.')) continue
+        const fullPath = path.join(dir, entry.name)
+        const relPath = path.relative(safeRootPath, fullPath).split(path.sep).join('/')
+        // Filters apply before the limit: filtering the first 200 hits
+        // afterwards found nothing when they all came from other files.
+        if (excluded(relPath)) continue
+        if (entry.isDirectory()) {
+          await searchDir(fullPath)
+          continue
+        }
+        if (include.length > 0 && !include.some((matches) => matches(relPath))) continue
+        if (opts.extensions.length > 0 && !opts.extensions.some((ext) => entry.name.endsWith(ext))) continue
+        const text = await readSearchableText(fullPath).catch(() => null)
+        if (text === null) continue
+        // One more than fits, to tell a full list from a cut-off one.
+        const room = maxResults - matches.length
+        const found = await matchesIn(text, room + 1)
+        if (found === null) {
+          truncated = true
+          return
+        }
+        for (const match of found.slice(0, room)) matches.push({ file: fullPath, ...match })
+        if (found.length > room) {
+          truncated = true
+          return
+        }
+      }
+    }
+
+    try {
+      await searchDir(safeRootPath)
+    } finally {
+      // (TypeScript does not see the assignment made inside matchesIn.)
+      ;(matcher as RegexMatcher | null)?.dispose()
+    }
     if (signal.aborted) truncated = true
     return { matches, truncated }
   })
 
-  // Trash – attempt shell.trashItem first, fall back to rm
+  // Trash. Never falls back to deleting: that lost the item for good behind
+  // the same "Deleted" message, or half of a folder when one of its files was
+  // in use. The renderer asks before deleting permanently (fs:delete).
   handle(IPC.FS_TRASH, async (_event, itemPath: string) => {
     try {
       const safeItemPath = await resolveActiveWorkspacePath(itemPath, 'item path')
+      await fs.lstat(safeItemPath) // A missing item is an error, not a trash problem.
       try {
         await shell.trashItem(safeItemPath)
-        return { success: true }
-      } catch {
-        await fs.rm(safeItemPath, { recursive: true })
-        return { success: true }
+      } catch (err: any) {
+        return { success: false, trashFailed: true, error: err?.message || 'the item could not be moved to the trash' }
       }
+      forgetKnownContent(safeItemPath)
+      return { success: true }
     } catch (err: any) {
       return { success: false, error: err.message }
     }

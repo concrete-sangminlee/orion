@@ -5,6 +5,7 @@ import { modelPathFor, monaco } from '@/monaco/setup'
 import { useEditorStore } from '@/store/editor'
 import { useFileStore } from '@/store/files'
 import { useToastStore } from '@/store/toast'
+import { isImeComposing } from '@/utils/ime'
 import { ipcErrorMessage, writeFileChecked } from '@/utils/ipcResult'
 import { openFileInEditor } from '@/utils/openFileInEditor'
 import {
@@ -37,6 +38,8 @@ interface SearchSpec {
   /** 'buffers' when "Open Only" listed the open editors' unsaved text. */
   source: 'disk' | 'buffers'
   truncated: boolean
+  /** The inputs (folder, query, toggles, filters) it was run with; differs once any of them is edited. */
+  inputsKey: string
 }
 
 /** One file changed by a replace, with the text it wrote, so undo can tell whether it was changed since. */
@@ -158,6 +161,40 @@ const chipBtnBase: React.CSSProperties = {
   whiteSpace: 'nowrap',
 }
 
+/** One stretch of a listed line: plain text, or a match with what replaces it. */
+interface LineSegment {
+  text: string
+  match: boolean
+  replaced?: string
+}
+
+/**
+ * Split a listed line at the matches of `pattern` (which has the `g` flag).
+ * By position: `split()` with a capturing pattern also returns the query's own
+ * groups, so `(foo)bar` showed "foobarfoo". Each replacement is made in the
+ * whole line, so groups and lookarounds resolve as they do in the real replace.
+ */
+function lineSegments(text: string, pattern: RegExp, replacement?: { text: string; literal: boolean }): LineSegment[] {
+  const segments: LineSegment[] = []
+  let end = 0
+  for (const m of text.matchAll(pattern)) {
+    if (m.index > end) segments.push({ text: text.slice(end, m.index), match: false })
+    end = m.index + m[0].length
+    let replaced: string | undefined
+    if (replacement) {
+      // Sticky and not global: replaces only the match at this position.
+      const here = new RegExp(pattern.source, `${pattern.flags.replace('g', '')}y`)
+      here.lastIndex = m.index
+      const line = replaceMatches(text, here, replacement.text, replacement.literal)
+      replaced = line.slice(m.index, line.length - (text.length - end))
+    }
+    // An empty match (such as `^`) has nothing to highlight, only something to insert.
+    if (m[0] || replaced) segments.push({ text: m[0], match: true, replaced })
+  }
+  if (end < text.length) segments.push({ text: text.slice(end), match: false })
+  return segments
+}
+
 /** Show the file (an open tab as it is, unsaved edits included) and put the cursor on `line`. */
 async function openResult(filePath: string, line?: number): Promise<boolean> {
   const editor = useEditorStore.getState()
@@ -262,6 +299,9 @@ export default function SearchPanel() {
     return () => window.removeEventListener('keydown', handler)
   }, [flatMatches, activeMatchIndex])
 
+  // What a search run now would be run with.
+  const inputsKey = JSON.stringify([rootPath, query, caseSensitive, useRegex, wholeWord, searchOpenOnly, includePattern, excludePattern, [...selectedChips].sort()])
+
   const handleSearch = useCallback(async ({ remember = true }: { remember?: boolean } = {}) => {
     // Any search supersedes one the typing pause still has scheduled, which
     // would otherwise run again and reset the F4 position.
@@ -307,7 +347,7 @@ export default function SearchPanel() {
       }
       const groupedResults = Array.from(grouped.values())
       setResults(groupedResults)
-      setSearchSpec({ query, flags, source: searchOpenOnly ? 'buffers' : 'disk', truncated })
+      setSearchSpec({ query, flags, source: searchOpenOnly ? 'buffers' : 'disk', truncated, inputsKey })
       setSearchError(null)
       setExpanded(new Set(groupedResults.map((r) => r.filePath)))
     } catch (err) {
@@ -317,11 +357,18 @@ export default function SearchPanel() {
       setSearchError(ipcErrorMessage(err))
     }
     setSearching(false)
-  }, [query, caseSensitive, useRegex, wholeWord, rootPath, includePattern, excludePattern, searchOpenOnly, selectedChips])
+  }, [query, caseSensitive, useRegex, wholeWord, rootPath, includePattern, excludePattern, searchOpenOnly, selectedChips, inputsKey])
 
   handleSearchRef.current = handleSearch
 
+  // The list must follow the toggles: it is what a replace changes. (Without a
+  // query, as on mount, this does nothing.)
+  useEffect(() => {
+    handleSearchRef.current({ remember: false })
+  }, [caseSensitive, useRegex, wholeWord, searchOpenOnly])
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (isImeComposing(e)) return
     if (e.key === 'Enter') {
       setShowHistoryDropdown(false)
       handleSearch()
@@ -378,6 +425,14 @@ export default function SearchPanel() {
   /** Replace exactly the matches the list shows (dismissed ones excluded), by the rules that listed them. */
   const replaceListed = async (targets: GroupedResult[]) => {
     const spec = searchSpec
+    // The inputs were edited since the listed search, or a new one is still
+    // running: the list is not what the user now asks to replace. Show the
+    // current matches instead of changing the old ones.
+    if (searching || (spec ? spec.inputsKey !== inputsKey : query.trim() !== '' && !searchError)) {
+      addToast({ type: 'warning', message: 'Nothing was replaced: the search changed. Check the new results, then replace again.' })
+      if (!searching) handleSearch()
+      return
+    }
     if (!spec) return
     const replaced: ReplacedFile[] = []
     const skipped: string[] = []
@@ -407,7 +462,8 @@ export default function SearchPanel() {
       type: count === 0 ? (skipped.length > 0 ? 'error' : 'warning') : skipped.length > 0 || spec.truncated ? 'warning' : 'success',
       message: parts.join(' '),
     })
-    handleSearch()
+    // The ref: the inputs may have been edited while the files were written.
+    handleSearchRef.current()
   }
 
   /** Revert the last replace in every file that still holds exactly what it wrote. */
@@ -439,7 +495,7 @@ export default function SearchPanel() {
     addToast(notReverted.length === 0
       ? { type: 'success', message: `Reverted the replacement in ${plural(reverted, 'file')}` }
       : { type: reverted > 0 ? 'warning' : 'error', message: `Reverted ${plural(reverted, 'file')}. Left as they are: ${describeSkipped(notReverted)}.` })
-    handleSearch()
+    handleSearchRef.current()
   }
 
   const handleReplaceAll = () => replaceListed(results)
@@ -481,56 +537,32 @@ export default function SearchPanel() {
   // Highlight matching text in search results
   const highlightMatch = (text: string) => {
     if (!listedPattern) return text
-    try {
-      const regex = listedPattern
-      const captureRegex = new RegExp(`(${regex.source})`, regex.flags)
-      const parts = text.split(captureRegex)
-      return parts.map((part, i) => {
-        captureRegex.lastIndex = 0
-        return captureRegex.test(part) ? (
-          <span key={i} style={{
-            background: 'rgba(234,179,8,0.35)', color: 'var(--text-primary)',
-            borderRadius: 2, padding: '0 2px',
-            outline: '1px solid rgba(234,179,8,0.5)',
-            fontWeight: 600,
-          }}>{part}</span>
-        ) : part
-      })
-    } catch {
-      return text
-    }
+    return lineSegments(text, listedPattern).map((part, i) => part.match ? (
+      <span key={i} style={{
+        background: 'rgba(234,179,8,0.35)', color: 'var(--text-primary)',
+        borderRadius: 2, padding: '0 2px',
+        outline: '1px solid rgba(234,179,8,0.5)',
+        fontWeight: 600,
+      }}>{part.text}</span>
+    ) : part.text)
   }
 
   // Preview replacement inline
   const highlightReplace = (text: string) => {
     if (!listedPattern || !searchSpec || !previewReplace || !showReplace) return highlightMatch(text)
-    try {
-      const regex = listedPattern
-      const captureRegex = new RegExp(`(${regex.source})`, regex.flags)
-      const parts = text.split(captureRegex)
-      return parts.map((part, i) => {
-        captureRegex.lastIndex = 0
-        if (captureRegex.test(part)) {
-          const replaced = replaceMatches(part, new RegExp(regex.source, regex.flags), replaceQuery, !searchSpec.flags.regex)
-          return (
-            <span key={i}>
-              <span style={{
-                background: 'rgba(239,68,68,0.25)', color: 'var(--text-primary)',
-                textDecoration: 'line-through', opacity: 0.7, borderRadius: 2,
-                padding: '0 1px',
-              }}>{part}</span>
-              <span style={{
-                background: 'rgba(34,197,94,0.3)', color: 'var(--text-primary)',
-                borderRadius: 2, padding: '0 2px', fontWeight: 600,
-              }}>{replaced}</span>
-            </span>
-          )
-        }
-        return part
-      })
-    } catch {
-      return highlightMatch(text)
-    }
+    return lineSegments(text, listedPattern, { text: replaceQuery, literal: !searchSpec.flags.regex }).map((part, i) => part.match ? (
+      <span key={i}>
+        <span style={{
+          background: 'rgba(239,68,68,0.25)', color: 'var(--text-primary)',
+          textDecoration: 'line-through', opacity: 0.7, borderRadius: 2,
+          padding: '0 1px',
+        }}>{part.text}</span>
+        <span style={{
+          background: 'rgba(34,197,94,0.3)', color: 'var(--text-primary)',
+          borderRadius: 2, padding: '0 2px', fontWeight: 600,
+        }}>{part.replaced}</span>
+      </span>
+    ) : part.text)
   }
 
   // Build context lines for a match
@@ -774,7 +806,7 @@ export default function SearchPanel() {
                 <input
                   value={replaceQuery}
                   onChange={(e) => setReplaceQuery(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') handleReplaceAll() }}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !isImeComposing(e)) handleReplaceAll() }}
                   placeholder="Replace..."
                   style={inputStyle}
                 />
@@ -851,7 +883,7 @@ export default function SearchPanel() {
                   <input
                     value={includePattern}
                     onChange={(e) => setIncludePattern(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') handleSearch() }}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && !isImeComposing(e)) handleSearch() }}
                     placeholder="files to include (e.g. *.ts, src/**)"
                     style={filterInputStyle}
                   />
@@ -860,7 +892,7 @@ export default function SearchPanel() {
                   <input
                     value={excludePattern}
                     onChange={(e) => setExcludePattern(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') handleSearch() }}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && !isImeComposing(e)) handleSearch() }}
                     placeholder="files to exclude (e.g. node_modules, dist)"
                     style={filterInputStyle}
                   />

@@ -131,6 +131,17 @@ function cancelInFlight(requestId: string | undefined) {
   log('Request cancelled', 'info')
 }
 
+/**
+ * Abort every turn without a word to the renderer: the page that asked is gone
+ * (reloaded or closed), and its replies would be billed and then dropped.
+ */
+export function abortAllTurns(): void {
+  if (inFlight.size === 0) return
+  for (const controller of inFlight.keys()) controller.abort()
+  inFlight.clear()
+  emitAssistantStatus()
+}
+
 /** A string field of a renderer message, or undefined (the renderer may send anything). */
 function stringField(value: unknown, maxLength = Infinity): string | undefined {
   return typeof value === 'string' && value.length <= maxLength ? value : undefined
@@ -192,5 +203,6 @@ export function sendToOmo(message: OmoBridgeMessage): void {
 }
 
 export function stopOmo(): void {
+  abortAllTurns()
   messageHandler = null
 }

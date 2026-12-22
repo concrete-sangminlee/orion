@@ -495,7 +495,7 @@ describe('Ctrl+S applies the save settings, as File > Save does', () => {
 
     await pressCtrlS()
 
-    expect(api.writeFile).toHaveBeenCalledWith('/w/notes.md', 'first  \nsecond\n')
+    expect(api.writeFile).toHaveBeenCalledWith('/w/notes.md', 'first  \nsecond\n', undefined, true)
   })
 
   it('formats the document first when Format on Save is on', async () => {
@@ -550,7 +550,7 @@ describe('untitled buffers and Save As (#41)', () => {
 
     expect(api.saveFileDialog).toHaveBeenCalledWith('Untitled-1')
     expect(api.writeFile).toHaveBeenCalledTimes(1)
-    expect(api.writeFile).toHaveBeenCalledWith('/w/notes.md', 'draft')
+    expect(api.writeFile).toHaveBeenCalledWith('/w/notes.md', 'draft', undefined, true)
     const state = useEditorStore.getState()
     expect(state.activeFilePath).toBe('/w/notes.md')
     expect(state.openFiles).toEqual([
@@ -588,7 +588,7 @@ describe('untitled buffers and Save As (#41)', () => {
 
     await dispatch('orion:save-file-as')
 
-    expect(api.writeFile).toHaveBeenCalledWith('/w/copy.ts', expect.any(String), '/w/a.ts')
+    expect(api.writeFile).toHaveBeenCalledWith('/w/copy.ts', expect.any(String), '/w/a.ts', true)
   })
 
   it('Save As onto the buffer\'s own file still asks before overwriting a version changed on disk', async () => {

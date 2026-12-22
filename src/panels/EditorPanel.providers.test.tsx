@@ -4,11 +4,12 @@
  * global providers are registered once however often <Editor> remounts, and
  * the Problems store is fed from Monaco's markers.
  */
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OpenFile } from '@shared/types'
 import { useEditorStore } from '@/store/editor'
 import { useProblemsStore } from '@/store/problems'
+import { DEFAULT_USER_SETTINGS, SETTINGS_STORAGE_KEYS } from '@/store/settingsPersistence'
 import { useToastStore } from '@/store/toast'
 import { createFakeMonaco, fakeModel } from '@/providers/__tests__/fakeMonaco'
 
@@ -16,6 +17,7 @@ interface MountedEditor {
   props: { path?: string; value?: string; options?: Record<string, unknown>; onMount?: (editor: unknown, monaco: unknown) => void }
   value: string
   decorations: Array<{ options?: { after?: { content?: string } } }>
+  actions: string[]
 }
 
 const fake = vi.hoisted(() => ({
@@ -48,7 +50,7 @@ vi.mock('@monaco-editor/react', async () => {
 
   function Editor(props: MountedEditor['props']) {
     const ref = React.useRef<MountedEditor | null>(null)
-    if (!ref.current) ref.current = { props, value: props.value ?? '', decorations: [] }
+    if (!ref.current) ref.current = { props, value: props.value ?? '', decorations: [], actions: [] }
     const mounted = ref.current
     mounted.props = props
     React.useEffect(() => {
@@ -63,6 +65,7 @@ vi.mock('@monaco-editor/react', async () => {
         getModel: () => model,
         hasTextFocus: () => false,
         getAction: () => null,
+        addAction: ({ id }: { id: string }) => { mounted.actions.push(id); return { dispose() {} } },
         // A disposed Monaco editor ignores decoration changes.
         deltaDecorations: (_old: string[], next: MountedEditor['decorations']) => {
           if (disposed) return []
@@ -165,6 +168,56 @@ describe('editor settings (#44)', () => {
     await dispatch('orion:save-file')
 
     expect(writeFile).toHaveBeenCalledWith('/w/a.ts', 'let x = 1   ')
+  })
+})
+
+describe('Reset Zoom', () => {
+  it('returns to the font size from Settings, or its default', async () => {
+    localStorage.setItem(SETTINGS_STORAGE_KEYS.editor, JSON.stringify({ ...DEFAULT_USER_SETTINGS.editor, fontSize: 18 }))
+    await act(async () => { render(<EditorPanel />) })
+    await dispatch('orion:font-increase')
+    expect(lastOptions().fontSize).toBe(19)
+    await dispatch('orion:font-reset')
+    expect(lastOptions().fontSize).toBe(18)
+
+    localStorage.removeItem(SETTINGS_STORAGE_KEYS.editor)
+    await dispatch('orion:font-reset')
+    expect(lastOptions().fontSize).toBe(DEFAULT_USER_SETTINGS.editor.fontSize)
+  })
+})
+
+describe('split pane', () => {
+  const paths = () => fake.editors.map((e) => e.props.path)
+  /** The first pane's share of the split; null when it has the whole width. */
+  const firstPaneShare = () => screen.getAllByTestId('monaco')[0].closest('[style*="calc("]')
+
+  async function openSplit() {
+    useEditorStore.setState({ openFiles: [file('/w/a.ts', 'a'), file('/w/b.ts', 'b')], activeFilePath: '/w/a.ts' })
+    await act(async () => { render(<EditorPanel />) })
+    await dispatch('orion:split-editor-right', { path: '/w/b.ts' })
+    expect(paths()).toEqual(['file:///w/a.ts', 'file:///w/b.ts'])
+    expect(firstPaneShare()).not.toBeNull()
+  }
+
+  it('closes with its file, giving the first pane the whole width back', async () => {
+    await openSplit()
+    await act(async () => { useEditorStore.getState().closeFile('/w/b.ts') })
+
+    expect(paths()).toEqual(['file:///w/a.ts'])
+    expect(firstPaneShare()).toBeNull()
+  })
+
+  it('stays open when its file is renamed', async () => {
+    await openSplit()
+    await act(async () => { useEditorStore.getState().renamePath('/w/b.ts', '/w/c.ts') })
+
+    expect(paths()).toEqual(['file:///w/a.ts', 'file:///w/c.ts'])
+    expect(firstPaneShare()).not.toBeNull()
+  })
+
+  it('gets the Emmet wrap action, as the first pane does', async () => {
+    await openSplit()
+    for (const editor of fake.editors) expect(editor.actions).toContain('emmet.wrapWithAbbreviation')
   })
 })
 

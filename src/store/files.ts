@@ -697,7 +697,7 @@ export const useFileStore = create<FileStore>((set, get) => ({
 
   moveToTrash: async (filePath: string) => {
     try {
-      // Uses Electron's shell.trashItem (falls back to rm in the main process)
+      // Uses Electron's shell.trashItem (it never deletes permanently)
       expectSuccess(await window.api.trashItem(filePath), 'moveToTrash')
     } catch (err) {
       console.error('[FileStore] moveToTrash failed:', err)

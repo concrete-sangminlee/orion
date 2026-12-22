@@ -154,7 +154,7 @@ export function createInlineEditor(deps: InlineEditorDeps): InlineEditor {
         }
         // Accepted, a cut-off reply would delete the rest of the selection.
         if (reply.truncated) {
-          return { error: 'The reply was cut off at the model\'s output limit, so it is not offered as an edit. Try a smaller selection or another model.' }
+          return { error: 'The reply was cut off before its end, so it is not offered as an edit. Try a smaller selection or another model.' }
         }
         const text = cleanInlineEditReply(reply.content, request.code)
         return text ? { text } : { error: 'The model returned no code' }

@@ -133,6 +133,14 @@ async function performUndo(filePath?: string, chosen?: BackupEntry): Promise<voi
     return;
   }
 
+  if (backup.foreign) {
+    printError(`This backup is of ${colors.file(backup.original)}, which is outside this project (was the project copied or moved?). Nothing was restored.`);
+    printInfo(`The saved content is in ${palette.dim(backup.path)}.`);
+    console.log();
+    process.exitCode = 1;
+    return;
+  }
+
   const originalName = path.basename(backup.original);
 
   console.log();
@@ -144,6 +152,11 @@ async function performUndo(filePath?: string, chosen?: BackupEntry): Promise<voi
   console.log();
 
   const pipelineOpts = getPipelineOptions();
+  if (pipelineOpts.dryRun) {
+    printInfo('Dry run: the backup was not restored. No files were modified.');
+    console.log();
+    return;
+  }
 
   let confirm = true;
   if (!pipelineOpts.yes) {
@@ -180,6 +193,11 @@ async function performUndo(filePath?: string, chosen?: BackupEntry): Promise<voi
 
 async function performClean(): Promise<void> {
   const pipelineOpts = getPipelineOptions();
+  if (pipelineOpts.dryRun) {
+    printInfo(`Dry run: ${cleanOldBackups(7, true)} backup(s) older than 7 days would be removed.`);
+    console.log();
+    return;
+  }
 
   let confirm = true;
   if (!pipelineOpts.yes) {
