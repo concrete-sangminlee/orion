@@ -16,6 +16,8 @@ beforeAll(() => {
 function editorWith(text: string, path = '/w/index.txt') {
   const container = document.body.appendChild(document.createElement('div'))
   const model = monaco.editor.createModel(text, 'plaintext', monaco.Uri.file(path))
+  // A new model takes the platform's line ending, which is CRLF on Windows.
+  model.setEOL(monaco.editor.EndOfLineSequence.LF)
   const editor = monaco.editor.create(container, { model })
   registerEmmetWrapAction(editor, monaco)
   editor.setSelection(model.getFullModelRange())
