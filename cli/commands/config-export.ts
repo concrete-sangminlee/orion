@@ -25,6 +25,7 @@ import {
   type OrionConfig,
 } from '../utils.js';
 import { isDryRun } from '../pipeline.js';
+import { settleActiveProfile } from './profile.js';
 import {
   commandHeader,
   statusLine,
@@ -228,7 +229,7 @@ function importConfig(inputFile: string): void {
     }
   }
 
-  if (isDryRun(`import the config, ${Object.keys(bundle.aliases ?? {}).length} alias(es) and the active profile from ${inputPath}`)) return;
+  if (isDryRun(`import the config, ${Object.keys(bundle.aliases ?? {}).length} alias(es) from ${inputPath}`)) return;
 
   ensureConfigDir();
 
@@ -250,10 +251,9 @@ function importConfig(inputFile: string): void {
     fs.writeFileSync(ALIASES_FILE, JSON.stringify(mergedAliases, null, 2), 'utf-8');
   }
 
-  // Set active profile if specified
-  if (bundle.activeProfile) {
-    fs.writeFileSync(ACTIVE_PROFILE_FILE, bundle.activeProfile, 'utf-8');
-  }
+  // The bundle's profile only when it is what is in use now: its name alone
+  // would tie the keys in use to a profile of that name with other keys.
+  const activeProfile = settleActiveProfile(merged, bundle.activeProfile);
 
   // Summary
   const aliasCount = bundle.aliases ? Object.keys(bundle.aliases).length : 0;
@@ -265,7 +265,7 @@ function importConfig(inputFile: string): void {
     ['Provider', bundle.config.provider || palette.dim('unchanged')],
     ['Model', bundle.config.model || palette.dim('unchanged')],
     ['Aliases Imported', `${aliasCount}`],
-    ['Active Profile', bundle.activeProfile || palette.dim('none')],
+    ['Active Profile', activeProfile || palette.dim('none')],
   ]));
   console.log();
 

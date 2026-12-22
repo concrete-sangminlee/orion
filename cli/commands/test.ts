@@ -19,6 +19,7 @@ import {
   startSpinner,
   stopSpinner,
   writeFileContent,
+  cleanAIFileOutput,
   loadProjectContext,
   getCurrentDirectoryContext,
   detectLanguage,
@@ -310,24 +311,14 @@ async function generateTests(sourceFilePath: string): Promise<void> {
     const { callbacks, getResponse } = createSilentStreamHandler(spinner, 'Tests generated');
     await askAI(fullPrompt, userMessage, callbacks, { requireComplete: true });
 
-    let testContent = getResponse();
+    const testFileExists = fs.existsSync(testPath);
+    const testContent = cleanAIFileOutput(getResponse(), testFileExists ? fs.readFileSync(testPath, 'utf-8') : null);
 
-    // Clean up potential code fences
-    if (testContent.startsWith('```')) {
-      const lines = testContent.split('\n');
-      lines.shift(); // Remove opening fence
-      if (lines[lines.length - 1]?.trim() === '```') {
-        lines.pop(); // Remove closing fence
-      }
-      testContent = lines.join('\n');
-    }
-
-    if (!testContent.trim()) {
+    if (!testContent) {
       throw new Error('The AI returned an empty test file. Nothing was written.');
     }
 
     const pipelineOpts = getPipelineOptions();
-    const testFileExists = fs.existsSync(testPath);
 
     if (pipelineOpts.dryRun) {
       if (!pipelineOpts.quiet) {

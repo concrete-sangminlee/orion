@@ -3,6 +3,7 @@ import { configDefaults } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import electron from 'vite-plugin-electron'
 import tailwindcss from '@tailwindcss/vite'
+import fs from 'fs'
 import path from 'path'
 import { buildContentSecurityPolicy } from './shared/csp'
 
@@ -107,6 +108,15 @@ export default defineConfig({
       transformIndexHtml(html: string) {
         const meta = `<meta http-equiv="Content-Security-Policy" content="${buildContentSecurityPolicy()}" />`
         return html.replace(/<meta charset="UTF-8" \/>/i, (charset) => `${charset}\n    ${meta}`)
+      },
+    },
+    // vite-plugin-electron never empties dist-electron (its entries share it),
+    // so chunks of earlier builds piled up there and were packaged too.
+    {
+      name: 'clean-dist-electron',
+      apply: 'build',
+      buildStart() {
+        fs.rmSync(path.resolve(import.meta.dirname, 'dist-electron'), { recursive: true, force: true })
       },
     },
     // Exclude electron plugins during vitest runs - their Node built-in shims

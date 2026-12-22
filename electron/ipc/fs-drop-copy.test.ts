@@ -21,6 +21,7 @@ let outside: string
 
 const copy = (src: string, destDir: string) =>
   handlers.get('fs:copy-file')!({}, src, destDir) as Promise<{ success: boolean; newPath?: string; error?: string }>
+const duplicate = (src: string) => handlers.get('fs:duplicate')!({}, src) as Promise<{ success: boolean; newPath?: string; error?: string }>
 const dropped = (itemPath: string) => listeners.get('fs:grant-dropped-path')!({}, itemPath)
 
 beforeAll(() => {
@@ -75,5 +76,44 @@ describe('copying items dropped from the OS into the workspace', () => {
     const copiedLink = path.join(result.newPath!, 'link')
     expect(fs.lstatSync(copiedLink).isSymbolicLink()).toBe(true)
     expect(fs.readFileSync(path.join(copiedLink, 'f.txt'), 'utf8')).toBe('f')
+  })
+})
+
+describe('a copy whose name is taken', () => {
+  const at = (...parts: string[]) => path.join(workspace, 'taken', ...parts)
+
+  beforeAll(() => {
+    fs.mkdirSync(at('into'), { recursive: true })
+    fs.writeFileSync(at('setup.sh'), 'new')
+  })
+
+  it('takes the next free name for files and folders', async () => {
+    fs.writeFileSync(at('a.txt'), 'a')
+    fs.writeFileSync(at('a (copy).txt'), 'old')
+    await expect(duplicate(at('a.txt'))).resolves.toMatchObject({ success: true, newPath: at('a (copy 2).txt') })
+    expect(fs.readFileSync(at('a (copy).txt'), 'utf8')).toBe('old')
+
+    fs.writeFileSync(at('into', 'a.txt'), 'old')
+    await expect(copy(at('a.txt'), at('into'))).resolves.toMatchObject({ success: true, newPath: at('into', 'a (2).txt') })
+    fs.mkdirSync(at('lib'))
+    fs.writeFileSync(at('lib', 'x'), 'x')
+    await expect(duplicate(at('lib'))).resolves.toMatchObject({ success: true, newPath: at('lib (copy)') })
+    await expect(duplicate(at('lib'))).resolves.toMatchObject({ success: true, newPath: at('lib (copy 2)') })
+    expect(fs.readFileSync(at('lib (copy 2)', 'x'), 'utf8')).toBe('x')
+  })
+
+  it('does not write through a dangling link to a file outside the workspace', async () => {
+    const profile = path.join(outside, 'profile')
+    try {
+      fs.symlinkSync(profile, at('setup (copy).sh'), 'file')
+      fs.symlinkSync(profile, at('into', 'setup.sh'), 'file')
+    } catch (err: any) {
+      if (!['EPERM', 'EACCES', 'ENOTSUP'].includes(err?.code)) throw err
+      console.warn('Skipping dangling link copy test: insufficient privileges')
+      return
+    }
+    await expect(duplicate(at('setup.sh'))).resolves.toMatchObject({ success: true, newPath: at('setup (copy 2).sh') })
+    await expect(copy(at('setup.sh'), at('into'))).resolves.toMatchObject({ success: true, newPath: at('into', 'setup (2).sh') })
+    expect(fs.existsSync(profile)).toBe(false)
   })
 })

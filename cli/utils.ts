@@ -247,6 +247,17 @@ export function runGitCommand(...args: string[]): string {
   }
 }
 
+/**
+ * A ref the user typed, for use as a git argument. git reads one that starts
+ * with `-` as an option (`--output=x` writes a file); no ref can start so.
+ */
+export function checkGitRef(ref: string): string {
+  if (ref.startsWith('-')) {
+    throw new Error(`"${ref}" is not a valid git ref: a ref cannot start with "-".`);
+  }
+  return ref;
+}
+
 export function isGitRepo(): boolean {
   try {
     runGitCommand('rev-parse', '--is-inside-work-tree');

@@ -8,6 +8,7 @@ import { activeCodeEditor, runEditCommand, runEditorAction, runEditorActionAtSym
 import { listenForSymbolRequests } from './useCommandBridges'
 import { useEditorStore } from '@/store/editor'
 import { useToastStore } from '@/store/toast'
+import { provideTargetEditor } from '@/utils/targetEditor'
 
 function fakeEditor(filePath: string, { focused = false, lines = ['const answer = 42'] } = {}) {
   const node = document.createElement('div')
@@ -56,6 +57,16 @@ describe('activeCodeEditor', () => {
     const focusedA = fakeEditor('/ws/a.ts', { focused: true })
     useEditors(focusedA, b)
     expect(activeCodeEditor()).toBe(focusedA)
+  })
+
+  it('without focus, is the pane used last rather than the active tab (split view)', () => {
+    const a = fakeEditor('/ws/a.ts')
+    const b = fakeEditor('/ws/b.ts')
+    useEditors(b, a)
+    const remove = provideTargetEditor(() => a as unknown as ReturnType<typeof activeCodeEditor>)
+    expect(activeCodeEditor()).toBe(a)
+    remove()
+    expect(activeCodeEditor()).toBe(b)
   })
 
   it('is null before Monaco has loaded', () => {

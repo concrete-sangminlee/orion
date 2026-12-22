@@ -12,6 +12,7 @@ import { useFileStore } from '@/store/files'
 import { useWorkspaceStore } from '@/store/workspace'
 import { useToastStore } from '@/store/toast'
 import ErrorBoundary from './components/ErrorBoundary'
+import { targetEditor } from './utils/targetEditor'
 import SplashScreen from './components/SplashScreen'
 import TitleBar from './components/TitleBar'
 import ActivityBar, { type PanelView } from './components/ActivityBar'
@@ -66,6 +67,22 @@ const SnippetManager = React.lazy(() => import('@/components/SnippetManager'))
 
 /** Workspace trust key prefix in localStorage */
 const WORKSPACE_TRUST_KEY = 'orion-workspace-trust'
+
+/**
+ * The editor with a boundary of its own, so an error in it leaves the explorer,
+ * chat and terminal usable. Buffers live in the store, not in the panel; it is
+ * tried again when another file is shown.
+ */
+function EditorArea() {
+  const activeFilePath = useEditorStore((s) => s.activeFilePath)
+  return (
+    <ErrorBoundary inline resetKey={activeFilePath}>
+      <Suspense fallback={<PanelFallback />}>
+        <EditorPanel />
+      </Suspense>
+    </ErrorBoundary>
+  )
+}
 
 /** Minimal loading placeholder for lazy panels with shimmer animation */
 function PanelFallback() {
@@ -649,7 +666,9 @@ export default function App() {
       // (Close tab / close all are EditorPanel's: handling them here too
       // closed the next tab as well.)
       'orion:focus-editor': () => {
-        // Focus the Monaco editor instance when requested
+        // The pane used last, else whichever editor there is
+        const target = targetEditor()
+        if (target) { target.focus(); return }
         const editorEl = document.querySelector('#editor-main .monaco-editor textarea') as HTMLElement | null
         editorEl?.focus()
       },
@@ -1023,9 +1042,7 @@ export default function App() {
                 </Suspense>
               </ErrorBoundary>
             ) : (
-              <Suspense fallback={<PanelFallback />}>
-                <EditorPanel />
-              </Suspense>
+              <EditorArea />
             )}
           </div>
           {bottomVisible && !zenMode && (

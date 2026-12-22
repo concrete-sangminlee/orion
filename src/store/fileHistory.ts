@@ -32,6 +32,8 @@ export type TimelineEntry =
 interface FileHistoryStore {
   snapshots: Map<string, FileSnapshot[]> // keyed by file path
   gitCommits: Map<string, GitCommitEntry[]> // keyed by file path
+  /** Ids of snapshots there was no room to store: they are gone after a restart. */
+  sessionOnly: ReadonlySet<string>
   addSnapshot: (path: string, content: string, label: string, trigger?: SnapshotTrigger, previousContent?: string) => void
   getSnapshots: (path: string) => FileSnapshot[]
   getTimeline: (path: string) => TimelineEntry[]
@@ -54,7 +56,8 @@ const MAX_SNAPSHOTS_PER_FILE = 50
  * it filled the storage and chats, settings and crash recovery had no room.
  */
 const MAX_STORED_CHARS = 2 * 1024 * 1024
-const PRUNE_TARGET_CHARS = Math.floor(MAX_STORED_CHARS * 0.8)
+/** In memory the history may hold more than is stored, up to this. */
+const MAX_SESSION_CHARS = 8 * 1024 * 1024
 const AUTO_SAVE_MIN_INTERVAL_MS = 5 * 60 * 1000 // 5 minutes
 
 // ── Helpers ────────────────────────────────────────────
@@ -111,7 +114,7 @@ function serializeSnapshots(snapshots: Map<string, FileSnapshot[]>): Record<stri
 function deserializeSnapshots(obj: Record<string, FileSnapshot[]>): Map<string, FileSnapshot[]> {
   const map = new Map<string, FileSnapshot[]>()
   for (const [key, value] of Object.entries(obj)) {
-    if (Array.isArray(value)) {
+    if (Array.isArray(value) && value.length > 0) {
       // Backfill missing fields for older snapshots
       const migrated = value.map((s) => ({
         ...s,
@@ -139,24 +142,19 @@ function loadFromStorage(): Map<string, FileSnapshot[]> {
   return new Map()
 }
 
-/** Save snapshots to localStorage, pruning if needed */
-function saveToStorage(snapshots: Map<string, FileSnapshot[]>) {
-  try {
-    const serialized = JSON.stringify(serializeSnapshots(snapshots))
-
-    // Check total size and prune oldest entries if over limit
-    if (serialized.length > MAX_STORED_CHARS) {
-      // Down to 80%, not just under the cap: otherwise once the history is
-      // full every later save goes over again and pays for another prune.
-      pruneOldest(snapshots, PRUNE_TARGET_CHARS)
-      const pruned = JSON.stringify(serializeSnapshots(snapshots))
-      localStorage.setItem(STORAGE_KEY, pruned)
-    } else {
-      localStorage.setItem(STORAGE_KEY, serialized)
-    }
-  } catch (err) {
-    if (isQuotaError(err)) storeNewestThatFit(snapshots)
+/**
+ * Bound `snapshots` and store what fits. Returns the ids of those in
+ * `snapshots` that are not stored.
+ */
+function saveToStorage(snapshots: Map<string, FileSnapshot[]>): Set<string> {
+  pruneOldest(snapshots, MAX_SESSION_CHARS)
+  const stored = storeWhatFits(snapshots)
+  const sessionOnly = new Set<string>()
+  for (const [path, snaps] of snapshots) {
+    const kept = new Set(stored.get(path))
+    for (const snapshot of snaps) if (!kept.has(snapshot)) sessionOnly.add(snapshot.id)
   }
+  return sessionOnly
 }
 
 export function isQuotaError(err: unknown): boolean {
@@ -166,28 +164,29 @@ export function isQuotaError(err: unknown): boolean {
 }
 
 /**
- * Store the newest part of the history that fits next to the other keys,
- * halving it until it does. The snapshots in memory stay for this session.
+ * Store as much of the history as the cap allows, and as fits next to the
+ * other keys, halving it until it does. Returns what is stored.
  */
-function storeNewestThatFit(snapshots: Map<string, FileSnapshot[]>) {
+function storeWhatFits(snapshots: Map<string, FileSnapshot[]>): Map<string, FileSnapshot[]> {
   const kept = new Map(snapshots)
-  let limit = JSON.stringify(serializeSnapshots(kept)).length
-  while (kept.size > 0) {
-    limit = Math.floor(limit / 2)
+  for (let limit = MAX_STORED_CHARS; limit > 0;) {
     pruneOldest(kept, limit)
+    const serialized = JSON.stringify(serializeSnapshots(kept))
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeSnapshots(kept)))
-      return
+      localStorage.setItem(STORAGE_KEY, serialized)
+      return kept
     } catch (err) {
-      if (!isQuotaError(err)) return
+      if (!isQuotaError(err)) break
     }
+    limit = Math.floor(Math.min(limit, serialized.length) / 2)
   }
+  return new Map()
 }
 
 /**
  * `localStorage.setItem` for data that matters more than local history
- * (settings, chats, crash recovery): when the storage is full, the oldest
- * snapshots make room. Throws like setItem when it does not fit even then,
+ * (settings, chats, crash recovery): when the storage is full, snapshots
+ * make room. Throws like setItem when it does not fit even then,
  * and leaves the history as it was.
  */
 export function setItemOverHistory(key: string, value: string): void {
@@ -203,52 +202,86 @@ export function setItemOverHistory(key: string, value: string): void {
       localStorage.setItem(STORAGE_KEY, history)
       throw stillFull
     }
-    storeNewestThatFit(useFileHistoryStore.getState().snapshots)
+    const snapshots = new Map(useFileHistoryStore.getState().snapshots)
+    const sessionOnly = saveToStorage(snapshots)
+    useFileHistoryStore.setState({ snapshots, sessionOnly })
   }
 }
 
+/** Characters of each snapshot's JSON. Snapshots never change, so each is measured once. */
+const snapshotChars = new WeakMap<FileSnapshot, number>()
+
+function charsOf(snapshot: FileSnapshot): number {
+  let chars = snapshotChars.get(snapshot)
+  if (chars === undefined) {
+    chars = JSON.stringify(snapshot).length
+    snapshotChars.set(snapshot, chars)
+  }
+  return chars
+}
+
 /**
- * Remove the oldest snapshots across all files until the serialized map fits
- * in `limit` characters. Serializes once, then subtracts each dropped
- * snapshot's share of the JSON; arrays are replaced, never spliced, because
- * the previous store state may still hold them.
+ * Remove snapshots until the serialized map fits in `limit` characters: the
+ * oldest first, but only of the files that hold more than their share. Oldest
+ * first over all files let one big file push out the history of every other.
+ * The share is the size at which cutting just the bigger files down to it
+ * makes everything fit, so a file below it never loses anything. A snapshot
+ * too big for the room its file has goes last, after the others gave way to it
+ * for nothing, so whatever fits again is then put back, newest first. Arrays are
+ * replaced, never spliced, because the previous store state may still hold them.
  */
 export function pruneOldest(snapshots: Map<string, FileSnapshot[]>, limit = MAX_STORED_CHARS) {
-  let total = JSON.stringify(serializeSnapshots(snapshots)).length
+  // `"path":[a,b],` for each file; the last one's comma and the braces make 1.
+  const files = new Map<string, { chars: number; left: number }>()
+  let total = 1
+  for (const [path, snaps] of snapshots) {
+    if (snaps.length === 0) continue
+    const chars = JSON.stringify(path).length + 3 + snaps.reduce((sum, s) => sum + charsOf(s) + 1, 0)
+    files.set(path, { chars, left: snaps.length })
+    total += chars
+  }
   if (total <= limit) return
 
-  const allSnapshots: { path: string; snapshot: FileSnapshot; size: number }[] = []
-  for (const [path, snaps] of snapshots) {
-    for (const snapshot of snaps) allSnapshots.push({ path, snapshot, size: JSON.stringify(snapshot).length })
+  // Smallest first: each takes what it needs, the rest is split among the others.
+  let room = limit - 1
+  let share = 0
+  const sizes = [...files.values()].map((file) => file.chars).sort((a, b) => a - b)
+  for (let i = 0; i < sizes.length; i++) {
+    share = room / (sizes.length - i)
+    if (sizes[i] > share) break
+    room -= sizes[i]
   }
-  // Oldest first (stable sort keeps map order for equal timestamps)
-  allSnapshots.sort((a, b) => a.snapshot.timestamp - b.snapshot.timestamp)
 
-  const remaining = new Map<string, number>()
-  for (const [path, snaps] of snapshots) remaining.set(path, snaps.length)
-  let entries = snapshots.size
+  const oldestFirst = [...snapshots]
+    .filter(([path]) => files.has(path) && files.get(path)!.chars > share)
+    .flatMap(([path, snaps]) => snaps.map((snapshot) => ({ path, snapshot })))
+    // Stable: equal timestamps keep the map's order
+    .sort((a, b) => a.snapshot.timestamp - b.snapshot.timestamp)
   const dropped = new Set<FileSnapshot>()
-
-  for (const { path, snapshot, size } of allSnapshots) {
+  for (const { path, snapshot } of oldestFirst) {
     if (total <= limit) break
+    const file = files.get(path)!
+    if (file.chars <= share) continue
     dropped.add(snapshot)
-    const left = remaining.get(path)! - 1
-    remaining.set(path, left)
-    if (left > 0) {
-      total -= size + 1 // the snapshot and its separating comma
-    } else {
-      // The whole `"path":[snapshot]` entry goes, with its comma if others remain
-      total -= JSON.stringify(path).length + 1 + 2 + size + (entries > 1 ? 1 : 0)
-      entries--
-    }
+    file.left--
+    const freed = file.left > 0 ? charsOf(snapshot) + 1 : file.chars
+    file.chars -= freed
+    total -= freed
+  }
+  for (const { path, snapshot } of oldestFirst.reverse()) {
+    if (!dropped.has(snapshot)) continue
+    const file = files.get(path)!
+    const added = charsOf(snapshot) + 1 + (file.left > 0 ? 0 : JSON.stringify(path).length + 3)
+    if (total + added > limit) continue
+    dropped.delete(snapshot)
+    file.left++
+    total += added
   }
 
   for (const [path, snaps] of snapshots) {
-    if (snaps.length > 0 && remaining.get(path) === 0) {
-      snapshots.delete(path)
-    } else if (remaining.get(path) !== snaps.length) {
-      snapshots.set(path, snaps.filter((s) => !dropped.has(s)))
-    }
+    const left = files.get(path)?.left
+    if (left === 0) snapshots.delete(path)
+    else if (left !== undefined && left !== snaps.length) snapshots.set(path, snaps.filter((s) => !dropped.has(s)))
   }
 }
 
@@ -272,9 +305,13 @@ export const triggerLabels: Record<SnapshotTrigger, string> = {
 export const useFileHistoryStore = create<FileHistoryStore>((set, get) => ({
   snapshots: loadFromStorage(),
   gitCommits: new Map(),
+  sessionOnly: new Set(),
   _hydrated: true,
 
   addSnapshot: (path: string, content: string, label: string, trigger?: SnapshotTrigger, previousContent?: string) => {
+    // Would not even fit in memory: not worth measuring and comparing.
+    if (content.length > MAX_SESSION_CHARS) return
+
     // Throttle auto-save snapshots to every 5 minutes max
     if (label === 'Auto-saved') {
       const lastTime = lastAutoSaveTimestamps.get(path) || 0
@@ -314,9 +351,9 @@ export const useFileHistoryStore = create<FileHistoryStore>((set, get) => ({
       newMap.set(path, updated)
 
       // Persist
-      saveToStorage(newMap)
+      const sessionOnly = saveToStorage(newMap)
 
-      return { snapshots: newMap }
+      return { snapshots: newMap, sessionOnly }
     })
   },
 
@@ -364,8 +401,8 @@ export const useFileHistoryStore = create<FileHistoryStore>((set, get) => ({
           } else {
             newMap.set(path, updated)
           }
-          saveToStorage(newMap)
-          return { snapshots: newMap }
+          const sessionOnly = saveToStorage(newMap)
+          return { snapshots: newMap, sessionOnly }
         }
       }
       return state
@@ -376,8 +413,8 @@ export const useFileHistoryStore = create<FileHistoryStore>((set, get) => ({
     set((state) => {
       const newMap = new Map(state.snapshots)
       newMap.delete(path)
-      saveToStorage(newMap)
-      return { snapshots: newMap }
+      const sessionOnly = saveToStorage(newMap)
+      return { snapshots: newMap, sessionOnly }
     })
   },
 
@@ -398,8 +435,8 @@ export const useFileHistoryStore = create<FileHistoryStore>((set, get) => ({
       } else {
         newMap.set(path, kept)
       }
-      saveToStorage(newMap)
-      return { snapshots: newMap }
+      const sessionOnly = saveToStorage(newMap)
+      return { snapshots: newMap, sessionOnly }
     })
 
     return deletedCount
@@ -421,8 +458,8 @@ export const useFileHistoryStore = create<FileHistoryStore>((set, get) => ({
       } else {
         newMap.set(path, kept)
       }
-      saveToStorage(newMap)
-      return { snapshots: newMap }
+      const sessionOnly = saveToStorage(newMap)
+      return { snapshots: newMap, sessionOnly }
     })
 
     return deletedCount

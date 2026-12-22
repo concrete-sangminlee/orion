@@ -19,6 +19,7 @@ import {
   printError,
   startSpinner,
   stopSpinner,
+  cleanAIFileOutput,
 } from '../utils.js';
 import { commandHeader, divider, palette } from '../ui.js';
 import { renderMarkdown } from '../markdown.js';
@@ -447,8 +448,9 @@ ${scan.sampleFiles.map(f => `### ${f.path}\n\`\`\`${f.language}\n${f.content}\n\
     // The reply becomes the whole file, so a cut-off one is refused.
   }, { requireComplete: true });
 
-  if (!result.trim()) throw new Error('The AI returned an empty document.');
-  return result;
+  const document = cleanAIFileOutput(result, null);
+  if (!document) throw new Error('The AI returned an empty document.');
+  return document;
 }
 
 // ─── Auto-Learn (Pattern Detection from AI Interactions) ─────────────────────

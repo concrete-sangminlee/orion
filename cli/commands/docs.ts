@@ -19,6 +19,7 @@ import {
   stopSpinner,
   loadProjectContext,
   writeFileContent,
+  cleanAIFileOutput,
 } from '../utils.js';
 import {
   createStreamHandler,
@@ -257,8 +258,21 @@ function backupBeforeWrite(targetPath: string): void {
 
 // ─── Command Modes ───────────────────────────────────────────────────────────
 
+/**
+ * The documented file in the AI's reply. The model may introduce the code block
+ * it was asked for with a sentence. Only fences at the start of a line count
+ * (documentation often holds indented or ` * ` ones), up to the last of them.
+ * Documenting never shortens a file, so a shorter block is an example inside
+ * the file, not the file itself.
+ */
+export function extractDocumentedCode(reply: string, original: string): string {
+  const block = reply.match(/^```[\w+#.-]*[ \t]*\r?\n([\s\S]*)^```[ \t]*\r?$/m);
+  const code = block && block[1].trim().length >= original.trim().length ? block[1] : reply;
+  return cleanAIFileOutput(code, original);
+}
+
 async function generateJSDoc(filePath: string): Promise<void> {
-  const file = readAndValidateFile(filePath);
+  const file = readAndValidateFile(filePath, { strict: true });
   if (!file) {
     process.exit(1);
   }
@@ -285,11 +299,10 @@ async function generateJSDoc(filePath: string): Promise<void> {
     // The reply replaces the whole file, so a truncated one must not be used.
     await askAI(fullSystemPrompt, userMessage, callbacks, { requireComplete: true });
 
-    const response = getResponse();
-
-    // Extract code from response
-    const codeMatch = response.match(/```[\w]*\n([\s\S]*?)```/);
-    const documentedCode = codeMatch ? codeMatch[1].trimEnd() + '\n' : response;
+    const documentedCode = extractDocumentedCode(getResponse(), file.content);
+    if (!documentedCode) {
+      throw new Error('The AI returned an empty file. Nothing was written.');
+    }
 
     // Show preview
     console.log();
@@ -396,9 +409,17 @@ async function generateReadme(dirPath: string): Promise<void> {
 
     const { callbacks, getResponse } = createSilentStreamHandler(spinner2, 'README generated');
 
-    await askAI(fullSystemPrompt, userMessage, callbacks);
+    // The reply becomes the whole file, so a cut-off one is refused.
+    await askAI(fullSystemPrompt, userMessage, callbacks, { requireComplete: true });
 
-    const readmeContent = getResponse();
+    const targetPath = path.join(resolvedDir, 'README.md');
+    const readmeContent = cleanAIFileOutput(
+      getResponse(),
+      fs.existsSync(targetPath) ? fs.readFileSync(targetPath, 'utf-8') : null,
+    );
+    if (!readmeContent) {
+      throw new Error('The AI returned an empty README. Nothing was written.');
+    }
 
     // Show preview
     console.log();
@@ -408,7 +429,6 @@ async function generateReadme(dirPath: string): Promise<void> {
     console.log(divider());
 
     // Confirm write
-    const targetPath = path.join(resolvedDir, 'README.md');
     const shouldWrite = await confirmWrite(targetPath);
 
     if (shouldWrite) {

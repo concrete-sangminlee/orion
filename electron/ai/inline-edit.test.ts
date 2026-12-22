@@ -31,6 +31,7 @@ import {
   registerInlineEditHandlers,
   type CallModel,
 } from './inline-edit'
+import { DEFAULT_PRIVACY_SETTINGS, createPrivacyGate, setPrivacyGate } from '../privacy/gate'
 
 const request = (overrides: Record<string, unknown> = {}) => ({
   instruction: 'Rename x to count',
@@ -136,6 +137,19 @@ describe('createInlineEditor', () => {
 
     expect(result).toEqual({ error: expect.stringContaining('starts or ends inside a 주민등록번호') })
     expect(callModel).not.toHaveBeenCalled()
+  })
+
+  it('refuses a selection that cuts one of the user\'s own terms, and ignores a kind that is off', async () => {
+    setPrivacyGate(createPrivacyGate({ getSettings: () => ({ cloudAi: 'mask', kinds: ['phone'], customTerms: ['홍길동'] }) }))
+    try {
+      const callModel = replying('x')
+      const editor = createInlineEditor({ callModel })
+      await expect(editor.edit(request({ before: '고객 홍길', code: '동\n', after: '' }))).resolves.toEqual({ error: expect.stringContaining('지정어') })
+      expect(callModel).not.toHaveBeenCalled()
+      await expect(editor.edit(request({ before: '"900101-12', code: '34568"\n', after: '' }))).resolves.toEqual({ text: 'x\n' })
+    } finally {
+      setPrivacyGate(createPrivacyGate({ getSettings: () => DEFAULT_PRIVACY_SETTINGS }))
+    }
   })
 
   it('accepts a selection that holds a whole identifier (the gate masks it)', async () => {

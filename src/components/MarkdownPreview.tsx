@@ -1,6 +1,8 @@
 import { useState, useMemo, useCallback, useRef, useEffect } from 'react'
 import { anchorTargetId, headingId, resolveMarkdownLink } from '@/utils/markdownLinks'
 import { filePathToFileUrl } from '@/utils/pathSegments'
+import { escapeHtml, highlightCode } from '@/utils/highlightCode'
+import { isFenceOpening, readFencedBlock } from '@shared/markdown-fences'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -38,15 +40,6 @@ type ViewMode = 'preview' | 'source' | 'split'
  */
 function headingIdFromHtml(html: string): string {
   return escapeHtml(headingId(html.replace(/<[^>]*>/g, '').replace(/&(?:amp|lt|gt|quot|#0?39);/g, '')))
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
 }
 
 const DISALLOWED_MARKDOWN_URL_CHARS = /[\x00-\x1F\x7F<>"'`\\]/
@@ -143,59 +136,15 @@ export function sanitizeCustomCss(css: string): string {
   return sanitized
 }
 
-// ─── Syntax Highlighting ─────────────────────────────────────────────────────
-
-function highlightCode(code: string, lang: string): string {
-  const jsKeywords = /\b(const|let|var|function|return|if|else|for|while|do|switch|case|break|continue|new|this|class|extends|import|export|default|from|async|await|try|catch|finally|throw|typeof|instanceof|in|of|yield|static|get|set|null|undefined|true|false|void|delete|super)\b/g
-  const pyKeywords = /\b(def|class|return|if|elif|else|for|while|import|from|as|try|except|finally|raise|with|yield|lambda|pass|break|continue|and|or|not|in|is|None|True|False|self|global|nonlocal|assert|del|print)\b/g
-  const tsKeywords = /\b(const|let|var|function|return|if|else|for|while|do|switch|case|break|continue|new|this|class|extends|import|export|default|from|async|await|try|catch|finally|throw|typeof|instanceof|in|of|yield|static|get|set|null|undefined|true|false|void|delete|super|interface|type|enum|implements|namespace|abstract|declare|readonly|private|protected|public|as|keyof|infer|never|unknown|any)\b/g
-  const goKeywords = /\b(func|return|if|else|for|range|switch|case|break|continue|var|const|type|struct|interface|map|chan|go|defer|select|package|import|nil|true|false|make|len|cap|append|copy|delete|new|panic|recover)\b/g
-  const rustKeywords = /\b(fn|let|mut|return|if|else|for|while|loop|match|break|continue|struct|enum|impl|trait|pub|use|mod|crate|self|super|where|async|await|move|ref|type|const|static|unsafe|extern|true|false|None|Some|Ok|Err|Self|dyn|Box|Vec|String|Option|Result)\b/g
-  const javaKeywords = /\b(public|private|protected|static|final|abstract|class|interface|extends|implements|new|return|if|else|for|while|do|switch|case|break|continue|try|catch|finally|throw|throws|import|package|void|int|long|double|float|boolean|char|byte|short|null|true|false|this|super|instanceof|synchronized|volatile|transient|native|enum)\b/g
-  const cKeywords = /\b(int|long|short|char|float|double|void|unsigned|signed|const|static|extern|auto|register|volatile|return|if|else|for|while|do|switch|case|break|continue|struct|union|enum|typedef|sizeof|NULL|true|false|include|define|ifdef|ifndef|endif|pragma)\b/g
-  const cssKeywords = /\b(color|background|margin|padding|border|display|position|width|height|font|text|align|flex|grid|overflow|transition|transform|animation|opacity|z-index|top|left|right|bottom|none|auto|inherit|initial|important)\b/g
-  const sqlKeywords = /\b(SELECT|FROM|WHERE|INSERT|UPDATE|DELETE|CREATE|DROP|ALTER|TABLE|INDEX|JOIN|LEFT|RIGHT|INNER|OUTER|ON|AND|OR|NOT|NULL|IN|BETWEEN|LIKE|ORDER|BY|GROUP|HAVING|LIMIT|OFFSET|UNION|AS|INTO|VALUES|SET|COUNT|SUM|AVG|MAX|MIN|DISTINCT)\b/gi
-  const shellKeywords = /\b(echo|cd|ls|mkdir|rm|cp|mv|cat|grep|sed|awk|find|chmod|chown|sudo|apt|yum|npm|yarn|pip|git|docker|curl|wget|export|source|alias|if|then|else|fi|for|do|done|while|case|esac|function|return|exit)\b/g
-
-  let keywords: RegExp
-  const l = lang.toLowerCase()
-  switch (l) {
-    case 'javascript': case 'js': case 'jsx': keywords = jsKeywords; break
-    case 'typescript': case 'ts': case 'tsx': keywords = tsKeywords; break
-    case 'python': case 'py': keywords = pyKeywords; break
-    case 'go': case 'golang': keywords = goKeywords; break
-    case 'rust': case 'rs': keywords = rustKeywords; break
-    case 'java': case 'kotlin': keywords = javaKeywords; break
-    case 'c': case 'cpp': case 'c++': case 'h': keywords = cKeywords; break
-    case 'css': case 'scss': case 'less': keywords = cssKeywords; break
-    case 'sql': keywords = sqlKeywords; break
-    case 'bash': case 'sh': case 'shell': case 'zsh': keywords = shellKeywords; break
-    default: keywords = jsKeywords
-  }
-
-  let escaped = escapeHtml(code)
-
-  // Strings (double then single)
-  escaped = escaped.replace(/(["'])(?:(?=(\\?))\2.)*?\1/g, '<span class="md-hl-string">$&</span>')
-  // Multi-line comments
-  escaped = escaped.replace(/\/\*[\s\S]*?\*\//g, '<span class="md-hl-comment">$&</span>')
-  // Single-line comments
-  escaped = escaped.replace(/(\/\/.*$|#(?!include|define|ifdef|ifndef|endif|pragma).*$)/gm, '<span class="md-hl-comment">$&</span>')
-  // Numbers
-  escaped = escaped.replace(/\b(\d+\.?\d*(?:e[+-]?\d+)?|0x[0-9a-f]+|0b[01]+|0o[0-7]+)\b/gi, '<span class="md-hl-number">$&</span>')
-  // Decorators / annotations
-  escaped = escaped.replace(/@\w+/g, '<span class="md-hl-decorator">$&</span>')
-  // Keywords
-  escaped = escaped.replace(keywords, '<span class="md-hl-keyword">$&</span>')
-  // Function calls (word followed by opening paren)
-  escaped = escaped.replace(/\b([a-zA-Z_]\w*)\s*(?=\()/g, '<span class="md-hl-function">$1</span>')
-
-  return escaped
-}
-
 // ─── Frontmatter Parsing ─────────────────────────────────────────────────────
 
-function parseFrontmatter(content: string): { frontmatter: FrontmatterData | null; body: string } {
+/** Every rule below looks for `\n`; files written on Windows have `\r\n`. */
+function withLf(content: string): string {
+  return content.replace(/\r\n?/g, '\n')
+}
+
+function parseFrontmatter(source: string): { frontmatter: FrontmatterData | null; body: string } {
+  const content = withLf(source)
   const match = content.match(/^---\n([\s\S]*?)\n---\n/)
   if (!match) return { frontmatter: null, body: content }
 
@@ -215,7 +164,7 @@ function parseFrontmatter(content: string): { frontmatter: FrontmatterData | nul
 function extractToc(content: string): TocEntry[] {
   const entries: TocEntry[] = []
   // Strip frontmatter first
-  const body = content.replace(/^---\n[\s\S]*?\n---\n/, '')
+  const body = withLf(content).replace(/^---\n[\s\S]*?\n---\n/, '')
   const lines = body.split('\n')
   for (const line of lines) {
     const m = line.match(/^(#{1,6})\s+(.+)$/)
@@ -246,7 +195,16 @@ function renderMermaidSvg(code: string): string {
     return renderPieSvg(trimmed)
   }
 
-  // Fallback: styled code display
+  return renderMermaidPlaceholder(code)
+}
+
+/**
+ * The source itself, for a diagram type not drawn here or one with nothing to
+ * draw yet (`pie` on its own). Not renderMermaidSvg, which picks the renderer
+ * by type and would call the one that gave up again, without end.
+ */
+function renderMermaidPlaceholder(code: string): string {
+  const type = code.trim().split(/\s/)[0].toLowerCase()
   return `<div class="md-mermaid-placeholder"><div class="md-mermaid-header"><span class="md-mermaid-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></span>Mermaid Diagram<span class="md-mermaid-badge">${escapeHtml(type || 'diagram')}</span></div><pre class="md-mermaid-code"><code>${escapeHtml(code)}</code></pre></div>`
 }
 
@@ -323,7 +281,7 @@ function renderSequenceSvg(code: string): string {
     }
   }
 
-  if (participants.length === 0) return renderMermaidSvg(code)
+  if (participants.length === 0) return renderMermaidPlaceholder(code)
 
   const colW = 160
   const width = participants.length * colW + 40
@@ -367,7 +325,7 @@ function renderPieSvg(code: string): string {
     if (dMatch) entries.push({ label: dMatch[1], value: parseFloat(dMatch[2]) })
   }
 
-  if (entries.length === 0) return renderMermaidSvg(code)
+  if (entries.length === 0) return renderMermaidPlaceholder(code)
 
   const total = entries.reduce((s, e) => s + e.value, 0)
   const colors = ['#388bfd', '#f97583', '#56d364', '#e3b341', '#bc8cff', '#79c0ff', '#ff9a00', '#3fb950']
@@ -401,6 +359,38 @@ function renderPieSvg(code: string): string {
 
 // ─── Markdown Parser ─────────────────────────────────────────────────────────
 
+/** `> ` and list markers before a fence that opens on the same line. */
+const FENCE_CONTAINER = /^\s*(?:(?:>|[-*+]|\d{1,9}[.)])\s+)+/
+
+/** `source` with each fenced block swapped for what `render` returns, kept in its quote or list item. */
+function replaceFencedBlocks(source: string, render: (lang: string, code: string) => string): string {
+  const lines = source.split('\n')
+  const out: string[] = []
+  let i = 0
+  while (i < lines.length) {
+    const prefix = FENCE_CONTAINER.exec(lines[i])?.[0] ?? ''
+    if (!isFenceOpening(lines[i].slice(prefix.length))) {
+      out.push(lines[i++])
+      continue
+    }
+    if (prefix.includes('>')) {
+      // The block ends with the quote at the latest; its lines carry the `>` too.
+      const quoted = [lines[i].slice(prefix.length)]
+      for (let j = i + 1; j < lines.length && /^\s*>/.test(lines[j]); j++) quoted.push(lines[j].replace(/^\s*(?:>\s?)+/, ''))
+      const block = readFencedBlock(quoted, 0)!
+      out.push(prefix + render(block.language, block.code))
+      i += block.next
+      continue
+    }
+    // In a list item the code is indented as far as the fence.
+    lines[i] = ' '.repeat(prefix.length) + lines[i].slice(prefix.length)
+    const block = readFencedBlock(lines, i)!
+    out.push((prefix || /^\s*/.exec(lines[i])![0]) + render(block.language, block.code))
+    i = block.next
+  }
+  return out.join('\n')
+}
+
 export function parseMarkdown(content: string, options: ParseMarkdownOptions = {}): string {
   const protectedHtml: string[] = []
   const protectHtml = (value: string) => {
@@ -409,18 +399,15 @@ export function parseMarkdown(content: string, options: ParseMarkdownOptions = {
     return marker
   }
 
-  let html = content.replace(PROTECT_CHARS, '')
-
   // Fenced code blocks (with mermaid handling)
-  html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
-    const trimmedCode = code.replace(/\n$/, '')
+  let html = replaceFencedBlocks(withLf(content.replace(PROTECT_CHARS, '')), (lang, code) => {
     if (lang.toLowerCase() === 'mermaid') {
-      return protectHtml(renderMermaidSvg(trimmedCode))
+      return protectHtml(renderMermaidSvg(code))
     }
-    const highlighted = highlightCode(trimmedCode, lang || 'text')
+    const highlighted = highlightCode(code, lang || 'text')
     const lines = highlighted.split('\n')
     const numberedLines = lines.map((line, i) =>
-      `<span class="md-code-line"><span class="md-code-ln">${i + 1}</span>${line || ' '}</span>`
+      `<span class="md-code-line"><span class="md-code-ln">${i + 1}</span>${line || '<span class="md-code-blank"> </span>'}</span>`
     ).join('\n')
     return protectHtml(`<div class="md-code-wrapper"><div class="md-code-header"><span class="md-code-lang">${escapeHtml(lang || 'text')}</span><button class="md-code-copy" type="button"><svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><path d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 010 1.5h-1.5a.25.25 0 00-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 00.25-.25v-1.5a.75.75 0 011.5 0v1.5A1.75 1.75 0 019.25 16h-7.5A1.75 1.75 0 010 14.25v-7.5z"/><path d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0114.25 11h-7.5A1.75 1.75 0 015 9.25v-7.5zm1.75-.25a.25.25 0 00-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 00.25-.25v-7.5a.25.25 0 00-.25-.25h-7.5z"/></svg><span class="md-copy-text">Copy</span></button></div><pre class="md-code-block"><code>${numberedLines}</code></pre></div>`)
   })
@@ -559,15 +546,15 @@ export function parseMarkdown(content: string, options: ParseMarkdownOptions = {
     html += footnotesHtml
   }
 
-  // Newest first: a protected value can hold markers of earlier ones (an image inside a link).
-  for (let index = protectedHtml.length - 1; index >= 0; index--) {
-    html = html.replaceAll(`${PROTECT_OPEN}${index}${PROTECT_CLOSE}`, protectedHtml[index])
-  }
+  // Paragraphs (lines not already wrapped, nor a generated block)
+  html = html.replace(/^(?!<[a-z/!]|\uE000|\s+\uE000\d+\uE001$|\s*$)(.+)$/gm, '<p class="md-p">$1</p>')
 
-  // Paragraphs (lines not already wrapped)
-  html = html.replace(/^(?!<[a-z/!]|$|\s*$)(.+)$/gm, '<p class="md-p">$1</p>')
-
-  return html
+  // Last, and by a function: a replacement string gives `$$` and `$'` in the
+  // code a meaning. A protected value can hold markers of earlier ones (an
+  // image inside a link).
+  const restore = (text: string): string =>
+    text.replace(/\uE000(\d+)\uE001/g, (_, index: string) => restore(protectedHtml[Number(index)]))
+  return restore(html)
 }
 
 // ─── HTML Export Generator ───────────────────────────────────────────────────
@@ -942,8 +929,10 @@ export default function MarkdownPreview({ content, style, customCSS = '', onNavi
     if (copyBtn) {
       e.preventDefault()
       const wrapper = copyBtn.closest('.md-code-wrapper')
-      const codeEl = wrapper?.querySelector('code')
+      const codeEl = wrapper?.querySelector('code')?.cloneNode(true) as HTMLElement | undefined
       if (codeEl) {
+        // The line numbers, and the space that gives a blank line its height, are not code.
+        codeEl.querySelectorAll('.md-code-ln, .md-code-blank').forEach((el) => el.remove())
         navigator.clipboard.writeText(codeEl.textContent || '').then(() => {
           const textEl = copyBtn.querySelector('.md-copy-text')
           if (textEl) {

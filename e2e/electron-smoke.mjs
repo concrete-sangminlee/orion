@@ -15,6 +15,7 @@
  *   (after `npx electron-builder --config electron-builder.yml --dir`), which also
  *   covers what only exists in a package: the asar layout and shipped native modules.
  */
+import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -94,7 +95,7 @@ const fakeOllama = http.createServer((request, response) => {
 })
 await new Promise((resolve) => fakeOllama.listen(0, '127.0.0.1', resolve))
 
-// A stand-in for the Anthropic API (the SDK honours ANTHROPIC_BASE_URL), so
+// A stand-in for the Anthropic API (the main process's fetch is pointed at it), so
 // the privacy gate can be checked on a real request leaving the app: it
 // records each body and answers with a reply that quotes a placeholder.
 const cloudRequests = []
@@ -140,7 +141,8 @@ await new Promise((resolve) => fakeLaw.listen(0, '127.0.0.1', resolve))
 const env = {
   ...process.env,
   OLLAMA_HOST: `127.0.0.1:${fakeOllama.address().port}`,
-  ANTHROPIC_BASE_URL: `http://127.0.0.1:${fakeAnthropic.address().port}`,
+  // As a shell set up for another tool: the app must not send its key there.
+  ANTHROPIC_BASE_URL: 'http://127.0.0.1:9',
   ORION_LAW_API_BASE: `http://127.0.0.1:${fakeLaw.address().port}/DRF`,
 }
 delete env.VITE_DEV_SERVER_URL
@@ -154,6 +156,13 @@ const sampleFile = path.join(workspaceDir, 'greeting.ts')
 fs.writeFileSync(sampleFile, 'export const greeting: string = "hello from orion"\n')
 const secondFile = path.join(workspaceDir, 'farewell.ts')
 fs.writeFileSync(secondFile, 'export const farewell = "bye"\n')
+// A repository in which greeting.ts has changes, for the marks in the gutter.
+const git = (...args) => execFileSync('git', ['-c', 'user.name=e2e', '-c', 'user.email=e2e@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: workspaceDir, stdio: 'ignore' })
+git('init')
+git('config', 'core.autocrlf', 'false')
+git('add', '.')
+git('commit', '-m', 'first')
+fs.appendFileSync(sampleFile, '// line b\n// line a\n')
 
 const app = await _electron.launch({
   executablePath: packagedApp ?? require('electron'),
@@ -241,6 +250,10 @@ try {
   await win.waitForSelector('.monaco-editor .view-lines', { timeout: 30_000 })
   await win.waitForFunction(() => document.querySelector('.monaco-editor .view-lines')?.textContent?.includes('hello'), null, { timeout: 15_000 })
   check((await editorText()).includes('hello from orion'), 'opening a file shows it in the Monaco editor')
+  // The first file's editor mounts after the panel does; its git marks were lost.
+  const gutterMark = win.locator('.monaco-editor .orion-git-gutter-added')
+  await gutterMark.first().waitFor({ state: 'attached', timeout: 10_000 }).catch(() => {})
+  check((await gutterMark.count()) > 0, 'the first file opened shows its git changes in the gutter')
 
   // Undo must stay inside the file: with one shared model, Ctrl+Z after
   // switching tabs restored the previous file's text into the current one.
@@ -324,6 +337,40 @@ try {
   await win.waitForSelector('textarea[placeholder^="Describe code to generate at cursor"]', { timeout: 5_000 }).catch(() => {})
   check((await win.locator('textarea[placeholder^="Describe code to generate at cursor"]').count()) > 0, 'Ctrl+I in the editor opens the inline AI edit')
   await win.keyboard.press('Escape')
+
+  // Split view: a command run from the palette acts on the pane used last, and
+  // the status bar describes that pane. Both used to stay with the first one.
+  const listFile = path.join(workspaceDir, 'list.json')
+  fs.writeFileSync(listFile, '[\r\n2,\r\n1\r\n]\r\n')
+  await openFile(listFile)
+  const paneText = (name) => win.evaluate((end) => window.monaco.editor.getEditors().find((editor) => editor.getModel()?.uri.path.endsWith(end))?.getValue(), name)
+  await win.waitForFunction(() => window.monaco.editor.getEditors()[0]?.getModel()?.uri.path.endsWith('/list.json'), null, { timeout: 15_000 })
+  await win.evaluate(() => window.dispatchEvent(new Event('orion:split-editor-right')))
+  await win.waitForFunction(() => window.monaco.editor.getEditors().some((editor) => editor.getModel()?.uri.path.endsWith('/greeting.ts')), null, { timeout: 15_000 })
+  const statusBarShows = (language, eol) => win.waitForFunction(
+    ([wantedLanguage, wantedEol]) => document.querySelector(`[title^="Language: ${wantedLanguage} ("]`) && document.querySelector('[title^="End of line"]')?.textContent.includes(wantedEol),
+    [language, eol], { timeout: 5_000 },
+  ).then(() => true, () => false)
+  const splitFirst = await statusBarShows('JSON', 'CRLF')
+  await win.locator('.monaco-editor .view-lines', { hasText: 'line b' }).click()
+  const splitSecond = await statusBarShows('TypeScript', 'LF')
+  check(splitFirst && splitSecond, `the status bar follows the pane in use (${splitFirst}, ${splitSecond})`)
+  await win.keyboard.press('Control+a')
+  await win.keyboard.press('Control+Shift+p')
+  await win.waitForFunction(() => document.activeElement?.tagName === 'INPUT', null, { timeout: 5_000 })
+  await win.keyboard.type('Sort Lines Ascending')
+  await win.waitForTimeout(300)
+  await win.keyboard.press('Enter')
+  await win.waitForFunction(() => window.monaco.editor.getEditors().some((editor) => editor.getValue().includes('// line a\n// line b')), null, { timeout: 5_000 }).catch(() => {})
+  const sorted = await paneText('/greeting.ts')
+  check(
+    sorted.includes('// line a\n// line b') && (await paneText('/list.json')) === '[\r\n2,\r\n1\r\n]\r\n',
+    `a palette command acts on the second pane after it was used (${JSON.stringify(sorted)})`,
+  )
+  // Monaco logs "Canceled" when an editor goes away right after an edit in it.
+  await win.waitForTimeout(1500)
+  await win.evaluate(() => window.dispatchEvent(new Event('orion:split-editor-right')))
+  await win.waitForFunction(() => window.monaco.editor.getEditors().length === 1, null, { timeout: 5_000 }).catch(() => {})
 
   // Integrated terminal: a real pty runs a command in the workspace.
   const terminal = await win.evaluate(async () => {
@@ -452,6 +499,17 @@ try {
   const rrn = '900101-1234568'
   const privacyDefaults = await win.evaluate(() => window.api.privacyGetSettings())
   check(privacyDefaults.cloudAi === 'mask', `cloud AI requests are masked by default (${privacyDefaults.cloudAi})`)
+  // The app always calls the provider's own address, so the stand-in is put
+  // behind fetch. Nothing else may leave this machine.
+  await app.evaluate((_electron, port) => {
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (input, init) => {
+      const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url)
+      if (url.origin === 'https://api.anthropic.com') return realFetch(`http://127.0.0.1:${port}${url.pathname}${url.search}`, init)
+      if (url.hostname !== '127.0.0.1' || url.port === '9') throw new Error(`Unexpected request to ${url.origin}`)
+      return realFetch(input, init)
+    }
+  }, fakeAnthropic.address().port)
   const edit = await win.evaluate((code) => window.api.aiEdit({ instruction: 'check', code, model: 'Claude Opus 5.5' }), `const id = "${rrn}"`)
   check(cloudRequests.length === 1 && !cloudRequests[0].body.includes('900101') && cloudRequests[0].body.includes('[주민등록번호-1]'), 'an inline edit reaches the provider with the resident number masked')
   check(edit.text === `const id = "${rrn}" // checked`, `the reply comes back with the original value restored (${JSON.stringify(edit)})`)

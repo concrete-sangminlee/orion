@@ -15,6 +15,8 @@ files:
   - dist
   # Source maps are for debugging builds, not for users (about 45 MB).
   - "!**/*.map"
+  # Type-check cache, written into dist-electron.
+  - "!**/*.tsbuildinfo"
 
 npmRebuild: true
 asar: true
@@ -246,9 +248,11 @@ deb:
   # electron-builder's default dependency list matches current Electron. The
   # old explicit list named packages Debian and Ubuntu no longer ship
   # (gconf2, gconf-service, libappindicator1), so the .deb could not install.
+  # No afterInstall/afterRemove either: they replace electron-builder's own
+  # scripts, which put `orion-ide` on the PATH and set up the Chromium sandbox
+  # (AppArmor profile, chrome-sandbox mode). Without that the app does not
+  # start on Ubuntu 24.04, which restricts unprivileged user namespaces.
   priority: optional
-  afterInstall: build/linux/after-install.sh
-  afterRemove: build/linux/after-remove.sh
 
 snap:
   stagePackages:

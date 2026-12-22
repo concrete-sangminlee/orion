@@ -141,18 +141,44 @@ export function luhnValid(digits: string): boolean {
 
 // ─── Detectors ───────────────────────────────────────────────────────────────
 
-/** Not preceded or followed by another digit, letter or hyphen-digit, so parts of longer numbers are not matched. */
-const B = '(?<![\\w-])'
-const E = '(?![\\w]|-\\d)'
+/**
+ * Not preceded or followed by another digit, letter or hyphen-digit, so parts
+ * of longer numbers are not matched. An underscore does not count: client
+ * files are named `홍길동_900101-1234567.pdf`.
+ */
+const B = '(?<![A-Za-z0-9-])'
+const E = '(?![A-Za-z0-9]|-\\d)'
 
+/** Hyphens and the dashes Word, HWP and PDFs put in their place. */
+const D = '\\-\u2010-\u2013\u2212\uFF0D'
+/** A separator between digit groups: a dash that may have a space on either side, a dot or a space. */
+const SEP = `(?: ?[${D}] ?|[.\u00B7\\s])`
+
+/**
+ * Bare digits joined by an underscore to letters or digits (`order_1234567891`,
+ * `1_1234567891`) are part of a code identifier, where a one-digit checksum or
+ * a nearby word is too weak a sign of a personal number.
+ */
+function inCodeIdentifier(value: string, before: string, after: string): boolean {
+  return /^\d+$/.test(value) && (/[A-Za-z0-9]_$/.test(before) || /^_[A-Za-z0-9]/.test(after))
+}
+
+const REGISTRATION_CONTEXT = /(주민|외국인|rrn|jumin|resident)/i
 const ACCOUNT_CONTEXT = /(계좌|통장|예금|입금|출금|송금|이체|예금주|은행|뱅크|국민|신한|우리|하나|기업|농협|수협|신협|새마을|우체국|카카오|토스|케이|산업|증권|account|acct|bank)/i
+/**
+ * A bank right after the number: `110-123-456789 (신한은행)`. Stricter than the
+ * words before it: names that are everyday words (우리, 하나) need 은행 or to
+ * stand alone in parentheses.
+ */
+const ACCOUNT_CONTEXT_AFTER = /^[ \t,/:]{0,3}(?:[(［[] ?[A-Za-z]{0,3}(?:국민|신한|우리|하나|기업|산업|카카오|토스|케이|SC제일|씨티) ?[)\]］]|[(［[]? ?(?:[A-Za-z]{0,3}[가-힣]{0,4}(?:은행|뱅크)|(?:KB국민|신한|NH농협|농협|수협|신협|새마을금고|우체국)(?![가-힣])|예금주|계좌))/
 const PASSPORT_CONTEXT = /(여권|passport)/i
+const PASSPORT_CONTEXT_AFTER = /^[ \t]{0,2}[(,/]? ?(?:여권|passport)/i
 
 interface Detector {
   kind: PiiKind | ((value: string) => PiiKind | null)
   pattern: RegExp
-  /** Accept or reject a candidate; `before` is the text just ahead of it. */
-  accept?: (value: string, before: string) => boolean
+  /** Accept or reject a candidate; `before` and `after` are the text on either side of it. */
+  accept?: (value: string, before: string, after: string) => boolean
 }
 
 const DETECTORS: readonly Detector[] = [
@@ -163,36 +189,43 @@ const DETECTORS: readonly Detector[] = [
   // corporate number when its checksum holds.
   {
     kind: (value) => classifyThirteenDigits(digitsOf(value)),
-    pattern: new RegExp(`${B}\\d{6}\\s?[-–]?\\s?\\d{7}${E}`, 'g'),
+    pattern: new RegExp(`${B}\\d{6}\\s?[${D}]?\\s?\\d{7}${E}`, 'g'),
+    // `ts_1704067200000` also starts with a real date.
+    accept: (value, before, after) =>
+      !inCodeIdentifier(value, before, after) ||
+      (classifyRegistrationNumber(value) !== null && (hasRegistrationCheckDigit(value) || REGISTRATION_CONTEXT.test(before))),
   },
-  // 사업자등록번호: 3-2-5 with separators is always masked; ten bare digits only with a valid checksum.
+  // 사업자등록번호: 3-2-5 with separators is always masked; ten bare digits, or
+  // groups that could be a subtraction (`123 - 45 - 67890`), only with a valid checksum.
   {
     kind: 'businessRn',
-    pattern: new RegExp(`${B}(?:\\d{3}[-.\\s]\\d{2}[-.\\s]\\d{5}|\\d{10})${E}`, 'g'),
-    accept: (value) => /\D/.test(value) || isBusinessRegistrationNumber(value),
+    pattern: new RegExp(`${B}(?:\\d{3}${SEP}\\d{2}${SEP}\\d{5}|\\d{10})${E}`, 'g'),
+    accept: (value, before, after) =>
+      /^\d{3}\D\d{2}\D\d{5}$/.test(value) || (isBusinessRegistrationNumber(digitsOf(value)) && !inCodeIdentifier(value, before, after)),
   },
   // 4-4-4-x (Visa, Mastercard, local cards), or 4-6-5 / 4-6-4 (Amex, Diners).
   {
     kind: 'card',
-    pattern: new RegExp(`${B}(?:\\d{4}(?:[-\\s]?\\d{4}){2}[-\\s]?\\d{1,7}|\\d{4}[-\\s]?\\d{6}[-\\s]?\\d{4,5})${E}`, 'g'),
-    accept: (value) => luhnValid(digitsOf(value)),
+    pattern: new RegExp(`${B}(?:\\d{4}(?:[${D}\\s]?\\d{4}){2}[${D}\\s]?\\d{1,7}|\\d{4}[${D}\\s]?\\d{6}[${D}\\s]?\\d{4,5})${E}`, 'g'),
+    accept: (value, before, after) => luhnValid(digitsOf(value)) && !inCodeIdentifier(value, before, after),
   },
-  { kind: 'phone', pattern: new RegExp(`${B}(?:\\+82[-\\s]?1[016789]|01[016789])[-.\\s]?\\d{3,4}[-.\\s]?\\d{4}${E}`, 'g') },
-  { kind: 'phone', pattern: new RegExp(`${B}(?:\\+82[-\\s]?|0)(?:2|[3-6][1-5]|70|50\\d)[-.)\\s]\\s?\\d{3,4}[-.\\s]\\d{4}${E}`, 'g') },
+  // Mobile: 010-1234-5678, (010) 1234-5678, +82 (0)10-1234-5678, 82-10-1234-5678.
+  { kind: 'phone', pattern: new RegExp(`${B}(?:(?:\\+82[${D}\\s]?(?:\\(0\\) ?)?1|01)[016789]\\)?${SEP}?\\d{3,4}${SEP}?|82[${D} ]10[${D} ]\\d{4}[${D} ])\\d{4}${E}`, 'g') },
+  { kind: 'phone', pattern: new RegExp(`${B}(?:\\+82[${D}\\s]?(?:\\(0\\) ?)?|0)(?:2|[3-6][1-5]|70|50\\d)(?:\\)|\\)?${SEP})\\s?\\d{3,4}${SEP}\\d{4}${E}`, 'g') },
   // Bank accounts have no common format: 10–16 digits in hyphenated groups,
   // or 10–14 bare digits, next to a word about banking.
   {
     kind: 'account',
-    pattern: new RegExp(`${B}(?:\\d{2,6}(?:-\\d{2,8}){1,3}|\\d{10,14})${E}`, 'g'),
-    accept: (value, before) => {
+    pattern: new RegExp(`${B}(?:\\d{2,6}(?:[${D}]\\d{2,8}){1,3}|\\d{10,14})${E}`, 'g'),
+    accept: (value, before, after) => {
       const n = digitsOf(value).length
-      return n >= 10 && n <= 16 && ACCOUNT_CONTEXT.test(before)
+      return n >= 10 && n <= 16 && (ACCOUNT_CONTEXT.test(before) || ACCOUNT_CONTEXT_AFTER.test(after)) && !inCodeIdentifier(value, before, after)
     },
   },
   {
     kind: 'passport',
-    pattern: /(?<![A-Za-z0-9])(?:[MSRODG]\d{8}|M\d{3}[A-Z]\d{4})(?![A-Za-z0-9])/g,
-    accept: (_value, before) => PASSPORT_CONTEXT.test(before),
+    pattern: /(?<![A-Za-z0-9])(?:[MSRODG]\d{8}|M\d{3}[A-Z]\d{4})(?![A-Za-z0-9])/gi,
+    accept: (_value, before, after) => PASSPORT_CONTEXT.test(before) || PASSPORT_CONTEXT_AFTER.test(after),
   },
 ]
 
@@ -200,6 +233,37 @@ const CONTEXT_WINDOW = 30
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Where the user's own terms occur. Hangul is also matched decomposed (NFD),
+ * as macOS stores file and folder names. Other letter case matches only as a
+ * whole word: a term `Han` must not mask part of `change`.
+ */
+function findCustomTerms(text: string, customTerms: readonly string[]): PiiMatch[] {
+  const terms = [...new Set(customTerms.map((term) => term.trim().normalize('NFC')).filter((term) => term.length >= 2))].sort((a, b) => b.length - a.length)
+  if (!terms.length) return []
+  // Not when a final consonant follows: that syllable is another one (오리 in 오린).
+  const spellings = (term: string) => {
+    const decomposed = term.normalize('NFD')
+    return decomposed === term ? [escapeRegExp(term)] : [escapeRegExp(term), `${escapeRegExp(decomposed)}(?![\u11A8-\u11FF\u0300-\u036F])`]
+  }
+  const patterns = [new RegExp(terms.flatMap(spellings).join('|'), 'g')]
+  const cased = terms.filter((term) => term.toLowerCase() !== term.toUpperCase())
+  if (cased.length) {
+    const wholeWord = (term: string) => spellings(term).map((s) => `${/^\p{L}/u.test(term) ? '(?<![\\p{Lu}\\p{Ll}])' : ''}${s}${/\p{L}$/u.test(term) ? '(?![\\p{Lu}\\p{Ll}])' : ''}`)
+    patterns.push(new RegExp(cased.flatMap(wholeWord).join('|'), 'giu'))
+  }
+  const spans = patterns
+    .flatMap((pattern) => [...text.matchAll(pattern)].map((m) => ({ start: m.index, end: m.index + m[0].length })))
+    .sort((a, b) => a.start - b.start || b.end - a.end)
+  const merged: typeof spans = []
+  for (const span of spans) {
+    const last = merged[merged.length - 1]
+    if (last && span.start < last.end) last.end = Math.max(last.end, span.end)
+    else merged.push(span)
+  }
+  return merged.map(({ start, end }) => ({ kind: 'custom', start, end, value: text.slice(start, end) }))
 }
 
 /**
@@ -211,13 +275,7 @@ function escapeRegExp(text: string): string {
 export function findPii(text: string, customTerms: readonly string[] = [], kinds?: ReadonlySet<PiiKind>): PiiMatch[] {
   let found: PiiMatch[] = []
   const wanted = (kind: PiiKind) => !kinds || kinds.has(kind)
-  const terms = [...new Set(customTerms.map((term) => term.trim()).filter((term) => term.length >= 2))].sort((a, b) => b.length - a.length)
-  if (terms.length && wanted('custom')) {
-    const pattern = new RegExp(terms.map(escapeRegExp).join('|'), 'g')
-    for (const match of text.matchAll(pattern)) {
-      found.push({ kind: 'custom', start: match.index, end: match.index + match[0].length, value: match[0] })
-    }
-  }
+  if (wanted('custom')) found = findCustomTerms(text, customTerms)
   for (const detector of DETECTORS) {
     for (const match of text.matchAll(detector.pattern)) {
       const value = match[0]
@@ -226,8 +284,10 @@ export function findPii(text: string, customTerms: readonly string[] = [], kinds
       const overlapping = found.filter((m) => start < m.end && end > m.start)
       // Taken by another identifier, or wholly inside a custom term.
       if (overlapping.some((m) => m.kind !== 'custom' || (m.start <= start && m.end >= end))) continue
-      const before = text.slice(Math.max(0, start - CONTEXT_WINDOW), start)
-      if (detector.accept && !detector.accept(value, before)) continue
+      // Composed, so the words around a number are recognized in decomposed Hangul too.
+      const before = text.slice(Math.max(0, start - CONTEXT_WINDOW), start).normalize('NFC')
+      const after = text.slice(end, end + CONTEXT_WINDOW).normalize('NFC')
+      if (detector.accept && !detector.accept(value, before, after)) continue
       const kind = typeof detector.kind === 'function' ? detector.kind(value) : detector.kind
       if (!kind || !wanted(kind)) continue
       // Masking only the client's name in `hong@acme.co.kr` would send the rest
@@ -398,6 +458,32 @@ export function headAtBoundary(text: string, max: number): string {
   if (/\s/.test(text[max])) return window
   const space = window.search(/\s\S*$/)
   return space === -1 ? '' : window.slice(0, space + 1)
+}
+
+/** How far back `headWithoutCutIdentifier` looks for a line break. */
+const LINE_BREAK_WINDOW = 2_000
+/** Longer than any identifier with its context words. */
+const IDENTIFIER_WINDOW = 200
+
+/**
+ * The first `max` characters of `text`, for a prompt that sends part of a
+ * file, less an identifier the cut would split. Unlike `headAtBoundary` it
+ * keeps nearly all of a file that is one long line (minified code, JSON).
+ */
+export function headWithoutCutIdentifier(text: string, max: number): string {
+  if (text.length <= max) return text
+  const window = text.slice(0, max)
+  if (text[max] === '\n') return window
+  const from = Math.max(0, max - LINE_BREAK_WINDOW)
+  const near = window.slice(from)
+  const line = near.lastIndexOf('\n')
+  if (line !== -1) return window.slice(0, from + line + 1)
+  // No identifier holds one of these, so the last one is a safe place to cut.
+  const delimiter = near.search(/[,;"'{}<>=|][^,;"'{}<>=|]*$/)
+  if (delimiter !== -1) return window.slice(0, from + delimiter + 1)
+  const start = Math.max(0, max - IDENTIFIER_WINDOW)
+  const cut = findPii(text.slice(start, max + IDENTIFIER_WINDOW)).find((m) => start + m.start < max && start + m.end > max)
+  return cut ? window.slice(0, start + cut.start) : window
 }
 
 /** Put the original values back; placeholders the vault does not know stay as they are. */

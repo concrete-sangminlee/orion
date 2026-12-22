@@ -5,6 +5,7 @@ import type { FileNode } from '@shared/types'
 import { useEditorStore } from '@/store/editor'
 import { useFileStore } from '@/store/files'
 import { useToastStore } from '@/store/toast'
+import { useWorkspaceStore } from '@/store/workspace'
 import { useRevealStore } from '@/utils/revealInExplorer'
 import FileExplorer, { DeleteDialog } from './FileExplorer'
 
@@ -347,5 +348,38 @@ describe('FileExplorer delete when the trash is not available', () => {
     await deleteNotes()
     expect(api.deleteFile).not.toHaveBeenCalled()
     expect(useToastStore.getState().toasts).toEqual([])
+  })
+})
+
+describe('FileExplorer filter and exclude patterns', () => {
+  const initial = useWorkspaceStore.getState().settings
+  const exclude = (...excludePatterns: string[]) => useWorkspaceStore.setState({ settings: { ...initial, excludePatterns } })
+  afterEach(() => useWorkspaceStore.setState({ settings: initial }))
+
+  it('shows the matches of a filter inside their folders', () => {
+    render(<FileExplorer />)
+    fireEvent.change(screen.getByPlaceholderText(/filter|search/i), { target: { value: 'button' } })
+    expect(screen.getByText('Button.tsx')).toBeTruthy()
+
+    // Closing a folder there leaves the tree outside the filter as it was.
+    fireEvent.click(screen.getByText('components'))
+    expect(screen.queryByText('Button.tsx')).toBeNull()
+    fireEvent.change(screen.getByPlaceholderText(/filter|search/i), { target: { value: '' } })
+    expect(useFileStore.getState().expandedDirs.size).toBe(0)
+    expect(screen.queryByText('Button.tsx')).toBeNull()
+  })
+
+  it('renders with a pattern that is not a valid expression', () => {
+    exclude('*(', 'tmp[*', 'notes.txt')
+    render(<FileExplorer />)
+    expect(screen.getByText('src/components')).toBeTruthy()
+    expect(screen.queryByText('notes.txt')).toBeNull()
+  })
+
+  it('hides a folder named by its path', () => {
+    exclude('src/components')
+    render(<FileExplorer />)
+    expect(screen.queryByText('src/components')).toBeNull()
+    expect(screen.getByText('src')).toBeTruthy()
   })
 })

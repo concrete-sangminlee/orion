@@ -17,7 +17,7 @@ import {
   readConfig,
 } from '../utils.js';
 import { renderMarkdown } from '../markdown.js';
-import { isDryRun } from '../pipeline.js';
+import { getPipelineOptions, isDryRun } from '../pipeline.js';
 import { commandHeader, table as uiTable, divider, palette } from '../ui.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -252,7 +252,12 @@ async function assignProviders(tasks: AgentTask[], requestedProvider?: string, r
   const providers = await getAvailableProviders();
 
   if (requestedProvider !== undefined || !roundRobin) {
-    const name = requestedProvider ?? readConfig().provider;
+    // With no provider configured, the first available one, in the order every
+    // other command tries them (see resolveProviderConfig).
+    const name = requestedProvider ?? readConfig().provider ?? providers.find(p => p.available)?.provider;
+    if (name === undefined) {
+      return `No AI provider is available: ${providers.map(p => p.reason).join(', ')}. Run \`orion config\` to set one up.`;
+    }
     const chosen = providers.find(p => p.provider === name);
     if (!chosen) {
       return `Unknown provider "${name}". Use one of: ${providers.map(p => p.provider).join(', ')}.`;
@@ -283,7 +288,7 @@ async function assignProviders(tasks: AgentTask[], requestedProvider?: string, r
 // ─── Main Command ────────────────────────────────────────────────────────────
 
 export async function agentCommand(taskDescriptions: string[], options: AgentOptions = {}): Promise<void> {
-  const maxParallel = options.parallel || 3;
+  const maxParallel = options.parallel ?? 3;
   const shouldSave = options.save !== false; // default true
 
   console.log(commandHeader('Orion Multi-Agent'));
@@ -294,6 +299,12 @@ export async function agentCommand(taskDescriptions: string[], options: AgentOpt
     console.log(`  ${palette.dim('Usage: orion agent "task 1" "task 2" "task 3"')}`);
     console.log(`  ${palette.dim('       orion agent "refactor auth" "add tests" --parallel 2')}`);
     console.log();
+    process.exit(1);
+  }
+
+  // Without a worker no task would run.
+  if (!Number.isInteger(maxParallel) || maxParallel < 1) {
+    printError('--parallel must be a whole number, 1 or more.');
     process.exit(1);
   }
 
@@ -332,7 +343,11 @@ export async function agentCommand(taskDescriptions: string[], options: AgentOpt
   });
 
   // Run with concurrency limit and live dashboard updates
+  // Redraw in place on a terminal only: in a pipe or with --json the cursor
+  // codes would end up in the output.
+  const canRedraw = process.stdout.isTTY && !getPipelineOptions().json;
   const updateDashboard = () => {
+    if (!canRedraw) return;
     clearLines(dashboardLineCount);
     const updated = renderDashboard(tasks);
     console.log(updated);
@@ -341,7 +356,7 @@ export async function agentCommand(taskDescriptions: string[], options: AgentOpt
   await runWithConcurrency(taskRunners, maxParallel, updateDashboard);
 
   // Final dashboard update
-  clearLines(dashboardLineCount);
+  if (canRedraw) clearLines(dashboardLineCount);
   console.log(renderDashboard(tasks));
   console.log();
 

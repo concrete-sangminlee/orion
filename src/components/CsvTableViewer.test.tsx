@@ -10,6 +10,15 @@ describe('parseCsv', () => {
     expect(parseCsv('a,b\rc,d\r\ne,f\ng,h', ',')).toEqual([['a', 'b'], ['c', 'd'], ['e', 'f'], ['g', 'h']])
   })
 
+  it('takes a quote inside a field as data', () => {
+    expect(parseCsv('size,qty\n5" disk,3\n6" disk,4', ',')).toEqual([['size', 'qty'], ['5" disk', '3'], ['6" disk', '4']])
+    expect(parseCsv('a\t5"\nb\t6"', '\t')).toEqual([['a', '5"'], ['b', '6"']])
+  })
+
+  it('still opens a quoted field after a space, and unescapes doubled quotes', () => {
+    expect(parseCsv('a, "b, c","say ""hi"" x"\n"",x', ',')).toEqual([['a', ' b, c', 'say "hi" x'], ['', 'x']])
+  })
+
   it('keeps a lone \\r inside quotes as data', () => {
     expect(parseCsv('a\r"x\ry",z', ',')).toEqual([['a'], ['x\ry', 'z']])
   })

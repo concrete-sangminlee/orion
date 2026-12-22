@@ -13,7 +13,7 @@
  * Every cloud request, sent or blocked, is recorded without its content.
  * Pure module: settings and the log are injected.
  */
-import { PII_KINDS, PiiStreamRestorer, PiiVault, addCounts, maskAroundCaret, maskTexts, restorePii, type PiiCounts, type PiiKind } from '../../shared/pii'
+import { PII_KINDS, PiiStreamRestorer, PiiVault, addCounts, maskAroundCaret, maskTexts, restorePii, type MaskOptions, type PiiCounts, type PiiKind } from '../../shared/pii'
 import type { AiFeature, AiTransmissionRecord, CloudAiPolicy, PrivacySettings } from '../../shared/privacy'
 
 export class PrivacyBlockedError extends Error {
@@ -52,6 +52,8 @@ export interface PreparedOutbound {
 
 export interface PrivacyGate {
   prepare(request: OutboundRequest): PreparedOutbound
+  /** What `mask` looks for, for a check that has to happen before the request is built. */
+  maskOptions(): MaskOptions
 }
 
 export interface PrivacyGateDeps {
@@ -121,7 +123,10 @@ export function createPrivacyGate(deps: PrivacyGateDeps): PrivacyGate {
     }
   }
 
+  const maskOptions = ({ kinds, customTerms }: PrivacySettings): MaskOptions => ({ kinds: new Set<PiiKind>([...kinds, 'custom']), customTerms })
+
   return {
+    maskOptions: () => maskOptions(deps.getSettings()),
     prepare(request) {
       if (staysOnThisMachine(request)) return passthrough(request)
       const settings = deps.getSettings()
@@ -134,9 +139,7 @@ export function createPrivacyGate(deps: PrivacyGateDeps): PrivacyGate {
         return passthrough(request)
       }
       const vault = new PiiVault()
-      const kinds = new Set<PiiKind>(settings.kinds)
-      kinds.add('custom')
-      const options = { kinds, customTerms: settings.customTerms }
+      const options = maskOptions(settings)
       // Placeholder-shaped text anywhere in the request is never issued, so the
       // reply's copy of it is not "restored" to someone's identifier.
       if (request.caret) vault.reserve(request.caret.prefix + request.caret.suffix)

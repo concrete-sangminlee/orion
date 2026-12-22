@@ -17,6 +17,8 @@ import {
   printError,
   printInfo,
   printSuccess,
+  printWarning,
+  decodeUtf8Strict,
 } from '../utils.js';
 import { createStreamHandler, printCommandError } from '../shared.js';
 import { commandHeader, divider, table as uiTable, palette } from '../ui.js';
@@ -95,6 +97,10 @@ interface ParsedData {
   rows: string[][];
   rawContent: string;
   totalRows: number;
+  /** Why the rows do not hold all of the file, so that converting it would lose data. */
+  problem?: string;
+  /** Top-level JSON keys beside the array the rows come from. */
+  leftOut?: string[];
 }
 
 /**
@@ -163,9 +169,23 @@ export function parseCSV(content: string, delimiter = ','): ParsedData {
   };
 }
 
-export function parseJSON(content: string): ParsedData {
-  const parsed = JSON.parse(content);
+/**
+ * JSON.parse, but a number with more digits than JavaScript numbers hold (a
+ * 20-digit ID) becomes a string with the digits as written instead of being
+ * rounded.
+ */
+function parseJSONKeepingDigits(content: string): any {
+  const parsed = JSON.parse(content); // reports syntax errors against the original text
+  const kept = content.replace(/"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, token =>
+    (!token.startsWith('"') && token.replace(/[eE].*$|\D/g, '').length > 15 && String(Number(token)) !== token ? `"${token}"` : token));
+  return kept === content ? parsed : JSON.parse(kept);
+}
+
+export function parseJSON(raw: string): ParsedData {
+  const content = raw.replace(/^\uFEFF/, ''); // JSON.parse rejects a byte order mark
+  const parsed = parseJSONKeepingDigits(content);
   let dataArray: any[];
+  let leftOut: string[] = [];
 
   if (Array.isArray(parsed)) {
     dataArray = parsed;
@@ -174,6 +194,7 @@ export function parseJSON(content: string): ParsedData {
     const arrayKey = Object.keys(parsed).find(k => Array.isArray(parsed[k]));
     if (arrayKey) {
       dataArray = parsed[arrayKey];
+      leftOut = Object.keys(parsed).filter(k => k !== arrayKey);
     } else {
       dataArray = [parsed];
     }
@@ -182,7 +203,7 @@ export function parseJSON(content: string): ParsedData {
   }
 
   if (dataArray.length === 0) {
-    return { format: 'json', headers: [], rows: [], rawContent: content, totalRows: 0 };
+    return { format: 'json', headers: [], rows: [], rawContent: content, totalRows: 0, leftOut };
   }
 
   // Headers are the union of every object's keys, in first-seen order
@@ -206,12 +227,17 @@ export function parseJSON(content: string): ParsedData {
     })
   );
 
+  // Only an object has named values to put in columns.
+  const notObject = dataArray.findIndex(item => !item || typeof item !== 'object' || Array.isArray(item));
+
   return {
     format: 'json',
     headers,
     rows,
     rawContent: content,
     totalRows: rows.length,
+    leftOut,
+    problem: notObject === -1 ? undefined : `Item ${notObject + 1} of the array is not an object, so it has no columns.`,
   };
 }
 
@@ -222,7 +248,14 @@ function loadDataFile(filePath: string): ParsedData {
     throw new Error(`File not found: ${resolvedPath}`);
   }
 
-  const content = fs.readFileSync(resolvedPath, 'utf-8');
+  const buffer = fs.readFileSync(resolvedPath);
+  let content: string;
+  try {
+    content = decodeUtf8Strict(buffer, path.basename(resolvedPath));
+  } catch (err) {
+    // Not decoded by guess: a wrong guess changes characters without a sign.
+    throw new Error(`${path.basename(resolvedPath)} is not UTF-8 text (Excel saves "CSV" in the system's encoding, such as CP949). Save it as "CSV UTF-8" or convert it to UTF-8 first.`, { cause: err });
+  }
   const ext = path.extname(resolvedPath).toLowerCase();
 
   if (ext === '.json') {
@@ -257,13 +290,18 @@ export function convertToCSV(data: ParsedData): string {
 }
 
 function convertToJSON(data: ParsedData): string {
-  const objects = data.rows.map(row => {
-    const obj: Record<string, string> = {};
-    data.headers.forEach((h, i) => {
-      obj[h] = row[i] || '';
-    });
-    return obj;
-  });
+  // An object holds one value per name, and only the named columns.
+  const duplicate = data.headers.find((h, i) => data.headers.indexOf(h) !== i);
+  if (duplicate !== undefined) {
+    throw new Error(`The column name "${duplicate}" occurs more than once; JSON would keep only one of these columns. Rename the columns first.`);
+  }
+  const tooLong = data.rows.findIndex(row => row.slice(data.headers.length).some(cell => cell !== ''));
+  if (tooLong !== -1) {
+    throw new Error(`Data row ${tooLong + 1} has ${data.rows[tooLong].length} cells, but there are only ${data.headers.length} columns; JSON would lose the extra cells. Fix the row first (does a value need quotes?).`);
+  }
+
+  // fromEntries also keeps a column named __proto__, which assignment loses.
+  const objects = data.rows.map(row => Object.fromEntries(data.headers.map((h, i) => [h, row[i] || ''])));
   return JSON.stringify(objects, null, 2);
 }
 
@@ -314,6 +352,48 @@ function showDataPreview(data: ParsedData, filePath: string): void {
   }
 }
 
+// ─── Data for the AI ─────────────────────────────────────────────────────────
+
+/**
+ * The data as sent to the AI: all of it, or as many whole rows as fit. `note`
+ * says what was left out; without it the AI presents totals over a part of
+ * the file as if they covered all of it.
+ */
+export function dataForPrompt(data: ParsedData, maxChars = MAX_DATA_SIZE): { text: string; format: string; note?: string } {
+  if (data.rawContent.length <= maxChars) return { text: data.rawContent, format: data.format };
+
+  // The rows are written out again as CSV, so a cut never falls inside one.
+  if (!data.problem) {
+    const lines = [convertToCSV({ ...data, rows: [] })];
+    let length = lines[0].length;
+    for (const row of data.rows) {
+      const line = convertToCSV({ ...data, headers: row, rows: [] });
+      length += line.length + 1;
+      if (length > maxChars) break;
+      lines.push(line);
+    }
+    if (lines.length > 1) {
+      return {
+        text: lines.join('\n'),
+        format: 'csv',
+        note: `Only the first ${lines.length - 1} of ${data.totalRows} rows fit and are sent to the AI`,
+      };
+    }
+  }
+  return {
+    text: data.rawContent.slice(0, maxChars),
+    format: data.format,
+    note: `Only the first ${maxChars} of ${data.rawContent.length} characters of the file fit and are sent to the AI`,
+  };
+}
+
+/** The sentence that tells the AI about a cut, or nothing. */
+function promptNote(note?: string): string {
+  return note
+    ? `IMPORTANT: ${note.replace('sent to the AI', 'shown below')}. Say so in your answer, and do not present counts, totals, minimums or maximums as if they covered the whole file.\n\n`
+    : '';
+}
+
 // ─── AI Analysis ─────────────────────────────────────────────────────────────
 
 async function analyzeData(data: ParsedData, filePath: string): Promise<void> {
@@ -322,18 +402,16 @@ async function analyzeData(data: ParsedData, filePath: string): Promise<void> {
   console.log(divider('AI Analysis'));
   console.log();
 
-  const spinner = startSpinner('AI is analyzing your data...');
+  const sent = dataForPrompt(data);
+  if (sent.note) printWarning(`${sent.note}; the answer does not cover the rest.`);
 
-  // Prepare data for AI (truncate if needed)
-  let dataForAI = data.rawContent;
-  if (dataForAI.length > MAX_DATA_SIZE) {
-    dataForAI = dataForAI.substring(0, MAX_DATA_SIZE);
-  }
+  const spinner = startSpinner('AI is analyzing your data...');
 
   const userMessage =
     `Analyze this ${data.format.toUpperCase()} data (${data.totalRows} rows, ${data.headers.length} columns):\n` +
     `Columns: ${data.headers.join(', ')}\n\n` +
-    `\`\`\`${data.format}\n${dataForAI}\n\`\`\``;
+    promptNote(sent.note) +
+    `\`\`\`${sent.format}\n${sent.text}\n\`\`\``;
 
   try {
     const { callbacks, getResponse } = createStreamHandler(spinner, {
@@ -348,6 +426,7 @@ async function analyzeData(data: ParsedData, filePath: string): Promise<void> {
       rows: data.totalRows,
       columns: data.headers.length,
       headers: data.headers,
+      truncated: sent.note ?? null,
       analysis: getResponse(),
     });
   } catch (err: any) {
@@ -366,16 +445,15 @@ async function queryData(data: ParsedData, filePath: string, query: string): Pro
   console.log(`  ${palette.violet.bold('Q:')} ${query}`);
   console.log();
 
-  const spinner = startSpinner('AI is querying your data...');
+  const sent = dataForPrompt(data);
+  if (sent.note) printWarning(`${sent.note}; the answer does not cover the rest.`);
 
-  let dataForAI = data.rawContent;
-  if (dataForAI.length > MAX_DATA_SIZE) {
-    dataForAI = dataForAI.substring(0, MAX_DATA_SIZE);
-  }
+  const spinner = startSpinner('AI is querying your data...');
 
   const userMessage =
     `Data (${data.format.toUpperCase()}, ${data.totalRows} rows, columns: ${data.headers.join(', ')}):\n\n` +
-    `\`\`\`${data.format}\n${dataForAI}\n\`\`\`\n\n` +
+    promptNote(sent.note) +
+    `\`\`\`${sent.format}\n${sent.text}\n\`\`\`\n\n` +
     `Question: ${query}`;
 
   try {
@@ -388,6 +466,7 @@ async function queryData(data: ParsedData, filePath: string, query: string): Pro
     jsonOutput('csv-query', {
       file: path.resolve(filePath),
       query,
+      truncated: sent.note ?? null,
       answer: getResponse(),
     });
   } catch (err: any) {
@@ -403,16 +482,7 @@ function convertData(data: ParsedData, filePath: string, targetFormat: string): 
   const baseName = path.basename(filePath, path.extname(filePath));
   const dir = path.dirname(resolvedPath);
 
-  let output: string;
-  let outputExt: string;
-
-  if (targetFormat === 'csv') {
-    output = convertToCSV(data);
-    outputExt = '.csv';
-  } else if (targetFormat === 'json') {
-    output = convertToJSON(data);
-    outputExt = '.json';
-  } else {
+  if (targetFormat !== 'csv' && targetFormat !== 'json') {
     printError(`Unknown target format: ${targetFormat}. Supported: csv, json`);
     process.exit(1);
     return;
@@ -420,6 +490,19 @@ function convertData(data: ParsedData, filePath: string, targetFormat: string): 
 
   if (data.format === targetFormat) {
     printError(`File is already in ${targetFormat.toUpperCase()} format.`);
+    process.exit(1);
+    return;
+  }
+
+  let output: string;
+  const outputExt = `.${targetFormat}`;
+  try {
+    if (data.problem) throw new Error(data.problem);
+    output = targetFormat === 'csv' ? convertToCSV(data) : convertToJSON(data);
+  } catch (err: any) {
+    printError(err.message);
+    printInfo('Nothing was written.');
+    console.log();
     process.exit(1);
     return;
   }
@@ -441,6 +524,10 @@ function convertData(data: ParsedData, filePath: string, targetFormat: string): 
     ['Rows', String(data.totalRows)],
     ['Columns', String(data.headers.length)],
   ]));
+
+  if (data.leftOut?.length) {
+    printWarning(`Only the first array in the file has rows; not in the output: ${data.leftOut.join(', ')}`);
+  }
 
   if (getPipelineOptions().dryRun) {
     printInfo(`Dry run: would write ${data.totalRows} rows as ${targetFormat.toUpperCase()} to ${colors.file(outputPath)}`);
@@ -484,7 +571,7 @@ export async function csvCommand(
     console.log(`  ${palette.dim('  orion csv data.csv                              # AI analyzes CSV data')}`);
     console.log(`  ${palette.dim('  orion csv data.csv --query "top 5 by revenue"   # Natural language query')}`);
     console.log(`  ${palette.dim('  orion csv data.json --convert csv               # JSON to CSV conversion')}`);
-    console.log(`  ${palette.dim('  orion csv data.json --convert json              # CSV to JSON conversion')}`);
+    console.log(`  ${palette.dim('  orion csv data.csv --convert json               # CSV to JSON conversion')}`);
     console.log();
     process.exit(1);
   }

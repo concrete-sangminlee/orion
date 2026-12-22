@@ -76,11 +76,13 @@ export interface SearchOptions {
 
 // ─── File Discovery ─────────────────────────────────────────────────────────
 
-function discoverFiles(dir: string): string[] {
+export function discoverFiles(dir: string): string[] {
   const files: string[] = [];
 
-  function walk(currentDir: string, depth: number): void {
-    if (depth > 8 || files.length >= MAX_FILES) return;
+  // No depth limit: Java-style trees are deeper than any small one, and
+  // symlinks are not followed, so the walk ends.
+  function walk(currentDir: string): void {
+    if (files.length >= MAX_FILES) return;
 
     let entries: fs.Dirent[];
     try {
@@ -103,7 +105,7 @@ function discoverFiles(dir: string): string[] {
 
       if (entry.isDirectory()) {
         if (!IGNORE_DIRS.has(name)) {
-          walk(fullPath, depth + 1);
+          walk(fullPath);
         }
       } else if (entry.isFile()) {
         const ext = path.extname(name).toLowerCase();
@@ -119,7 +121,7 @@ function discoverFiles(dir: string): string[] {
     }
   }
 
-  walk(dir, 0);
+  walk(dir);
   return files;
 }
 

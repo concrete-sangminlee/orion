@@ -328,6 +328,37 @@ async function createAction(name: string): Promise<void> {
 }
 
 const KEY_FIELDS = { anthropicApiKey: 'Anthropic', openaiApiKey: 'OpenAI' } as const;
+type KeyField = keyof typeof KEY_FIELDS;
+const KEY_FIELD_NAMES = Object.keys(KEY_FIELDS) as KeyField[];
+const keyLabels = (fields: KeyField[]) => fields.map(field => KEY_FIELDS[field]).join(' and ');
+
+/** `base-2`, `base-3`, ...: the first without a file, even an unreadable one (it may hold keys). */
+function freeProfileName(base: string): string {
+  let n = 2;
+  while (fs.existsSync(getProfilePath(`${base}-${n}`))) n++;
+  return `${base}-${n}`;
+}
+
+function isKeyInOtherProfile(name: string, field: KeyField, key: string): boolean {
+  return loadAllProfiles().some(p => sanitizeName(String(p.name)) !== name && p.config?.[field] === key);
+}
+
+/**
+ * Before the stored profile `old` gets the keys of `next`: keep a copy of it
+ * under a free name when that replaces a key no other profile has. The key may
+ * be the only copy the user has.
+ */
+function keepReplacedKeys(old: ProfileData, next: OrionConfig): void {
+  const name = sanitizeName(old.name);
+  const lost = KEY_FIELD_NAMES.filter(field => {
+    const key = old.config[field];
+    return key && key !== next[field] && !isKeyInOtherProfile(name, field, key);
+  });
+  if (lost.length === 0) return;
+  const copy = freeProfileName(name);
+  saveProfile({ ...old, name: copy });
+  printInfo(`The ${keyLabels(lost)} API key that profile "${name}" had before was kept in profile "${copy}".`);
+}
 
 /**
  * Save what a switch is about to replace in the active config, so switching
@@ -339,12 +370,11 @@ function saveOutgoingConfig(current: OrionConfig): void {
   const now = new Date().toISOString();
   let name = sanitizeName(getActiveProfileName()) || DEFAULT_PROFILE_NAME;
   let outgoing = loadProfile(name);
-  if (outgoing && !fs.existsSync(ACTIVE_PROFILE_FILE)) {
-    // A `default` profile made by hand, never switched to: not this config.
-    for (let n = 2; outgoing; n++) {
-      name = `${DEFAULT_PROFILE_NAME}-${n}`;
-      outgoing = loadProfile(name);
-    }
+  // A `default` profile made by hand and never switched to is not this config,
+  // and a file that cannot be read is not to be overwritten.
+  if (fs.existsSync(getProfilePath(name)) && (!outgoing?.config || !fs.existsSync(ACTIVE_PROFILE_FILE))) {
+    name = freeProfileName(name);
+    outgoing = null;
   }
 
   if (!outgoing) {
@@ -353,12 +383,48 @@ function saveOutgoingConfig(current: OrionConfig): void {
     return;
   }
 
-  const changed = (Object.keys(KEY_FIELDS) as (keyof typeof KEY_FIELDS)[])
-    .filter(field => current[field] && current[field] !== outgoing.config[field]);
-  if (changed.length === 0) return;
-  for (const field of changed) outgoing.config[field] = current[field];
-  saveProfile(outgoing);
-  printInfo(`The ${changed.map(field => KEY_FIELDS[field]).join(' and ')} API key in use was saved in profile "${name}".`);
+  const stored = outgoing.config;
+  const changed = KEY_FIELD_NAMES.filter(field => current[field] && current[field] !== stored[field]);
+  // Another profile's key is no new key for this one: earlier versions could
+  // name a profile active while the keys in use were another's.
+  const foreign = changed.filter(field => stored[field] && isKeyInOtherProfile(name, field, current[field]!));
+  if (foreign.length > 0) {
+    printInfo(`The ${keyLabels(foreign)} API key in use is another profile's, so profile "${name}" keeps its own.`);
+  }
+  const own = changed.filter(field => !foreign.includes(field));
+  if (own.length === 0) return;
+  const config = { ...stored };
+  for (const field of own) config[field] = current[field];
+  keepReplacedKeys({ ...outgoing, name }, config);
+  saveProfile({ ...outgoing, name, config });
+  printInfo(`The ${keyLabels(own)} API key in use was saved in profile "${name}".`);
+}
+
+/**
+ * After an import changed the config or a profile without switching: name as
+ * active only a profile that is really in use, `preferred` first. Otherwise
+ * the next switch would save the keys in use into a profile they are not
+ * from. Returns the active profile's name, or null.
+ */
+export function settleActiveProfile(config: OrionConfig, preferred?: unknown): string | null {
+  const candidates = [preferred, fs.existsSync(ACTIVE_PROFILE_FILE) ? getActiveProfileName() : null];
+  for (const candidate of candidates) {
+    const name = typeof candidate === 'string' ? sanitizeName(candidate) : '';
+    const stored = name ? loadProfile(name)?.config : undefined;
+    if (!stored) continue;
+    // What applyProfile leaves in the config: readConfig fills in missing
+    // limits, and a profile without a host keeps the current one.
+    const inUse = (['provider', 'model', ...KEY_FIELD_NAMES] as const).every(field => (stored[field] ?? '') === (config[field] ?? ''))
+      && (stored.maxTokens ?? 4096) === (config.maxTokens ?? 4096)
+      && (stored.temperature ?? 0.7) === (config.temperature ?? 0.7)
+      && (!stored.ollamaHost || stored.ollamaHost === config.ollamaHost);
+    if (inUse) {
+      setActiveProfileName(name);
+      return name;
+    }
+  }
+  fs.rmSync(ACTIVE_PROFILE_FILE, { force: true });
+  return null;
 }
 
 /** Make `profile` the active configuration. Returns the config now in use. */
@@ -381,7 +447,7 @@ function applyProfile(profile: ProfileData, currentConfig: OrionConfig): OrionCo
   writeConfig(mergedConfig);
   setActiveProfileName(profile.name);
 
-  for (const [field, label] of Object.entries(KEY_FIELDS) as [keyof typeof KEY_FIELDS, string][]) {
+  for (const [field, label] of Object.entries(KEY_FIELDS) as [KeyField, string][]) {
     if (currentConfig[field] && !mergedConfig[field]) {
       printWarning(`Profile "${profile.name}" has no ${label} API key, and the previous one is not carried over. Add one with ${colors.command('orion config')} if this profile needs it.`);
     }
@@ -594,13 +660,23 @@ async function importAction(filePath: string): Promise<void> {
       model: importData.config.model,
       maxTokens: importData.config.maxTokens ?? 4096,
       temperature: importData.config.temperature ?? 0.7,
-      anthropicApiKey: importData.config.anthropicApiKey,
-      openaiApiKey: importData.config.openaiApiKey,
+      // Exports leave the keys out: without one, the profile keeps its own.
+      anthropicApiKey: importData.config.anthropicApiKey || existing?.config?.anthropicApiKey,
+      openaiApiKey: importData.config.openaiApiKey || existing?.config?.openaiApiKey,
       ollamaHost: importData.config.ollamaHost,
     },
   };
 
+  const profilePath = getProfilePath(sanitized);
+  if (existing?.config) keepReplacedKeys({ ...existing, name: sanitized }, profile.config);
+  // A file that cannot be read as a profile may still hold keys.
+  else if (fs.existsSync(profilePath)) fs.copyFileSync(profilePath, `${profilePath}.${Date.now()}.bak`);
+  const wasActive = fs.existsSync(ACTIVE_PROFILE_FILE) && sanitizeName(getActiveProfileName()) === sanitized;
+  const configInUse = wasActive ? readConfig() : null;
   saveProfile(profile);
+  if (configInUse && !settleActiveProfile(configInUse)) {
+    printInfo(`The settings in use were not changed, so profile "${sanitized}" is no longer the active one.`);
+  }
 
   console.log(statusLine('\u2713', palette.green(`Profile "${sanitized}" imported successfully`)));
   console.log(`    ${palette.dim('Provider:')} ${profile.config.provider}`);
@@ -608,10 +684,10 @@ async function importAction(filePath: string): Promise<void> {
   console.log(`    ${palette.dim('Max Tokens:')} ${profile.config.maxTokens}`);
   console.log(`    ${palette.dim('Temperature:')} ${profile.config.temperature}`);
   if (profile.config.anthropicApiKey) {
-    console.log(`    ${palette.dim('Anthropic Key:')} ${palette.green(maskApiKey(profile.config.anthropicApiKey))}`);
+    console.log(`    ${palette.dim('Anthropic Key:')} ${palette.green(importData.config.anthropicApiKey ? maskApiKey(profile.config.anthropicApiKey) : 'kept')}`);
   }
   if (profile.config.openaiApiKey) {
-    console.log(`    ${palette.dim('OpenAI Key:')} ${palette.green(maskApiKey(profile.config.openaiApiKey))}`);
+    console.log(`    ${palette.dim('OpenAI Key:')} ${palette.green(importData.config.openaiApiKey ? maskApiKey(profile.config.openaiApiKey) : 'kept')}`);
   }
   console.log(`    ${palette.dim('Stored in:')} ${getProfilePath(sanitized)}`);
   console.log();

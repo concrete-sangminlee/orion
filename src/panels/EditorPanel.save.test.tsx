@@ -19,6 +19,7 @@ interface FakeModel {
   value: string
   /** What each undoable edit replaced, oldest first. */
   undo: string[]
+  eolChanges: number
   editors: Set<FakeEditorHandle>
 }
 
@@ -26,7 +27,7 @@ interface FakeEditorProps {
   path?: string
   value?: string
   keepCurrentModel?: boolean
-  onChange?: (value: string | undefined) => void
+  onChange?: (value: string | undefined, event?: { isEolChange?: boolean }) => void
   onMount?: (editor: unknown, monaco: unknown) => void
 }
 
@@ -36,6 +37,8 @@ interface FakeEditorHandle {
   focused: boolean
   /** Where setPosition last put the cursor. */
   position: { lineNumber: number; column: number } | null
+  /** Ids of the actions run in it. */
+  actions: string[]
   rerender: () => void
   api: unknown
 }
@@ -72,7 +75,7 @@ vi.mock('@monaco-editor/react', async () => {
   const getOrCreateModel = (path: string, value: string): FakeModel => {
     let model = fake.models.get(path)
     if (!model) {
-      model = { uri: { toString: () => path }, value, undo: [], editors: new Set() }
+      model = { uri: { toString: () => path }, value, undo: [], eolChanges: 0, editors: new Set() }
       fake.models.set(path, model)
     }
     return model
@@ -94,7 +97,7 @@ vi.mock('@monaco-editor/react', async () => {
     const [, rerender] = React.useReducer((n: number) => n + 1, 0)
     const handleRef = React.useRef<FakeEditorHandle | null>(null)
     if (!handleRef.current) {
-      const handle: FakeEditorHandle = { props, model: null, focused: false, position: null, rerender, api: null }
+      const handle: FakeEditorHandle = { props, model: null, focused: false, position: null, actions: [], rerender, api: null }
       const lines = () => handle.model!.value.split('\n')
       handle.api = withFallback({
         getModel: () =>
@@ -109,7 +112,10 @@ vi.mock('@monaco-editor/react', async () => {
             },
             getLineCount: () => lines().length,
             getLineContent: (line: number) => lines()[line - 1],
-            getEOL: () => '\n',
+            getEOL: () => (handle.model!.value.includes('\r\n') ? '\r\n' : '\n'),
+            getLanguageId: () => (handle.model!.uri.toString().endsWith('.json') ? 'json' : 'typescript'),
+            getOptions: () => ({ insertSpaces: true, tabSize: 2 }),
+            pushEOL: () => { handle.model!.eolChanges++ },
             getFullModelRange: () => ({
               startLineNumber: 1, startColumn: 1, endLineNumber: lines().length, endColumn: lines().at(-1)!.length + 1,
             }),
@@ -131,16 +137,18 @@ vi.mock('@monaco-editor/react', async () => {
         hasTextFocus: () => handle.focused,
         focus: () => { handle.focused = true },
         setPosition: (position: { lineNumber: number; column: number }) => { handle.position = position },
-        // Format Document spaces out `=`; no other action is under test.
+        getPosition: () => handle.position ?? { lineNumber: 1, column: 1 },
+        // Format Document spaces out `=`; other actions are only recorded.
         getAction: (id: string) =>
-          id === 'editor.action.formatDocument'
-            ? {
+          id !== 'editor.action.formatDocument'
+            ? { run: async () => { handle.actions.push(id) } }
+            : {
                 run: async () => {
+                  handle.actions.push(id)
                   fake.formats++
                   if (handle.model) handle.model.value = handle.model.value.replace(/\s*=\s*/g, ' = ')
                 },
-              }
-            : null,
+              },
       })
       handleRef.current = handle
     }
@@ -182,6 +190,8 @@ vi.mock('@monaco-editor/react', async () => {
       }
       if (handle.model && props.value !== undefined && handle.model.value !== props.value) {
         handle.model.value = props.value
+        // Only this editor's own onChange is held back; others on the model report it.
+        for (const editor of handle.model.editors) if (editor !== handle) editor.props.onChange?.(props.value)
         rerender()
       }
     }, [props.value])
@@ -202,6 +212,17 @@ vi.mock('@monaco-editor/react', async () => {
 
 // Not under test, and they need layout APIs jsdom lacks or a live Monaco.
 vi.mock('@/components/TabBar', () => ({ default: () => null }))
+const previewFailure = vi.hoisted(() => ({ text: '' }))
+vi.mock('@/components/MarkdownPreview', async () => {
+  const React = await import('react')
+  return {
+    markdownPreviewStyles: '',
+    default: ({ content }: { content: string }) => {
+      if (previewFailure.text && content === previewFailure.text) throw new Error('preview failed')
+      return React.createElement('div', { 'data-testid': 'preview' }, content)
+    },
+  }
+})
 vi.mock('@/components/GhostTextProvider', () => ({ default: () => null }))
 vi.mock('@/components/EmmetProvider', () => ({ default: () => null }))
 
@@ -683,7 +704,10 @@ describe('"changed on disk" Compare (#6)', () => {
     await act(async () => {
       useEditorStore.setState({ activeFilePath: '/w/b.ts' })
     })
+    // The disk comparison belonged to a.ts.
+    expect(screen.queryByTestId('diff')).toBeNull()
     await dispatch('orion:compare-files')
+    await act(async () => { fireEvent.click(screen.getAllByText('a.ts').at(-1)!) })
 
     // The original side is now b.ts's buffer, not a.ts's disk text.
     expect(screen.queryByText('On disk:')).toBeNull()
@@ -734,5 +758,198 @@ describe('git gutter', () => {
     // Saved: the markers are fetched again.
     await act(async () => { useEditorStore.getState().markSaved('/w/a.ts') })
     await waitFor(() => expect(gitDiffFile).toHaveBeenCalledTimes(3))
+  })
+})
+
+describe('commands in a split view act on the pane used last', () => {
+  const clickPane2 = () => act(async () => { fireEvent.click(screen.getByText('Group 2')) })
+  const send = (name: string, detail: object) => act(async () => { window.dispatchEvent(new CustomEvent(name, { detail })) })
+
+  beforeEach(async () => {
+    openFiles([file('/w/a.ts', 'A'), file('/w/b.json', '{}\r\n', { language: 'json' })])
+    await renderPanel()
+    await dispatch('orion:split-editor-right')
+  })
+
+  it('runs palette commands, status bar changes and chat inserts in pane 2 after it was used', async () => {
+    await clickPane2()
+    const a = editorFor('/w/a.ts')
+    const b = editorFor('/w/b.json')
+
+    await dispatch('orion:sort-lines-asc')
+    await dispatch('orion:format-document')
+    await dispatch('orion:editor-find')
+    expect(b.actions).toEqual(['editor.action.sortLinesAscending', 'editor.action.formatDocument', 'actions.find'])
+    expect(a.actions).toEqual([])
+
+    await send('orion:set-eol', { eol: 'LF' })
+    expect([a.model!.eolChanges, b.model!.eolChanges]).toEqual([0, 1])
+
+    await send('orion:insert-at-cursor', { code: 'x' })
+    expect([a.model!.value, b.model!.value]).toEqual(['A', 'x{}\r\n'])
+  })
+
+  it('goes back to pane 1 when that is used, or shows another file', async () => {
+    await clickPane2()
+    await act(async () => { fireEvent.click(screen.getByText('Group 1')) })
+    await dispatch('orion:sort-lines-asc')
+    expect(editorFor('/w/a.ts').actions).toEqual(['editor.action.sortLinesAscending'])
+
+    await clickPane2()
+    await act(async () => { useEditorStore.getState().openFile(file('/w/c.ts', 'C')) })
+    await dispatch('orion:join-lines')
+    expect(editorFor('/w/c.ts').actions).toContain('editor.action.joinLines')
+    expect(editorFor('/w/b.json').actions).toEqual([])
+  })
+
+  it('takes a line from Problems, Outline or Search in the active tab, but Ctrl+G in the pane used last', async () => {
+    await clickPane2()
+    await send('orion:go-to-line', { line: 1, column: 2 })
+    expect(editorFor('/w/a.ts').position).toEqual({ lineNumber: 1, column: 2 })
+    expect(editorFor('/w/b.json').position).toBeNull()
+
+    editorFor('/w/a.ts').focused = false
+    await dispatch('orion:go-to-line')
+    const box = screen.getByPlaceholderText(/^Go to Line/)
+    await act(async () => { fireEvent.click(box) })
+    fireEvent.change(box, { target: { value: '2' } })
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
+    expect(editorFor('/w/b.json').position).toEqual({ lineNumber: 2, column: 1 })
+  })
+
+  it('Close Editor closes the file of pane 2', async () => {
+    await clickPane2()
+    await dispatch('orion:close-tab')
+    expect(useEditorStore.getState().openFiles.map((f) => f.path)).toEqual(['/w/a.ts'])
+  })
+
+  it('tells the status bar about the pane that its commands act on', async () => {
+    const info: Array<{ eol: string; languageId: string }> = []
+    const cursor: Array<{ totalLines: number }> = []
+    const onInfo = (e: Event) => { info.push((e as CustomEvent).detail) }
+    const onCursor = (e: Event) => { cursor.push((e as CustomEvent).detail) }
+    window.addEventListener('orion:file-info', onInfo)
+    window.addEventListener('orion:target-cursor', onCursor)
+    try {
+      await clickPane2()
+      await waitFor(() => expect(info.at(-1)).toMatchObject({ eol: 'CRLF', languageId: 'json' }))
+      expect(cursor.at(-1)).toMatchObject({ totalLines: 2 })
+      await act(async () => { fireEvent.click(screen.getByText('Group 1')) })
+      await waitFor(() => expect(info.at(-1)).toMatchObject({ eol: 'LF', languageId: 'typescript' }))
+      expect(cursor.at(-1)).toMatchObject({ totalLines: 1 })
+    } finally {
+      window.removeEventListener('orion:file-info', onInfo)
+      window.removeEventListener('orion:target-cursor', onCursor)
+    }
+  })
+})
+
+describe('a file shown in both panes', () => {
+  const shown = () => useEditorStore.getState().openFiles[0]
+
+  beforeEach(async () => {
+    openFiles([file('/w/a.ts', 'one\r\ntwo\n')])
+    await renderPanel()
+    await dispatch('orion:split-editor-right')
+    expect(fake.editors).toHaveLength(2)
+  })
+
+  it('is not marked as edited when it is reloaded from disk', async () => {
+    await act(async () => { useEditorStore.getState().reloadFileContent('/w/a.ts', 'changed outside') })
+    expect(shown()).toMatchObject({ content: 'changed outside', isModified: false })
+  })
+
+  it('nor when Monaco only evened out its line breaks, but is when the user changes them', async () => {
+    const pane2 = fake.editors[1]
+    await act(async () => { pane2.props.onChange?.('one\r\ntwo\r\n', { isEolChange: false }) })
+    expect(shown().isModified).toBe(false)
+    await act(async () => { pane2.props.onChange?.('one\r\ntwo\r\n', { isEolChange: true }) })
+    expect(shown()).toMatchObject({ content: 'one\r\ntwo\r\n', isModified: true })
+  })
+})
+
+describe('JSON tree view and tab switches', () => {
+  it('commits a value being edited to its own file, never to the next one', async () => {
+    openFiles([
+      file('/w/a/package.json', '{"name":"pkg-a","version":"1"}', { language: 'json' }),
+      file('/w/b/package.json', '{"name":"pkg-b","version":"2"}', { language: 'json' }),
+    ])
+    await renderPanel()
+    await act(async () => { fireEvent.click(screen.getByTitle('Toggle Tree View')) })
+    fireEvent.click(screen.getByText('"pkg-a"'))
+    fireEvent.change(screen.getByDisplayValue('pkg-a'), { target: { value: 'renamed' } })
+
+    // Ctrl+Tab: focus stays in the field, so nothing blurs it first.
+    await act(async () => { useEditorStore.getState().setActiveFile('/w/b/package.json') })
+
+    expect(screen.queryByDisplayValue('renamed')).toBeNull()
+    expect(screen.getByText('"pkg-b"')).toBeTruthy()
+    const [a, b] = useEditorStore.getState().openFiles
+    expect(a).toMatchObject({ content: '{"name":"renamed","version":"1"}', isModified: true })
+    expect(b).toMatchObject({ content: '{"name":"pkg-b","version":"2"}', isModified: false })
+  })
+
+  it('writes nothing when no value was changed', async () => {
+    openFiles([file('/w/a.json', '{"n":"x"}', { language: 'json' }), file('/w/b.json', '{"n":"y"}', { language: 'json' })])
+    await renderPanel()
+    await act(async () => { fireEvent.click(screen.getByTitle('Toggle Tree View')) })
+    fireEvent.click(screen.getByText('"x"'))
+    await act(async () => { useEditorStore.getState().setActiveFile('/w/b.json') })
+    await act(async () => { useEditorStore.getState().setActiveFile('/w/a.json') })
+    expect(useEditorStore.getState().openFiles.map((f) => f.isModified)).toEqual([false, false])
+  })
+})
+
+describe('comparing two open files', () => {
+  const compare = async (path: string, withName: string) => {
+    Element.prototype.scrollIntoView = vi.fn()
+    await act(async () => { window.dispatchEvent(new CustomEvent('orion:compare-files', { detail: { path } })) })
+    await act(async () => { fireEvent.click(screen.getAllByText(withName).at(-1)!) })
+  }
+
+  beforeEach(async () => {
+    openFiles([file('/w/a.ts', 'A'), file('/w/b.ts', 'B'), file('/w/c.ts', 'C')])
+    await renderPanel()
+  })
+
+  it('stays when opened from the menu of a tab that is not active, and while its files are edited', async () => {
+    await compare('/w/b.ts', 'c.ts')
+    expect(screen.getByTestId('diff').textContent).toBe('B|C')
+    await act(async () => { useEditorStore.getState().updateFileContent('/w/c.ts', 'C2') })
+    expect(screen.getByTestId('diff').textContent).toBe('B|C2')
+  })
+
+  it('ends when another tab is shown', async () => {
+    await compare('/w/a.ts', 'b.ts')
+    await act(async () => { useEditorStore.getState().setActiveFile('/w/c.ts') })
+    expect(screen.queryByTestId('diff')).toBeNull()
+    expect(shownTexts()).toEqual(['C'])
+  })
+
+  it('ends when one of its files is closed, and follows a rename', async () => {
+    await compare('/w/a.ts', 'b.ts')
+    await act(async () => { useEditorStore.getState().renamePath('/w/a.ts', '/w/z.ts') })
+    expect(screen.getByTestId('diff').textContent).toBe('A|B')
+    await act(async () => { useEditorStore.getState().closeFile('/w/b.ts') })
+    expect(screen.queryByTestId('diff')).toBeNull()
+  })
+})
+
+describe('a preview that fails', () => {
+  it('leaves the tabs, the editor and unsaved text in place and recovers on another file', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    previewFailure.text = 'boom'
+    openFiles([file('/w/a.md', 'boom', { language: 'markdown', isModified: true }), file('/w/b.md', 'fine', { language: 'markdown' })])
+    await renderPanel()
+    await dispatch('orion:toggle-markdown-preview')
+
+    expect(screen.getByRole('alert').textContent).toContain('preview failed')
+    expect(shownTexts()).toEqual(['boom'])
+    expect(useEditorStore.getState().openFiles[0]).toMatchObject({ content: 'boom', isModified: true })
+
+    await act(async () => { useEditorStore.getState().setActiveFile('/w/b.md') })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByTestId('preview').textContent).toBe('fine')
+    vi.restoreAllMocks()
   })
 })

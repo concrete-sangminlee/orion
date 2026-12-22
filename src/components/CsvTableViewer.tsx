@@ -26,7 +26,10 @@ export function parseCsv(text: string, delimiter: string): string[][] {
         current += ch
       }
     } else {
-      if (ch === '"') {
+      // A quote opens a quoted field only where the field starts (after any
+      // spaces). Later it is data: the inch mark in `5" disk,3` swallowed the
+      // delimiters and line breaks up to the next one.
+      if (ch === '"' && current.trim() === '') {
         inQuotes = true
       } else if (ch === delimiter) {
         row.push(current)

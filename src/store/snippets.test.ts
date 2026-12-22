@@ -9,6 +9,7 @@ vi.mock('@monaco-editor/react', () => ({
 
 import { registerSnippetCompletionProvider, toVSCodeFormat, useSnippetStore, type Snippet } from './snippets'
 import { useEditorStore } from './editor'
+import { provideTargetEditor, type targetEditor } from '@/utils/targetEditor'
 
 const READ_ONLY_OPTION = 91
 
@@ -49,6 +50,20 @@ describe('insertSnippetAtCursor', () => {
     expect(active.controller.insert).toHaveBeenCalledWith('console.log(${1:value})$0')
     expect(active.editor.focus).toHaveBeenCalled()
     expect(other.controller.insert).not.toHaveBeenCalled()
+  })
+
+  it('expands it in the pane used last, though another file is the active tab (split view)', () => {
+    const active = fakeEditor('/w/a.ts')
+    const split = fakeEditor('/w/b.ts')
+    monacoState.instance = fakeMonaco([active.editor, split.editor])
+    const remove = provideTargetEditor(() => split.editor as unknown as ReturnType<typeof targetEditor>)
+    try {
+      expect(useSnippetStore.getState().insertSnippetAtCursor(snippet)).toBe(true)
+    } finally {
+      remove()
+    }
+    expect(split.controller.insert).toHaveBeenCalledTimes(1)
+    expect(active.controller.insert).not.toHaveBeenCalled()
   })
 
   it('reports false instead of pretending when no writable editor shows the active file', () => {

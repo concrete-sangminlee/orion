@@ -142,4 +142,45 @@ describe('streamChat privacy gate', () => {
       expect(reply).toBe(masked ? RRN : '[주민등록번호-1]');
     }
   });
+
+  describe('a model the local Ollama server forwards to ollama.com', () => {
+    const cloudCopy = '{"models":[{"name":"llama3.2:latest"},{"name":"mine:latest","model":"mine:latest","remote_host":"https://ollama.com:443","remote_model":"gpt-oss:120b"}]}';
+    const ask = async (model: string, tags: string) => {
+      mocks.config = { provider: 'ollama', model };
+      const sent: string[] = [];
+      const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/api/tags')) return new Response(tags, { status: 200 });
+        sent.push(String(init?.body));
+        return new Response(JSON.stringify({ message: { content: 'ok' }, done: true }), { status: 200 });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      await streamChat([{ role: 'user', content: RRN }]).catch(() => {});
+      return { sent: sent.join(''), requests: fetchMock.mock.calls.length };
+    };
+
+    it.each([
+      ['mine', cloudCopy, true],
+      ['mine:latest', cloudCopy, true],
+      ['library/Mine', cloudCopy, true],
+      ['llama3.2', cloudCopy, false],
+      // Not listed: Ollama itself answers that it has no such model.
+      ['other', cloudCopy, false],
+      // No usable list: nobody knows where the text would go.
+      ['llama3.2', 'not json', true],
+      ['llama3.2', '{}', true],
+    ])('%s with tags %s: masked %s', async (model, tags, masked) => {
+      writePolicy({ cloudAi: 'mask' });
+      const { sent, requests } = await ask(model, tags);
+      expect(sent).toContain(masked ? '[주민등록번호-1]' : RRN);
+      expect(sent.includes('900101')).toBe(!masked);
+      // The list comes from the check that Ollama runs, not from a request of its own.
+      expect(requests).toBe(2);
+    });
+
+    it('is refused under block', async () => {
+      writePolicy({ cloudAi: 'block' });
+      expect((await ask('mine', cloudCopy)).sent).toBe('');
+      expect((await ask('llama3.2', cloudCopy)).sent).toContain(RRN);
+    });
+  });
 });

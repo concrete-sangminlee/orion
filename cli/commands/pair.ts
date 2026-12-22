@@ -24,6 +24,7 @@ import {
 } from '../utils.js';
 import { commandHeader, divider, palette } from '../ui.js';
 import { renderMarkdown } from '../markdown.js';
+import { resolveWatchTarget } from './watch.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -49,6 +50,11 @@ const IGNORE_DIRS = new Set([
   '.nuxt', '.svelte-kit', 'coverage', '__pycache__', '.venv', 'venv',
   'vendor', '.cache', '.turbo', '.parcel-cache',
 ]);
+
+/** chokidar's `ignored` callback: it no longer understands glob strings (see resolveWatchTarget). */
+export function pairIgnored(cwd: string): (filePath: string) => boolean {
+  return resolveWatchTarget('.', [...IGNORE_DIRS, '*.map', '*.lock', '*.log', '.DS_Store'], cwd).ignored;
+}
 
 const CODE_EXTENSIONS = new Set([
   '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs',
@@ -402,11 +408,8 @@ export async function pairCommand(): Promise<void> {
     return;
   }
 
-  const ignorePatterns = Array.from(IGNORE_DIRS).map(d => `**/${d}/**`);
-  ignorePatterns.push('**/*.map', '**/*.lock', '**/*.log', '**/.DS_Store');
-
   const watcher = chokidar.watch('.', {
-    ignored: ignorePatterns,
+    ignored: pairIgnored(process.cwd()),
     persistent: true,
     ignoreInitial: false,
     awaitWriteFinish: {

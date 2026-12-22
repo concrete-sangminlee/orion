@@ -133,7 +133,7 @@ function parseRegexString(regexStr: string): { pattern: string; flags: string } 
   return null;
 }
 
-function testRegex(regexStr: string, testString: string): RegexTestResult | null {
+export function testRegex(regexStr: string, testString: string): RegexTestResult | null {
   const parsed = parseRegexString(regexStr);
   if (!parsed) return null;
 
@@ -159,8 +159,9 @@ function testRegex(regexStr: string, testString: string): RegexTestResult | null
     }
   }
 
-  // Check full match
-  const fullMatchRegex = new RegExp(`^${parsed.pattern}$`, parsed.flags.replace('g', ''));
+  // Check full match. The group keeps `a|b` together, and unlike ^ and $ the
+  // lookarounds do not match at line breaks with the m flag.
+  const fullMatchRegex = new RegExp(`(?<![\\s\\S])(?:${parsed.pattern})(?![\\s\\S])`, parsed.flags.replace('g', ''));
   const fullMatch = fullMatchRegex.test(testString);
 
   return {

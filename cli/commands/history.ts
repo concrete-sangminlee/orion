@@ -15,6 +15,7 @@ import * as os from 'os';
 import {
   colors,
   ensureConfigDir,
+  writePrivateFile,
   printSuccess,
   printInfo,
 } from '../utils.js';
@@ -42,6 +43,84 @@ export interface HistoryEntry {
   exitCode: number;
 }
 
+// ─── Secret Masking ─────────────────────────────────────────────────────────
+
+const MASK = '***';
+
+/** Whether a flag, variable, query parameter or JSON key of this name holds a secret. */
+function isSecretName(name: string): boolean {
+  const words = name.replace(/([a-z\d])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  return /(?:secret|password|passwd|passphrase|token|apikey|accesskey|privatekey|signature|credentials?)$/.test(words.join(''))
+    || words.some(w => ['key', 'pass', 'pwd', 'auth', 'authorization', 'cookie', 'sig', 'jwt', 'session', 'sessionid', 'sid', 'code'].includes(w));
+}
+
+/** Masks secrets inside one argument: a URL, a command line or plain text. */
+function maskText(text: string): string {
+  let out = text
+    // user:password@ in a URL
+    .replace(/(:\/\/)[^\s/?#"']*@/g, `$1${MASK}@`)
+    // "Authorization: ...", "X-Api-Key: ..." up to the closing quote
+    .replace(/(?<![\w-])((?:proxy-)?authorization|(?:set-)?cookie|(?:[\w-]*-)?(?:api-?key|token|secret|key))(\s*:\s*)[^"'\r\n]+/gi, `$1$2${MASK}`)
+    // "password": "..." in JSON
+    .replace(/(["'])([\w.-]+)\1(\s*:\s*)("(?:\\.|[^"\\])*"|'[^']*'|[\w.+-]+)/g, (all, q, name, colon) => (isSecretName(name) ? `${q}${name}${q}${colon}"${MASK}"` : all))
+    // ?access_token=..., API_KEY=..., --password=...
+    .replace(/(?<![\w.-])([\w.-]+)=("[^"]*"|'[^']*'|[^\s&#"']+)/g, (all, name) => (isSecretName(name) ? `${name}=${MASK}` : all))
+    // --password ..., -u user:password
+    .replace(/(?<![\w-])(--?[\w-]+)(\s+)("[^"]*"|'[^']*'|[^\s"']+)/g, (all, flag, space, value) =>
+      ((flag.startsWith('--') && isSecretName(flag)) || (/^(?:-u|--user|--proxy-user)$/.test(flag) && value.includes(':')) ? `${flag}${space}${MASK}` : all))
+    // Tokens that are recognisable by themselves
+    .replace(/\bBearer\s+[\w.~+/=-]+/gi, `Bearer ${MASK}`)
+    .replace(/\b(?:sk-|sk_|rk_|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|AKIA|AIza|npm_|eyJ)[\w.-]{12,}/g, MASK);
+  // A request body or header inside a curl or http command line (an alias, `orion run`).
+  if (/\b(?:curl|http|wget)\b/.test(out)) {
+    out = out.replace(/(?<![\w-])(--data(?:-\w+)?|-d|--header|-H|--curl)(\s+|=)('[^']*'|"(?:\\.|[^"\\])*"|[^\s"']+)/g, `$1$2${MASK}`);
+  }
+  return out;
+}
+
+/** "Name: value" → "Name: ***"; a header without a name is masked whole. */
+function maskHeader(header: string): string {
+  const name = header.match(/^\s*[\w-]+\s*:/);
+  return name ? `${name[0]} ${MASK}` : MASK;
+}
+
+/**
+ * The arguments as they may be stored: request headers and bodies, curl
+ * commands, and anything that looks like a secret are masked. Masking what is
+ * already masked changes nothing.
+ */
+export function maskSecretArgs(args: string[]): string[] {
+  const masked: string[] = [];
+  let next: 'headers' | 'value' | null = null; // what the arguments after a flag are
+
+  for (const arg of args) {
+    if (next === 'value') {
+      masked.push(MASK);
+      next = null;
+      continue;
+    }
+
+    const flag = arg.match(/^(--?[\w-]+?)(?:=([\s\S]*))?$/);
+    const name = flag?.[1];
+    if (name === '--header' || name === '-H') {
+      next = 'headers'; // takes several values
+      masked.push(flag?.[2] === undefined ? arg : `${name}=${maskHeader(flag[2])}`);
+    } else if (/^-H./.test(arg)) {
+      next = 'headers';
+      masked.push(`-H${maskHeader(arg.slice(2))}`);
+    } else if (name === '--data' || name === '--curl' || (name?.startsWith('--') && isSecretName(name))) {
+      next = flag?.[2] === undefined ? 'value' : null;
+      masked.push(flag?.[2] === undefined ? arg : `${name}=${MASK}`);
+    } else if (next === 'headers' && !arg.startsWith('-')) {
+      masked.push(maskHeader(arg));
+    } else {
+      next = null;
+      masked.push(maskText(arg));
+    }
+  }
+  return masked;
+}
+
 // ─── History Storage ────────────────────────────────────────────────────────
 
 export function loadHistory(): HistoryEntry[] {
@@ -61,7 +140,10 @@ export function loadHistory(): HistoryEntry[] {
 
 function saveHistory(entries: HistoryEntry[]): void {
   ensureConfigDir();
-  fs.writeFileSync(HISTORY_FILE, JSON.stringify(entries, null, 2), 'utf-8');
+  // Entries written before secrets were masked are masked now; the file is
+  // replaced by one that only the user can read.
+  const masked = entries.map(e => (Array.isArray(e?.args) ? { ...e, args: maskSecretArgs(e.args.map(String)) } : e));
+  writePrivateFile(HISTORY_FILE, JSON.stringify(masked, null, 2));
 }
 
 // ─── Record Command ─────────────────────────────────────────────────────────

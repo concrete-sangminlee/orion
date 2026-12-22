@@ -42,6 +42,11 @@ describe('activeFileExcerpt', () => {
     }
   })
 
+  it('does not cut an identifier in one enormous line', () => {
+    const line = `${'x'.repeat(388)} 900101-1234567 ${'x'.repeat(400)}`
+    expect(activeFileExcerpt(line, 0, 100).text).toBe(`${'x'.repeat(388)} `)
+  })
+
   it('stays within the budget for one enormous line', () => {
     expect(activeFileExcerpt('x'.repeat(10_000), 0, 100).text).toHaveLength(400)
   })

@@ -359,9 +359,57 @@ export interface NativeFormatResult {
   exitCode: number | null;
 }
 
+/**
+ * The edition a Rust file belongs to, from the nearest Cargo.toml that names
+ * one (a workspace member can inherit it). rustfmt run by itself does not read
+ * Cargo.toml and assumes 2015, where `async fn` is a syntax error.
+ */
+export function rustEdition(target: string): string | null {
+  let dir = path.resolve(target);
+  while (true) {
+    try {
+      const edition = fs.readFileSync(path.join(dir, 'Cargo.toml'), 'utf-8').match(/^\s*edition\s*=\s*["'](\d{4})["']/m);
+      if (edition) return edition[1];
+    } catch { /* no Cargo.toml here (or `dir` is the file itself) */ }
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+/** Most files given to one rustfmt run: Windows limits the length of a command line. */
+const RUSTFMT_BATCH = 100;
+
+/** rustfmt takes files only: a directory is run as the .rs files in it. */
+function rustfmtInvocations(target: string, inv: FormatterInvocation): FormatterInvocation[] {
+  const edition = rustEdition(target);
+  const options = [...inv.args.slice(0, -1), ...(edition ? ['--edition', edition] : [])];
+  const files = fs.statSync(target).isDirectory() ? collectFiles(target, 'rust') : [target];
+  const runs: FormatterInvocation[] = [];
+  for (let i = 0; i < files.length; i += RUSTFMT_BATCH) {
+    runs.push({ ...inv, args: [...options, ...files.slice(i, i + RUSTFMT_BATCH)] });
+  }
+  return runs;
+}
+
 export function nativeFormat(target: string, detected: DetectedFormatter, checkOnly: boolean, cwd = process.cwd()): NativeFormatResult {
   const formatter = detected.formatter;
-  const inv = checkOnly ? formatter.checkCommand(target) : formatter.formatCommand(target);
+  const fullTarget = path.resolve(cwd, target);
+  if (formatter.name === 'rustfmt' && fs.existsSync(fullTarget)) {
+    const inv = checkOnly ? formatter.checkCommand(fullTarget) : formatter.formatCommand(fullTarget);
+    const results = rustfmtInvocations(fullTarget, inv).map(run => runNative(run, formatter, checkOnly, cwd));
+    const failed = results.find(r => !r.success);
+    return {
+      success: !failed,
+      needsFormatting: results.some(r => r.needsFormatting),
+      output: results.map(r => r.output).filter(Boolean).join('\n'),
+      exitCode: failed ? failed.exitCode : Math.max(0, ...results.map(r => r.exitCode ?? 0)),
+    };
+  }
+  return runNative(checkOnly ? formatter.checkCommand(target) : formatter.formatCommand(target), formatter, checkOnly, cwd);
+}
+
+function runNative(inv: FormatterInvocation, formatter: FormatterInfo, checkOnly: boolean, cwd: string): NativeFormatResult {
   const result = runFormatter(inv, cwd);
   const output = [result.error, result.stdout, result.stderr].filter(Boolean).join('\n');
 

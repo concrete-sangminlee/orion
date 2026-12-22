@@ -143,6 +143,16 @@ function generateSessionId(): string {
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 }
 
+/**
+ * The last code block (``` ... ```) of a reply. Fences count only at the start
+ * of a line: code may hold ``` itself (a JSDoc example).
+ */
+export function lastCodeBlock(reply: string): string | null {
+  const codeBlockRegex = /^```[^\n`]*\n([\s\S]*?)^```[ \t]*\r?$/gm;
+  const matches = [...reply.matchAll(codeBlockRegex)];
+  return matches.length > 0 ? matches[matches.length - 1][1] : null;
+}
+
 export async function chatCommand(): Promise<void> {
   trackSession();
   printHeader('Orion Interactive Chat');
@@ -727,15 +737,12 @@ ${colors.label('Model Shortcuts:')}
           prompt();
           return true;
         }
-        // Extract the last code block (``` ... ```)
-        const codeBlockRegex = /```[\w]*\n([\s\S]*?)```/g;
-        const matches = [...lastAssistant.content.matchAll(codeBlockRegex)];
-        if (matches.length === 0) {
+        const codeContent = lastCodeBlock(lastAssistant.content);
+        if (codeContent === null) {
           printWarning('No code block found in the last AI response.');
           prompt();
           return true;
         }
-        const codeContent = matches[matches.length - 1][1];
         const resolvedWrite = path.resolve(writeTarget);
         if (getPipelineOptions().dryRun) {
           printInfo(`Dry run: would write ${codeContent.split('\n').length} lines to ${colors.file(resolvedWrite)}`);
