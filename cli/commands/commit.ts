@@ -37,6 +37,13 @@ Examples:
 - fix(api): handle null response in user endpoint
 - refactor(utils): extract date formatting to shared helper`;
 
+/** The message without the code fence some models put around it. */
+export function stripMessageFence(reply: string): string {
+  const text = reply.trim();
+  const fenced = text.match(/^```[^\n`]*\r?\n([\s\S]*?)\r?\n?```$/);
+  return (fenced ? fenced[1] : text).trim();
+}
+
 export async function commitCommand(): Promise<void> {
   console.log(commandHeader('Orion AI Commit'));
 
@@ -97,7 +104,7 @@ export async function commitCommand(): Promise<void> {
 
     await askAI(fullSystemPrompt, userMessage, callbacks);
 
-    const commitMessage = getResponse().trim();
+    const commitMessage = stripMessageFence(getResponse());
 
     // Display the suggested message
     const pipelineOpts = getPipelineOptions();

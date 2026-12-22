@@ -118,8 +118,37 @@ describe('createInlineCompleter — Ollama', () => {
     const completer = createInlineCompleter({ fetch, ...noAnthropic, now: () => 1_000 })
     const first = await completer.complete(request())
     await completer.complete(request())
-    expect(first).toEqual({ text: '', reason: 'Ollama is not running or has no models installed' })
+    expect(first).toEqual({ text: '', reason: 'Ollama is not running' })
     expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('never picks a model Ollama forwards to its cloud, even when it is the only one', async () => {
+    const forwarded = [
+      { name: 'qwen3-coder:480b-cloud' },
+      { name: 'my-coder:latest', remote_model: 'qwen3-coder:480b', remote_host: 'https://ollama.com:443' },
+    ]
+    for (const [models, expected] of [
+      [[...forwarded, { name: 'llama3.2:latest' }], { text: 'a + b', model: 'llama3.2:latest' }],
+      [forwarded, { text: '', reason: 'Ollama has no local model installed' }],
+    ] as const) {
+      const { fetch, calls } = fakeFetch({
+        '/api/tags': () => ({ json: { models } }),
+        '/api/generate': () => ({ json: { response: 'a + b' } }),
+      })
+      await expect(createInlineCompleter({ fetch, ...noAnthropic }).complete(request())).resolves.toEqual(expected)
+      expect(calls.filter((call) => call.path !== '/api/tags')).toHaveLength('model' in expected ? 1 : 0)
+    }
+  })
+
+  it('asks with the chat prompt at the end of a file, where Ollama would answer the code as a chat message', async () => {
+    const { fetch, calls } = fakeFetch({
+      '/api/tags': () => ({ json: { models: [{ name: 'qwen2.5-coder:7b' }] } }),
+      '/api/generate': () => ({ json: { response: 'Sure! This function adds two numbers.' } }),
+      '/api/chat': () => ({ json: { message: { content: 'a + b' } } }),
+    })
+    const completer = createInlineCompleter({ fetch, ...noAnthropic })
+    await expect(completer.complete(request({ suffix: '' }))).resolves.toEqual({ text: 'a + b', model: 'qwen2.5-coder:7b' })
+    expect(calls.map((call) => call.path)).toEqual(['/api/tags', '/api/chat'])
   })
 
   it('cancels the request in flight when a newer one arrives', async () => {

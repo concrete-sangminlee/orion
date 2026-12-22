@@ -39,7 +39,7 @@ import {
   statusLine,
 } from '../ui.js';
 import { createSilentStreamHandler } from '../shared.js';
-import { jsonOutput } from '../pipeline.js';
+import { getPipelineOptions, jsonOutput } from '../pipeline.js';
 
 // ─── Prompts ────────────────────────────────────────────────────────────────
 
@@ -100,7 +100,8 @@ function executeShellCommand(command: string): Promise<{ stdout: string; stderr:
     child.stdout.on('data', (data: Buffer) => {
       const text = data.toString();
       stdout += text;
-      process.stdout.write(text);
+      // Under --json only the result documents go to stdout.
+      (getPipelineOptions().json ? process.stderr : process.stdout).write(text);
     });
 
     child.stderr.on('data', (data: Buffer) => {

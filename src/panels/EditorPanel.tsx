@@ -1295,7 +1295,9 @@ export default function EditorPanel() {
   // Ctrl+S save handler
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+      // Not Shift: with Caps Lock (and with Cmd on macOS) Ctrl+Shift+S arrives
+      // as "s" too, and Save As saved over the original file.
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
         e.preventDefault()
         void saveFocusedPane(false)
       }
@@ -1446,7 +1448,7 @@ export default function EditorPanel() {
   // Ctrl+G to open Go to Line dialog
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'g') {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'g') {
         e.preventDefault()
         setGoToLineOpen(true)
         setGoToLineValue('')

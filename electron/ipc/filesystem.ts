@@ -21,6 +21,7 @@ import {
   moveKnownContent,
   forgetKnownContent,
   differsFromKnownContent,
+  readSettled,
   takeUnseenChange,
   trackSave,
 } from '../filesystem/watcher'
@@ -111,7 +112,7 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
     const safeFilePath = await resolveEditableFilePath(filePath)
     // Also rejects for binary files and text that is not UTF-8/UTF-16: showing
     // those as mangled text let a save destroy the original bytes.
-    const { content, binary, bytes } = await readFileForEditor(safeFilePath)
+    const { content, binary, bytes } = await readSettled(safeFilePath, () => readFileForEditor(safeFilePath))
     if (bytes) {
       // Changed since the editor last had it, outside what the watcher covers.
       // The reader may not be the file's tab (an AI prompt quoting it, say),

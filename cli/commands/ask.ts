@@ -15,6 +15,7 @@ import {
 } from '../utils.js';
 import { createStreamHandler, readAndValidateFile, printCommandError } from '../shared.js';
 import { readStdin } from '../stdin.js';
+import { getPipelineOptions, sendHumanOutputToStderr } from '../pipeline.js';
 import { commandHeader, box, palette, statusLine } from '../ui.js';
 
 const SYSTEM_PROMPT = `You are Orion, an expert AI coding assistant.
@@ -99,7 +100,9 @@ export async function askCommand(question: string, extraArgs: string[] = [], opt
     process.exit(1);
   }
 
-  const jsonMode = options.outputFormat === 'json' || options.outputFormat === 'stream-json';
+  // The global --json flag means the same as --output-format json here.
+  const jsonMode = getPipelineOptions().json || options.outputFormat === 'json' || options.outputFormat === 'stream-json';
+  if (jsonMode) sendHumanOutputToStderr();
   const multiTurn = !jsonMode && !!options.maxTurns && options.maxTurns > 1;
 
   // Read piped stdin data if available. In multi-turn mode stdin carries the
@@ -183,10 +186,6 @@ export async function askCommand(question: string, extraArgs: string[] = [], opt
         onComplete(text: string) {
           responseText = text;
         },
-        onError(error: Error) {
-          const errJson = { type: 'error', error: error.message };
-          process.stdout.write(JSON.stringify(errJson) + '\n');
-        },
       });
 
       const durationMs = Date.now() - startTime;
@@ -206,7 +205,7 @@ export async function askCommand(question: string, extraArgs: string[] = [], opt
         process.stdout.write(JSON.stringify(result) + '\n');
       }
     } catch (err: any) {
-      const errJson = { role: 'error', error: err.message, duration_ms: Date.now() - startTime };
+      const errJson = { ...(options.outputFormat === 'stream-json' ? { type: 'error' } : {}), role: 'error', error: err.message, duration_ms: Date.now() - startTime };
       process.stdout.write(JSON.stringify(errJson) + '\n');
       process.exit(1);
     }

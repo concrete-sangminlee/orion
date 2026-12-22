@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AiTransmissionRecord, PrivacySettings } from '../../shared/privacy'
-import { DEFAULT_PRIVACY_SETTINGS, PrivacyBlockedError, createPrivacyGate, isLocalEndpoint } from './gate'
+import { DEFAULT_PRIVACY_SETTINGS, PrivacyBlockedError, createPrivacyGate, isCloudModelName, isLocalEndpoint } from './gate'
 import { MAX_LOG_BYTES, createPrivacyStore, type PrivacyFiles } from './store'
 
 const RRN = '900101-1234568'
@@ -54,6 +54,19 @@ describe('privacy gate', () => {
   it('treats a remote Ollama host as a cloud provider', () => {
     const { gate } = gateWith()
     expect(gate.prepare(request([RRN], 'http://10.0.0.5:11434/v1')).texts).toEqual(['[주민등록번호-1]'])
+  })
+
+  it('treats a cloud model behind the local Ollama as a cloud provider, by its name or its remote mark', () => {
+    const local = 'http://localhost:11434/v1'
+    for (const model of [{ model: 'gpt-oss:120b-cloud' }, { model: 'kimi-k2:cloud' }, { model: 'my-alias', remote: true }]) {
+      const { gate, log } = gateWith()
+      expect(gate.prepare({ ...request([RRN], local), provider: 'ollama', ...model }).texts).toEqual(['[주민등록번호-1]'])
+      expect(log).toMatchObject([{ provider: 'ollama', model: model.model, outcome: 'sent' }])
+      const blocked = gateWith({ cloudAi: 'block' })
+      expect(() => blocked.gate.prepare({ ...request([RRN], local), ...model })).toThrow(PrivacyBlockedError)
+      expect(blocked.log).toMatchObject([{ outcome: 'blocked' }])
+    }
+    for (const name of ['llama3.2:latest', 'cloudy:7b', 'cloud-coder:latest']) expect(isCloudModelName(name)).toBe(false)
   })
 
   it('refuses cloud requests under block, and records the refusal', () => {

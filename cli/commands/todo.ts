@@ -257,6 +257,7 @@ export async function todoCommand(options: {
     scanDirectory(cwd, todos, cwd);
   } catch (err: any) {
     stopSpinner(spinner, `Scan error: ${err.message}`, false);
+    process.exitCode = 1;
     return;
   }
 
@@ -351,6 +352,7 @@ async function handleFixMode(todos: TodoEntry[]): Promise<void> {
     printError(`AI analysis failed: ${err.message}`);
     printInfo('Run `orion config` to check your AI provider settings.');
     console.log();
+    process.exitCode = 1;
   }
 }
 
@@ -395,6 +397,7 @@ async function handlePrioritizeMode(todos: TodoEntry[]): Promise<void> {
     printError(`AI analysis failed: ${err.message}`);
     printInfo('Run `orion config` to check your AI provider settings.');
     console.log();
+    process.exitCode = 1;
   }
 }
 

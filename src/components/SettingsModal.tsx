@@ -6,7 +6,7 @@ import { useFileStore } from '@/store/files'
 import { useProfileStore } from '@/store/profiles'
 import type { AppInfo, WorkspaceSettings } from '@shared/types'
 import type { ApiKeyPatch, ApiKeyProvider, ApiKeyStatus } from '@shared/ipc-contract'
-import type { CompletionProviderSetting } from '@/store/completion'
+import { useCompletionStore, type CompletionProviderSetting } from '@/store/completion'
 import {
   applyUserSettings, DEFAULT_USER_SETTINGS, readStoredSettings,
   type AiSettings, type AutoSaveMode, type CursorBlinking, type EditorCursorStyle, type EditorSettings,
@@ -323,6 +323,15 @@ export default function SettingsModal({ open, onClose }: Props) {
     }
     // Loads fresh state each time the dialog opens, not on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
+
+  // The status bar turns ghost text on and off too. Take that over, or Save
+  // would write back the value from when Settings was opened.
+  useEffect(() => {
+    if (!open) return
+    return useCompletionStore.subscribe((state, previous) => {
+      if (state.enabled !== previous.enabled) setAiSettings((s) => ({ ...s, ghostTextEnabled: state.enabled }))
+    })
   }, [open])
 
   // Keep local workspace state in sync when store updates

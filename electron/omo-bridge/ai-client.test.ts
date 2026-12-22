@@ -16,15 +16,16 @@ vi.mock('http', () => ({ default: { get: httpGet }, get: httpGet }))
 const httpsGet = vi.hoisted(() => vi.fn())
 vi.mock('https', () => ({ default: { get: httpsGet }, get: httpsGet }))
 
+type Installed = string | { name: string; remote_host?: string; remote_model?: string }
 /** Make the Ollama probe answer with these installed models, or fail like a stopped server. */
-function ollamaServes(models: string[] | null) {
+function ollamaServes(models: Installed[] | null) {
   httpGet.mockImplementation((_url: string, _opts: unknown, onResponse: (res: EventEmitter) => void) => {
     const req = new EventEmitter()
     queueMicrotask(() => {
       if (!models) return req.emit('error', new Error('ECONNREFUSED'))
       const res = new EventEmitter()
       onResponse(res)
-      res.emit('data', JSON.stringify({ models: models.map(name => ({ name })) }))
+      res.emit('data', JSON.stringify({ models: models.map(m => (typeof m === 'string' ? { name: m } : m)) }))
       res.emit('end')
     })
     return Object.assign(req, { destroy() {} })
@@ -206,6 +207,29 @@ describe('resolveModel', () => {
     afterEach(async () => {
       ollamaServes(null)
       await checkOllama()
+    })
+
+    it('skips cloud models listed first, and answers with none when only those are installed', async () => {
+      const cloud = [{ name: 'gpt-oss:120b-cloud' }, { name: 'alias:latest', remote_host: 'https://ollama.com:443', remote_model: 'kimi-k2' }]
+      ollamaServes([...cloud, 'mistral:latest'])
+      await expect(checkOllama()).resolves.toEqual({ available: true, models: ['mistral:latest'] })
+      expect(resolveModel('Ollama', {})).toMatchObject({ model: 'mistral:latest' })
+
+      ollamaServes(cloud)
+      await checkOllama()
+      expect(resolveModel('Ollama', {})).toBeNull()
+      // Nor is a cloud model the fallback for a provider without a key.
+      await expect(callAI('Claude Opus 5.5', 'hi', {}, null)).resolves.toBeNull()
+      expect(sdk.openaiCreate).not.toHaveBeenCalled()
+    })
+
+    it('probes Ollama for an inline edit when it was not running at startup', async () => {
+      ollamaServes(null)
+      await checkOllama()
+      ollamaServes(['qwen2.5-coder:7b'])
+      sdk.openaiCreate.mockResolvedValue(openaiReply('ok'))
+      await expect(completeAI('Ollama', 'hi', {}, null)).resolves.toMatchObject({ content: 'ok' })
+      expect(sdk.openaiCreate.mock.calls[0][0]).toMatchObject({ model: 'qwen2.5-coder:7b' })
     })
 
     it('calls the installed model the selector shows, not a hard-coded one', async () => {

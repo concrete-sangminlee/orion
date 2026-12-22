@@ -1,3 +1,4 @@
+import fs from 'fs'
 import os from 'os'
 import { createRequire } from 'module'
 import path from 'path'
@@ -60,6 +61,30 @@ function detectShell(): string {
   return process.env.SHELL || '/bin/bash'
 }
 
+/**
+ * macOS starts an app from the Dock or Finder without the user's shell
+ * environment. PATH then lacks Homebrew, nvm and the like unless the shell
+ * reads the login profile (what Terminal.app does, too), and without a locale
+ * the shell mangles non-ASCII text. Other systems start the app from a login
+ * session that has set up both.
+ */
+export function defaultShellArgs(platform: NodeJS.Platform = process.platform): string[] {
+  return platform === 'darwin' ? ['-l'] : []
+}
+
+export function shellEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  locale: string = Intl.DateTimeFormat().resolvedOptions().locale,
+  isInstalled: (name: string) => boolean = (name) => fs.existsSync(`/usr/share/locale/${name}`),
+): NodeJS.ProcessEnv {
+  if (platform !== 'darwin' || env.LC_ALL || env.LC_CTYPE || env.LANG) return env
+  // A language and region can pair up to a locale macOS does not have (en_KR);
+  // shells complain about one and fall back to ASCII.
+  const name = `${locale.replace('-', '_')}.UTF-8`
+  return { ...env, LANG: isInstalled(name) ? name : 'en_US.UTF-8' }
+}
+
 // node-pty is a native CommonJS addon kept external to the ES-module main
 // bundle, where a bare `require` is not defined.
 const require = createRequire(import.meta.url)
@@ -84,7 +109,7 @@ export async function createTerminal(
     const pty = loadNodePty()
 
     const shell = shellOptions?.shellPath || detectShell()
-    const args = shellOptions?.shellArgs || []
+    const args = shellOptions?.shellArgs ?? (shellOptions?.shellPath ? [] : defaultShellArgs())
     const cwd = getProjectPath() || os.homedir()
     const term: PtyProcess = pty.spawn(shell, args, {
       name: 'xterm-256color',
@@ -93,7 +118,7 @@ export async function createTerminal(
       cols: size?.cols ?? 80,
       rows: size?.rows ?? 24,
       cwd,
-      env: process.env as Record<string, string>,
+      env: shellEnv() as Record<string, string>,
       useConpty: false,
     })
 

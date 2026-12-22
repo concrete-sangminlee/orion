@@ -15,6 +15,7 @@ import type {
   GitCleanOptions,
   GitConfigScope,
   GitLogPageOptions,
+  GitPickKind,
   GitResetMode,
   GitSequencerOptions,
   GitStashApplyOptions,
@@ -186,9 +187,9 @@ export function createElectronApi(ipc: IpcRendererLike, host?: PreloadHost) {
     gitPull: (cwd: string, remote?: string, branch?: string) => invoke('git:pull', cwd, remote, branch),
     gitFetch: (cwd: string) => invoke('git:fetch', cwd),
     gitStash: (cwd: string) => invoke('git:stash', cwd),
-    gitStashPop: (cwd: string, index?: number) => invoke('git:stash-pop', cwd, index),
+    gitStashPop: (cwd: string, index?: number, hash?: string) => invoke('git:stash-pop', cwd, index, hash),
     gitStashList: (cwd: string) => invoke('git:stash-list', cwd),
-    gitStashDrop: (cwd: string, index: number) => invoke('git:stash-drop', cwd, index),
+    gitStashDrop: (cwd: string, index: number, hash?: string) => invoke('git:stash-drop', cwd, index, hash),
     gitStashApply: (cwd: string, index: number, options?: GitStashApplyOptions) =>
       invoke('git:stash-apply', cwd, index, options),
     gitStashSave: (cwd: string, messageOrOptions?: string | GitStashSaveOptions) =>
@@ -201,10 +202,12 @@ export function createElectronApi(ipc: IpcRendererLike, host?: PreloadHost) {
     gitRebaseStatus: (cwd: string) => invoke('git:rebase-status', cwd),
     gitConflictFiles: (cwd: string) => invoke('git:conflict-files', cwd),
     gitMergeAbort: (cwd: string) => invoke('git:merge-abort', cwd),
-    gitMerge: (cwd: string, branchName: string) => invoke('git:merge', cwd, branchName),
+    gitMerge: (cwd: string, ref: string) => invoke('git:merge', cwd, ref),
     gitDeleteBranch: (cwd: string, branchName: string) => invoke('git:delete-branch', cwd, branchName),
     gitCherryPick: (cwd: string, commitHash: string, options?: GitSequencerOptions) =>
       invoke('git:cherry-pick', cwd, commitHash, options),
+    gitPickContinue: (cwd: string, kind: GitPickKind) => invoke('git:pick-continue', cwd, kind),
+    gitPickAbort: (cwd: string, kind: GitPickKind) => invoke('git:pick-abort', cwd, kind),
     gitRevert: (cwd: string, commitHash: string, options?: GitSequencerOptions) =>
       invoke('git:revert', cwd, commitHash, options),
     gitReset: (cwd: string, mode: GitResetMode, ref?: string) => invoke('git:reset', cwd, mode, ref),

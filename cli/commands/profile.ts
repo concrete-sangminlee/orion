@@ -16,7 +16,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import inquirer from 'inquirer';
-import { getPipelineOptions } from '../pipeline.js';
+import { getPipelineOptions, isDryRun } from '../pipeline.js';
 import {
   colors,
   printInfo,
@@ -327,6 +327,68 @@ async function createAction(name: string): Promise<void> {
   console.log();
 }
 
+const KEY_FIELDS = { anthropicApiKey: 'Anthropic', openaiApiKey: 'OpenAI' } as const;
+
+/**
+ * Save what a switch is about to replace in the active config, so switching
+ * back restores it. The settings of someone who never used profiles become
+ * the `default` profile; otherwise the profile being left keeps its settings
+ * and gets the API keys now in use (added with `orion config`, say).
+ */
+function saveOutgoingConfig(current: OrionConfig): void {
+  const now = new Date().toISOString();
+  let name = sanitizeName(getActiveProfileName()) || DEFAULT_PROFILE_NAME;
+  let outgoing = loadProfile(name);
+  if (outgoing && !fs.existsSync(ACTIVE_PROFILE_FILE)) {
+    // A `default` profile made by hand, never switched to: not this config.
+    for (let n = 2; outgoing; n++) {
+      name = `${DEFAULT_PROFILE_NAME}-${n}`;
+      outgoing = loadProfile(name);
+    }
+  }
+
+  if (!outgoing) {
+    saveProfile({ name, createdAt: now, updatedAt: now, config: current });
+    printInfo(`Your current settings were saved as profile "${name}". Switch back with: ${colors.command(`orion profile use ${name}`)}`);
+    return;
+  }
+
+  const changed = (Object.keys(KEY_FIELDS) as (keyof typeof KEY_FIELDS)[])
+    .filter(field => current[field] && current[field] !== outgoing.config[field]);
+  if (changed.length === 0) return;
+  for (const field of changed) outgoing.config[field] = current[field];
+  saveProfile(outgoing);
+  printInfo(`The ${changed.map(field => KEY_FIELDS[field]).join(' and ')} API key in use was saved in profile "${name}".`);
+}
+
+/** Make `profile` the active configuration. Returns the config now in use. */
+function applyProfile(profile: ProfileData, currentConfig: OrionConfig): OrionConfig {
+  const mergedConfig: OrionConfig = {
+    ...currentConfig,
+    provider: profile.config.provider,
+    model: profile.config.model,
+    maxTokens: profile.config.maxTokens,
+    temperature: profile.config.temperature,
+    // A profile uses its own keys only. Keeping the previous profile's key
+    // would send this profile's requests to (and bill) the other account.
+    anthropicApiKey: profile.config.anthropicApiKey,
+    openaiApiKey: profile.config.openaiApiKey,
+  };
+  if (profile.config.ollamaHost) {
+    mergedConfig.ollamaHost = profile.config.ollamaHost;
+  }
+
+  writeConfig(mergedConfig);
+  setActiveProfileName(profile.name);
+
+  for (const [field, label] of Object.entries(KEY_FIELDS) as [keyof typeof KEY_FIELDS, string][]) {
+    if (currentConfig[field] && !mergedConfig[field]) {
+      printWarning(`Profile "${profile.name}" has no ${label} API key, and the previous one is not carried over. Add one with ${colors.command('orion config')} if this profile needs it.`);
+    }
+  }
+  return mergedConfig;
+}
+
 async function useAction(name: string): Promise<void> {
   const sanitized = sanitizeName(name);
   const profile = loadProfile(sanitized);
@@ -346,29 +408,13 @@ async function useAction(name: string): Promise<void> {
     ['Profile', sanitized],
   ]));
 
+  if (isDryRun(`switch to profile "${sanitized}"`)) return;
+
   // Copy profile config to the active Orion config
   const currentConfig = readConfig();
-  const mergedConfig: OrionConfig = {
-    ...currentConfig,
-    provider: profile.config.provider,
-    model: profile.config.model,
-    maxTokens: profile.config.maxTokens,
-    temperature: profile.config.temperature,
-  };
-
-  // Only override API keys if they are set in the profile
-  if (profile.config.anthropicApiKey) {
-    mergedConfig.anthropicApiKey = profile.config.anthropicApiKey;
-  }
-  if (profile.config.openaiApiKey) {
-    mergedConfig.openaiApiKey = profile.config.openaiApiKey;
-  }
-  if (profile.config.ollamaHost) {
-    mergedConfig.ollamaHost = profile.config.ollamaHost;
-  }
-
-  writeConfig(mergedConfig);
-  setActiveProfileName(sanitized);
+  saveOutgoingConfig(currentConfig);
+  // Loaded again: re-selecting the active profile may just have saved a key in it.
+  const mergedConfig = applyProfile(loadProfile(sanitized) ?? profile, currentConfig);
 
   console.log(statusLine('\u2713', palette.green(`Switched to profile "${sanitized}"`)));
   console.log();
@@ -398,6 +444,8 @@ async function deleteAction(name: string): Promise<void> {
 
   console.log(commandHeader('Orion Profile: Delete'));
 
+  if (isDryRun(`delete profile "${sanitized}"`)) return;
+
   // --yes skips the confirmation (non-interactive / CI)
   const { confirm } = getPipelineOptions().yes ? { confirm: true } : await inquirer.prompt([
     {
@@ -414,8 +462,16 @@ async function deleteAction(name: string): Promise<void> {
     // If the deleted profile was active, revert to default
     const activeProfile = getActiveProfileName();
     if (sanitizeName(activeProfile) === sanitized) {
-      setActiveProfileName(DEFAULT_PROFILE_NAME);
-      printInfo(`Active profile reverted to "${DEFAULT_PROFILE_NAME}".`);
+      // With the settings too: under the old ones, the next switch would save
+      // the deleted profile's keys as the default profile's.
+      const fallback = loadProfile(DEFAULT_PROFILE_NAME);
+      if (fallback) {
+        applyProfile(fallback, readConfig());
+        printInfo(`Active profile reverted to "${DEFAULT_PROFILE_NAME}".`);
+      } else {
+        fs.rmSync(ACTIVE_PROFILE_FILE, { force: true });
+        printInfo('No profile is active now. The current settings stay in use.');
+      }
     }
 
     printSuccess(`Profile "${sanitized}" deleted.`);
@@ -458,6 +514,7 @@ async function exportAction(name: string): Promise<void> {
   };
 
   const exportPath = path.join(process.cwd(), `${sanitized}-profile.json`);
+  if (isDryRun(`export profile "${sanitized}" to ${exportPath}`)) return;
   fs.writeFileSync(exportPath, JSON.stringify(exportData, null, 2), 'utf-8');
 
   console.log(statusLine('\u2713', palette.green(`Profile "${sanitized}" exported`)));
@@ -509,8 +566,10 @@ async function importAction(filePath: string): Promise<void> {
 
   // Check for existing profile
   const existing = loadProfile(sanitized);
+  if (isDryRun(`${existing ? 'overwrite' : 'import'} profile "${sanitized}"`)) return;
   if (existing) {
-    const { overwrite } = await inquirer.prompt([
+    // --yes skips the confirmation (non-interactive / CI)
+    const { overwrite } = getPipelineOptions().yes ? { overwrite: true } : await inquirer.prompt([
       {
         type: 'confirm',
         name: 'overwrite',

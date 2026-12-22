@@ -329,11 +329,18 @@ function confidenceClass(confidence: number): string {
 export const GHOST_TEXT_VISIBLE_KEY = 'orionGhostTextVisible'
 
 /**
+ * There is a suggestion for the caret and Monaco has drawn it. Monaco can
+ * decline to (inline suggestions off, the suggest widget open), and a key must
+ * never insert text the user has not seen.
+ */
+export const GHOST_SHOWN_PRECONDITION = `${GHOST_TEXT_VISIBLE_KEY} && inlineSuggestionVisible`
+
+/**
  * Tab accepts the suggestion only while one is shown at the caret, and never
  * over the suggest widget or a snippet's tab stops; otherwise the key falls
  * through to Monaco (accept suggestion, next tab stop, indent).
  */
-export const ACCEPT_GHOST_PRECONDITION = `${GHOST_TEXT_VISIBLE_KEY} && !suggestWidgetVisible && !inSnippetMode`
+export const ACCEPT_GHOST_PRECONDITION = `${GHOST_SHOWN_PRECONDITION} && !suggestWidgetVisible && !inSnippetMode`
 
 /** Where the caret is after inserting `text` at `line`:`column`. */
 function endOfInsert(line: number, column: number, text: string): { lineNumber: number; column: number } {
@@ -379,6 +386,8 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
    */
   const acceptingRef = useRef<'full' | 'partial' | null>(null)
   const visibleKeyRef = useRef<MonacoEditor.IContextKey<boolean> | null>(null)
+  /** Answers Monaco's open question for a suggestion with the one there is now. */
+  const answerMonacoRef = useRef<(() => void) | null>(null)
 
   const strategy = useMemo(() => getStrategy(language), [language])
 
@@ -463,6 +472,8 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
     requestPosRef.current = null
     setGhostText(text, line, column)
     setContextKey(visibleKeyRef, true)
+    // Monaco asked at the keystroke and draws the suggestion once it is answered.
+    answerMonacoRef.current?.()
   }, [setGhostText])
 
   /** Drop the suggestion and any request for one. */
@@ -647,40 +658,46 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
   useEffect(() => {
     if (!editor || !monaco || !enabled) return
 
-    // Register inline completions provider (supports multi-line via range)
+    // Register inline completions provider
+    const suggestionAt = (model: MonacoEditor.ITextModel, position: IPosition): MonacoLanguages.InlineCompletions => {
+      const store = useCompletionStore.getState()
+      if (
+        !store.enabled ||
+        !store.ghostText ||
+        model !== ghostModelRef.current ||
+        store.triggerLine !== position.lineNumber ||
+        store.triggerColumn !== position.column
+      ) return { items: [] }
+      return {
+        items: [{
+          insertText: store.ghostText,
+          // What the text replaces: nothing, also when it has several lines.
+          // Monaco does not draw a suggestion whose range spans lines.
+          range: {
+            startLineNumber: position.lineNumber,
+            startColumn: position.column,
+            endLineNumber: position.lineNumber,
+            endColumn: position.column,
+          },
+        }],
+      }
+    }
     const provider: MonacoLanguages.InlineCompletionsProvider = {
-      provideInlineCompletions: async (model, position, _context, _token) => {
-        const store = useCompletionStore.getState()
-        if (!store.enabled) return { items: [] }
-
-        if (
-          store.ghostText &&
-          model === ghostModelRef.current &&
-          store.triggerLine === position.lineNumber &&
-          store.triggerColumn === position.column
-        ) {
-          // Calculate multi-line end position
-          const lines = store.ghostText.split('\n')
-          const endLineNumber = position.lineNumber + lines.length - 1
-          const lastLineText = lines[lines.length - 1]
-          const endColumn = lines.length === 1
-            ? position.column + lastLineText.length
-            : lastLineText.length + 1
-
-          return {
-            items: [{
-              insertText: store.ghostText,
-              range: {
-                startLineNumber: position.lineNumber,
-                startColumn: position.column,
-                endLineNumber,
-                endColumn: lines.length === 1 ? position.column : endColumn,
-              },
-            }],
+      // Monaco asks once, right after a keystroke, and draws only what this
+      // answers. The model is asked after a pause and takes a while, so an empty
+      // answer here meant the suggestion was never drawn: wait for it instead.
+      provideInlineCompletions: (model, position, _context, token) => {
+        answerMonacoRef.current?.()
+        const now = suggestionAt(model, position)
+        if (now.items.length > 0 || token.isCancellationRequested) return now
+        return new Promise((resolve) => {
+          const answer = () => {
+            if (answerMonacoRef.current === answer) answerMonacoRef.current = null
+            resolve(suggestionAt(model, position))
           }
-        }
-
-        return { items: [] }
+          answerMonacoRef.current = answer
+          token.onCancellationRequested(answer)
+        })
       },
       disposeInlineCompletions: () => {},
     }
@@ -733,6 +750,7 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
     const modelDisposable = editor.onDidChangeModel(() => dismiss())
 
     return () => {
+      answerMonacoRef.current?.()
       disposable.dispose()
       cursorDisposable.dispose()
       contentDisposable.dispose()
@@ -804,7 +822,7 @@ export default function GhostTextProvider({ editor, monaco, language, filePath }
       id: 'orion-accept-ghost-word',
       label: 'Accept Next Word of AI Completion',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.RightArrow],
-      precondition: GHOST_TEXT_VISIBLE_KEY,
+      precondition: GHOST_SHOWN_PRECONDITION,
       run: () => {
         const store = useCompletionStore.getState()
         const remaining = currentGhostRef.current

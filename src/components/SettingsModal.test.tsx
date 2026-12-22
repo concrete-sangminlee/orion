@@ -5,6 +5,7 @@ import SettingsModal from './SettingsModal'
 import { useFileStore } from '@/store/files'
 import { DEFAULT_WORKSPACE_SETTINGS, useWorkspaceStore } from '@/store/workspace'
 import { DEFAULT_USER_SETTINGS, SETTINGS_STORAGE_KEYS } from '@/store/settingsPersistence'
+import { useCompletionStore } from '@/store/completion'
 import { PROJECT_LINKS } from '@/utils/projectLinks'
 
 const api = {
@@ -102,6 +103,17 @@ describe('Profiles', () => {
     await click(screen.getByRole('button', { name: 'Save' }))
 
     expect(stored(SETTINGS_STORAGE_KEYS.editor).fontSize).toBe(20)
+  })
+})
+
+describe('Ghost text', () => {
+  it('turned off in the status bar while Settings is open is not turned on again by Save', async () => {
+    useCompletionStore.setState({ enabled: true })
+    await openSettings()
+    act(() => useCompletionStore.getState().setEnabled(false))
+    await click(screen.getByRole('button', { name: 'Save' }))
+    expect(stored(SETTINGS_STORAGE_KEYS.ai)).toMatchObject({ ghostTextEnabled: false })
+    expect(useCompletionStore.getState().enabled).toBe(false)
   })
 })
 

@@ -83,18 +83,11 @@ function detectTestRunner(): TestRunner | null {
       const devDeps = { ...(pkg.devDependencies || {}), ...(pkg.dependencies || {}) };
 
       if (scripts.test && scripts.test !== 'echo "Error: no test specified" && exit 1') {
-        // Detect specific test runner from script or dependencies
-        if (devDeps.vitest || scripts.test.includes('vitest')) {
-          return { name: 'Vitest', command: 'npx vitest run', language: 'typescript' };
-        }
-        if (devDeps.jest || scripts.test.includes('jest')) {
-          return { name: 'Jest', command: 'npx jest', language: 'typescript' };
-        }
-        if (devDeps.mocha || scripts.test.includes('mocha')) {
-          return { name: 'Mocha', command: 'npx mocha', language: 'typescript' };
-        }
-        // Fallback to npm test
-        return { name: 'npm test', command: 'npm test', language: 'typescript' };
+        // Always the project's own script: calling the runner directly skipped
+        // its other steps (`tsc && vitest run`), flags, environment and pretest
+        // hook, and passed when `npm test` failed. The runner is only named.
+        const runner = ['Vitest', 'Jest', 'Mocha'].find(name => scripts.test.includes(name.toLowerCase()));
+        return { name: runner ?? 'npm test', command: 'npm test', language: 'typescript' };
       }
 
       // Check for test runner in devDeps even without test script
@@ -222,13 +215,16 @@ function runTests(command: string): Promise<TestResult> {
     const child = spawn(shell, [shellFlag, command], {
       cwd: process.cwd(),
       env: { ...process.env },
-      stdio: ['inherit', 'pipe', 'pipe'],
+      // No stdin: with a terminal there, a plain `vitest` script stays in watch
+      // mode and `orion test` would never finish.
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
 
     child.stdout.on('data', (data: Buffer) => {
       const text = data.toString();
       stdout += text;
-      process.stdout.write(text);
+      // Under --json only the result document goes to stdout.
+      (getPipelineOptions().json ? process.stderr : process.stdout).write(text);
     });
 
     child.stderr.on('data', (data: Buffer) => {

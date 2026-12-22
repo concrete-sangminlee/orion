@@ -245,6 +245,8 @@ export interface GitStashSaveOptions {
 
 export interface GitStashApplyOptions {
   drop?: boolean
+  /** The listed stash's hash: refused when the index names another stash by now. */
+  hash?: string
 }
 
 export interface GitStashDetails {
@@ -273,6 +275,9 @@ export interface GitRebaseStatus {
   totalSteps?: number
   headName?: string
 }
+
+/** An operation that git stops for conflicts and that is continued or aborted. */
+export type GitPickKind = 'cherry-pick' | 'revert'
 
 export interface GitSequencerOptions {
   noCommit?: boolean
@@ -550,7 +555,7 @@ export interface IpcInvokeContract {
   'git:diff-file': (cwd: string, filePath: string) => GitDiffHunk[]
   'git:stash-list': (cwd: string) => GitStashEntry[]
   'git:stash-show': (cwd: string, index: number) => GitStashDetails | null
-  'git:merge-status': (cwd: string) => { merging: boolean }
+  'git:merge-status': (cwd: string) => { merging: boolean; picking: GitPickKind | null }
   'git:rebase-status': (cwd: string) => GitRebaseStatus
   'git:conflict-files': (cwd: string) => string[]
   'git:tags': (cwd: string) => GitTag[]
@@ -576,16 +581,22 @@ export interface IpcInvokeContract {
   'git:pull': (cwd: string, remote?: string, branch?: string) => string
   'git:fetch': (cwd: string) => string
   'git:stash': (cwd: string) => string
-  'git:stash-pop': (cwd: string, index?: number) => string
-  'git:stash-drop': (cwd: string, index: number) => string
+  /** `hash`, the listed stash's, makes these refuse when the index names another stash by now. */
+  'git:stash-pop': (cwd: string, index?: number, hash?: string) => string
+  'git:stash-drop': (cwd: string, index: number, hash?: string) => string
   'git:stash-apply': (cwd: string, index: number, options?: GitStashApplyOptions) => string
   'git:stash-save': (cwd: string, messageOrOptions?: string | GitStashSaveOptions) => string
   'git:stash-clear': (cwd: string) => string
   'git:stash-branch': (cwd: string, index: number, branchName: string) => string
-  'git:merge': (cwd: string, branchName: string) => string
+  /** `ref` is a full ref (`refs/heads/x`, `refs/remotes/origin/x`): a bare name may also be a tag's. */
+  'git:merge': (cwd: string, ref: string) => string
   'git:merge-abort': (cwd: string) => string
   'git:delete-branch': (cwd: string, branchName: string) => string
-  'git:cherry-pick': (cwd: string, commitHash: string, options?: GitSequencerOptions) => string
+  /** `applied` is false when the branch already has the commit's change. */
+  'git:cherry-pick': (cwd: string, commitHash: string, options?: GitSequencerOptions) => { applied: boolean }
+  /** `committed` is false when nothing was left to commit; the operation is over either way. */
+  'git:pick-continue': (cwd: string, kind: GitPickKind) => { committed: boolean }
+  'git:pick-abort': (cwd: string, kind: GitPickKind) => string
 
   // Git — mutations reporting through a result envelope
   'git:revert': (cwd: string, commitHash: string, options?: GitSequencerOptions) => GitCommandResult

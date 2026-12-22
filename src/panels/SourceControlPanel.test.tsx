@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { GitBranch, GitStashEntry, GitStatusResult } from '@shared/ipc-contract'
+import type { GitBranch, GitLogEntry, GitPickKind, GitShowResult, GitStashEntry, GitStatusResult } from '@shared/ipc-contract'
 import { useEditorStore } from '@/store/editor'
 import { useFileStore } from '@/store/files'
 import { useScmStore } from '@/store/scm'
@@ -12,17 +12,18 @@ let status: GitStatusResult
 let stashes: GitStashEntry[]
 let branches: GitBranch[]
 let merging: boolean
+let picking: GitPickKind | null
 let conflicts: string[]
 let disk: Record<string, string>
 
 const api = {
   gitStatus: vi.fn(async () => status),
   gitStashList: vi.fn(async () => stashes),
-  gitMergeStatus: vi.fn(async () => ({ merging })),
+  gitMergeStatus: vi.fn(async () => ({ merging, picking })),
   gitConflictFiles: vi.fn(async () => conflicts),
   gitRebaseStatus: vi.fn(async () => ({ rebasing: false })),
   gitTags: vi.fn(async () => []),
-  gitLog: vi.fn(async () => []),
+  gitLog: vi.fn(async (): Promise<GitLogEntry[]> => []),
   gitDiff: vi.fn(async (_root: string, _file?: string, _staged?: boolean) => ''),
   gitDiscard: vi.fn(async () => true),
   gitStage: vi.fn(async () => true),
@@ -36,6 +37,11 @@ const api = {
   gitPull: vi.fn(async () => ''),
   gitRemotes: vi.fn(async () => [{ name: 'origin', fetchUrl: 'u', pushUrl: 'u' }]),
   gitCommit: vi.fn(async () => true),
+  gitShow: vi.fn(async (_root: string, _hash: string): Promise<GitShowResult | null> => null),
+  gitMerge: vi.fn(async () => ''),
+  gitCherryPick: vi.fn(async () => ({ applied: true })),
+  gitPickContinue: vi.fn(async () => ({ committed: true })),
+  gitPickAbort: vi.fn(async () => ''),
   readFile: vi.fn(async (filePath: string) => {
     if (!(filePath in disk)) throw new Error('ENOENT')
     return { content: disk[filePath], language: 'typescript' }
@@ -65,6 +71,7 @@ beforeEach(() => {
   stashes = []
   branches = []
   merging = false
+  picking = null
   conflicts = []
   disk = {}
   confirmAnswer = true
@@ -142,6 +149,27 @@ describe('stashes', () => {
     await waitFor(() => expect(screen.getAllByTitle('Drop (delete stash)')[0]).toHaveProperty('disabled', false))
   })
 
+  it('sends the listed stash\'s hash with its index', async () => {
+    await openStashes()
+    await act(async () => { fireEvent.click(screen.getAllByTitle('Drop (delete stash)')[1]) })
+    expect(api.gitStashDrop).toHaveBeenCalledWith('/w', 1, 'bbbb')
+    await act(async () => { fireEvent.click(screen.getAllByTitle('Pop (apply & remove)')[0]) })
+    expect(api.gitStashApply).toHaveBeenCalledWith('/w', 0, { drop: true, hash: 'aaaa' })
+  })
+
+  it('ignores a stash list that arrives for the folder open before', async () => {
+    let answerOld!: (list: GitStashEntry[]) => void
+    const old = stashes
+    api.gitStashList.mockImplementationOnce(() => new Promise((resolve) => { answerOld = resolve }))
+    await renderPanel()
+    await act(async () => { fireEvent.click(screen.getByText('Stashes')) })
+    stashes = [{ index: 0, hash: 'dddd', message: 'stash of /other' }]
+    await act(async () => { useFileStore.setState({ rootPath: '/other' }) })
+    await act(async () => answerOld(old))
+    expect(screen.queryByText('WIP on main: first')).toBeNull()
+    expect(screen.getByText('stash of /other')).toBeTruthy()
+  })
+
   async function stashFromPanel(message: string) {
     await renderPanel()
     await act(async () => { fireEvent.click(screen.getByTitle('Stash All Changes')) })
@@ -189,6 +217,64 @@ describe('merge conflicts', () => {
     expect(screen.queryByTitle('Accept Current')).toBeNull()
     expect(screen.queryByTitle('Accept Incoming')).toBeNull()
     expect(screen.queryByTitle('Accept Both')).toBeNull()
+  })
+})
+
+describe('cherry-pick and revert in progress', () => {
+  it('offers Continue and Abort, and waits for conflicts to be resolved', async () => {
+    picking = 'cherry-pick'
+    status = statusWith({ conflicted: [{ path: 'a.ts', state: 'modified' }] })
+    await renderPanel()
+    expect(screen.getByText(/Cherry-pick in progress/)).toBeTruthy()
+    expect(screen.getByText('Continue')).toHaveProperty('disabled', true)
+
+    status = statusWith()
+    await act(async () => useScmStore.getState().notifyChanged())
+    await act(async () => { fireEvent.click(screen.getByText('Continue')) })
+    expect(api.gitPickContinue).toHaveBeenCalledWith('/w', 'cherry-pick')
+  })
+
+  it('asks before aborting', async () => {
+    picking = 'revert'
+    await renderPanel()
+    confirmAnswer = false
+    fireEvent.click(screen.getByText('Abort'))
+    expect(api.gitPickAbort).not.toHaveBeenCalled()
+    confirmAnswer = true
+    await act(async () => { fireEvent.click(screen.getByText('Abort')) })
+    expect(api.gitPickAbort).toHaveBeenCalledWith('/w', 'revert')
+  })
+})
+
+describe('history', () => {
+  const entry = (hash: string): GitLogEntry => ({ fullHash: hash.repeat(40), hash: hash.repeat(7), message: `commit ${hash}`, author: 'Ada', email: 'a@example.com', date: '2024-01-02 03:04:05 +0000' })
+  const detail = (hash: string): GitShowResult => ({ ...entry(hash), message: `details of ${hash}`, filesChanged: [], summary: '' })
+
+  it('shows the details of the commit clicked last, whichever answer comes last', async () => {
+    api.gitLog.mockResolvedValueOnce([entry('a'), entry('b')])
+    const answers: Record<string, (d: GitShowResult) => void> = {}
+    api.gitShow.mockImplementation((_root, hash) => new Promise((resolve) => { answers[hash[0]] = resolve }))
+    await renderPanel()
+    await act(async () => { fireEvent.click(screen.getByText('History')) })
+    fireEvent.click(screen.getByText('commit a'))
+    fireEvent.click(screen.getByText('commit b'))
+    await act(async () => answers.b(detail('b')))
+    await act(async () => answers.a(detail('a')))
+    expect(screen.getAllByText('details of b').length).toBeGreaterThan(0)
+    expect(screen.queryByText('details of a')).toBeNull()
+    api.gitShow.mockImplementation(async () => null)
+  })
+})
+
+describe('merging', () => {
+  it('names the branch by its full ref', async () => {
+    branches = [{ name: 'main', current: true }, { name: 'v1', current: false }, { name: 'origin/v1', current: false, remote: 'origin' }]
+    await renderPanel()
+    for (const [name, ref] of [['v1', 'refs/heads/v1'], ['origin/v1', 'refs/remotes/origin/v1']]) {
+      await act(async () => { fireEvent.click(screen.getByTitle('Merge Branch')) })
+      await act(async () => { fireEvent.click(screen.getByText(name)) })
+      expect(api.gitMerge).toHaveBeenLastCalledWith('/w', ref)
+    }
   })
 })
 
@@ -366,7 +452,7 @@ describe('push and pull', () => {
     status = statusWith({ branch: 'topic', upstream: '' })
     await renderPanel()
     await act(async () => { fireEvent.click(screen.getByTitle('Push')) })
-    expect(api.gitPush).toHaveBeenCalledWith('/w', 'origin', 'topic', false, true)
+    expect(api.gitPush).toHaveBeenCalledWith('/w', 'origin', 'refs/heads/topic', false, true)
     expect(addToast).toHaveBeenLastCalledWith({ type: 'success', message: 'Published topic to origin' })
   })
 

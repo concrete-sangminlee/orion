@@ -24,6 +24,7 @@ import {
   printInfo,
   type OrionConfig,
 } from '../utils.js';
+import { isDryRun } from '../pipeline.js';
 import {
   commandHeader,
   statusLine,
@@ -153,6 +154,7 @@ function exportConfig(outputFile: string): void {
 
   // Write export file
   const outputPath = path.resolve(outputFile);
+  if (isDryRun(`export the config to ${outputPath}`)) return;
   fs.writeFileSync(outputPath, JSON.stringify(bundle, null, 2), 'utf-8');
 
   // Summary
@@ -225,6 +227,8 @@ function importConfig(inputFile: string): void {
       }
     }
   }
+
+  if (isDryRun(`import the config, ${Object.keys(bundle.aliases ?? {}).length} alias(es) and the active profile from ${inputPath}`)) return;
 
   ensureConfigDir();
 

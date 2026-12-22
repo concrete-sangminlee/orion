@@ -15,6 +15,7 @@
  */
 import type { InlineCompletionRequest, InlineCompletionResult } from '../../shared/ipc-contract'
 import { headAtBoundary, tailAtBoundary } from '../../shared/pii'
+import { localOllamaModels } from './ollama-models'
 import { PrivacyBlockedError, getPrivacyGate, type PrivacyGate } from '../privacy/gate'
 
 /** The cloud model for inline completion; chosen by the user in Settings. */
@@ -160,16 +161,18 @@ export function createInlineCompleter(deps: InlineCompleterDeps): InlineComplete
   const host = (deps.ollamaHost ?? 'http://localhost:11434').replace(/\/+$/, '')
   const now = deps.now ?? (() => Date.now())
   let inFlight: AbortController | null = null
-  let ollamaTags: { at: number; models: string[] } | null = null
+  let ollamaTags: { at: number; models: string[]; running: boolean } | null = null
 
-  async function installedOllamaModels(signal: AbortSignal): Promise<string[]> {
-    if (ollamaTags && now() - ollamaTags.at < OLLAMA_TAGS_TTL_MS) return ollamaTags.models
+  /** The models Ollama runs on this machine; its cloud models are left out, as nobody chose to send code there. */
+  async function installedOllamaModels(signal: AbortSignal): Promise<{ models: string[]; running: boolean }> {
+    if (ollamaTags && now() - ollamaTags.at < OLLAMA_TAGS_TTL_MS) return ollamaTags
     let models: string[] = []
+    let running = false
     try {
       const response = await deps.fetch(`${host}/api/tags`, { signal })
       if (response.ok) {
-        const body = (await response.json()) as { models?: Array<{ name?: string }> }
-        models = (body.models ?? []).map((model) => model.name).filter((name): name is string => typeof name === 'string')
+        models = localOllamaModels(await response.json())
+        running = true
       }
     } catch (err) {
       // A cancelled probe says nothing about Ollama; caching it would report
@@ -177,8 +180,8 @@ export function createInlineCompleter(deps: InlineCompleterDeps): InlineComplete
       if (signal.aborted) throw err
       // Not running: remembered below so we do not probe on every keystroke.
     }
-    ollamaTags = { at: now(), models }
-    return models
+    ollamaTags = { at: now(), models, running }
+    return ollamaTags
   }
 
   async function postJson(path: string, body: unknown, signal: AbortSignal) {
@@ -192,8 +195,9 @@ export function createInlineCompleter(deps: InlineCompleterDeps): InlineComplete
   }
 
   async function completeWithOllama(request: InlineCompletionRequest, signal: AbortSignal): Promise<InlineCompletionResult> {
-    const model = pickOllamaModel(await installedOllamaModels(signal))
-    if (!model) return { text: '', reason: 'Ollama is not running or has no models installed' }
+    const { models, running } = await installedOllamaModels(signal)
+    const model = pickOllamaModel(models)
+    if (!model) return { text: '', reason: running ? 'Ollama has no local model installed' : 'Ollama is not running' }
     const options = { temperature: 0.2, num_predict: request.maxTokens }
     // OLLAMA_HOST can name another machine; the gate passes loopback hosts through unchanged.
     // The text around the caret is masked as one, so an identifier the caret splits is still found.
@@ -215,12 +219,16 @@ export function createInlineCompleter(deps: InlineCompleterDeps): InlineComplete
     const userMessage = `${outbound.texts[0]}${prefix}${CURSOR}${suffix}`
 
     // Fill-in-the-middle: supported by code models (qwen2.5-coder, codellama:code, ...).
-    const fim = await postJson('/api/generate', { model, prompt: prefix, suffix, stream: false, options }, signal)
-    if (fim.ok && typeof fim.body.response === 'string') {
-      return { text: cleanCompletion(outbound.restore(fim.body.response), request), model }
+    // Without a suffix Ollama answers the prefix as a chat message instead, and
+    // that prose would become the suggestion.
+    if (suffix !== '') {
+      const fim = await postJson('/api/generate', { model, prompt: prefix, suffix, stream: false, options }, signal)
+      if (fim.ok && typeof fim.body.response === 'string') {
+        return { text: cleanCompletion(outbound.restore(fim.body.response), request), model }
+      }
     }
 
-    // Chat models reject `suffix`; ask the same question as a chat prompt.
+    // At the end of a file, and for models that reject `suffix`: ask the same question as a chat prompt.
     const chat = await postJson(
       '/api/chat',
       {

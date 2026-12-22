@@ -42,17 +42,50 @@ export function ensureConfigDir(): void {
   }
 }
 
+/**
+ * The saved configuration over the defaults. A config file that exists but
+ * cannot be used is an error: with the defaults instead, the chosen provider
+ * was forgotten (code went to whichever cloud key was in the environment) and
+ * the next write erased the saved keys.
+ */
 export function readConfig(): OrionConfig {
   ensureConfigDir();
-  if (fs.existsSync(CONFIG_FILE)) {
-    try {
-      const raw = fs.readFileSync(CONFIG_FILE, 'utf-8');
-      return { ...DEFAULT_CONFIG, ...JSON.parse(raw) };
-    } catch {
-      return { ...DEFAULT_CONFIG };
-    }
+  if (!fs.existsSync(CONFIG_FILE)) return { ...DEFAULT_CONFIG };
+
+  let raw: string;
+  try {
+    raw = fs.readFileSync(CONFIG_FILE, 'utf-8').replace(/^\uFEFF/, '');
+  } catch (err: any) {
+    throw new Error(`Cannot read ${CONFIG_FILE} (${err.code ?? 'unknown error'}). Check its permissions.`, { cause: err });
   }
-  return { ...DEFAULT_CONFIG };
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    // The parser's own message quotes the file, which may hold API keys.
+    parsed = null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`${CONFIG_FILE} is not valid JSON, so your settings cannot be used. Fix the file, or run \`orion config\` to set them again (the current file is kept as a backup).`);
+  }
+  return { ...DEFAULT_CONFIG, ...parsed };
+}
+
+/**
+ * Copy a config file that readConfig cannot use next to it before it is
+ * replaced: it may hold the only copy of the user's API keys. Returns the
+ * backup's path, or null when the file is missing or fine.
+ */
+function backupUnusableConfig(): string | null {
+  try {
+    readConfig();
+    return null;
+  } catch {
+    const backup = `${CONFIG_FILE}.${Date.now()}.bak`;
+    fs.writeFileSync(backup, fs.readFileSync(CONFIG_FILE), { mode: 0o600, flag: 'wx' });
+    return backup;
+  }
 }
 
 /**
@@ -69,7 +102,9 @@ export function writePrivateFile(filePath: string, content: string): void {
 
 export function writeConfig(config: OrionConfig): void {
   ensureConfigDir();
+  const backup = backupUnusableConfig();
   writePrivateFile(CONFIG_FILE, JSON.stringify(config, null, 2));
+  if (backup) printInfo(`The previous, invalid config file was kept as ${backup}`);
 }
 
 export function getConfigPath(): string {
@@ -376,8 +411,9 @@ export function readFileContent(filePath: string, options: ReadFileOptions = {})
  *
  * Removes a surrounding code fence and the blank lines around the code, and
  * nothing else: `.trim()` also took the indentation off line 1 and the
- * trailing newline off the file. The original file's final line ending and
- * UTF-8 BOM are then restored. With `original` null (a new file), the result
+ * trailing newline off the file. The original file's line endings (the more
+ * common kind, as models answer with LF whatever they were sent), its final
+ * newline and its UTF-8 BOM are then restored. With `original` null (a new file), the result
  * ends with a newline. Returns '' when the reply holds no code.
  */
 export function cleanAIFileOutput(raw: string, original: string | null): string {
@@ -401,9 +437,11 @@ export function cleanAIFileOutput(raw: string, original: string | null): string 
 
   if (original === null) return `${body}\n`;
 
-  let result = body;
-  if (original.endsWith('\r\n')) result += '\r\n';
-  else if (original.endsWith('\n')) result += '\n';
+  const crlf = original.split('\r\n').length - 1;
+  const lf = original.split('\n').length - 1 - crlf;
+  const eol = crlf > lf ? '\r\n' : '\n';
+  let result = crlf + lf > 0 ? body.replace(/\r?\n/g, eol) : body;
+  if (original.endsWith('\n')) result += eol;
   if (original.startsWith('\uFEFF')) result = `\uFEFF${result}`;
   return result;
 }
@@ -592,14 +630,26 @@ export function maskApiKey(key: string): string {
 
 // ─── Project Context (Memory) ────────────────────────────────────────────────
 
+/** `src/*.{ts,tsx}` => `src/*.ts`, `src/*.tsx`. Braces without a comma are literal, as in a shell. */
+function expandBraces(pattern: string): string[] {
+  // The innermost group first, so nested groups expand too.
+  const group = pattern.match(/\{([^{}]*,[^{}]*)\}/);
+  if (!group || group.index === undefined) return [pattern];
+  const before = pattern.slice(0, group.index);
+  const after = pattern.slice(group.index + group[0].length);
+  return group[1].split(',').flatMap(option => expandBraces(before + option + after));
+}
+
 /**
- * Simple glob-pattern matcher supporting *, **, and ? wildcards.
+ * Simple glob-pattern matcher supporting *, **, ? and {a,b}.
  * Converts a glob pattern into a RegExp and tests the input string.
  */
 export function matchGlob(pattern: string, filePath: string): boolean {
   // Normalize separators to forward slashes for matching
   const normalizedPath = filePath.replace(/\\/g, '/');
-  const normalizedPattern = pattern.replace(/\\/g, '/');
+  const alternatives = expandBraces(pattern.replace(/\\/g, '/'));
+  if (alternatives.length > 1) return alternatives.some(alternative => matchGlob(alternative, filePath));
+  const normalizedPattern = alternatives[0];
 
   // Escape regex special chars except our wildcards
   const regexStr = normalizedPattern

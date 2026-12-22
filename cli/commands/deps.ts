@@ -188,19 +188,43 @@ function detectDependencyManifest(): DependencyManifest | null {
 
 // ─── Source File Snippets (for unused detection) ─────────────────────────────
 
-function collectImportSnippets(maxFiles = 100): string {
+const SCRIPT_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.vue', '.svelte']);
+const SCRIPT_SPECIFIER = /\b(?:from|import|export)\s*(["'])([^"'\r\n]+)\1|\b(?:import|require|require\.resolve)\s*\(\s*(["'`])([^"'`$\r\n]+)\3/g;
+
+/**
+ * What a source file imports, for the unused-dependency check. JS/TS imports
+ * are read from the whole text, not line by line: the module name of a
+ * multi-line import, a re-export or an `await import()` is on any line.
+ * Relative imports name no dependency and are left out.
+ */
+export function extractImports(content: string, ext: string): string[] {
+  if (SCRIPT_EXTENSIONS.has(ext)) {
+    return [...content.matchAll(SCRIPT_SPECIFIER)]
+      .map(m => m[2] ?? m[4])
+      .filter(name => !name.startsWith('.') && !name.startsWith('/'));
+  }
+  if (ext === '.go') {
+    const blocks = [...content.matchAll(/^import\s*\(([\s\S]*?)^\)/gm)].map(m => m[1]).join('\n');
+    const single = [...content.matchAll(/^import\s+(?:[\w.]+\s+)?"([^"]+)"/gm)].map(m => m[1]);
+    return [...single, ...[...blocks.matchAll(/"([^"]+)"/g)].map(m => m[1])];
+  }
+  return content
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(line => /^(import|from|use|pub use|extern crate) /.test(line));
+}
+
+/** Every distinct import in the project, with the first file that has it. */
+function collectImportSnippets(): string {
   const cwd = process.cwd();
   const sourceExtensions = new Set([
-    '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs',
+    ...SCRIPT_EXTENSIONS,
     '.py', '.rs', '.go',
   ]);
   const ignoreDirs = new Set(['node_modules', 'dist', 'build', '.git', '.orion', '__pycache__', '.next', 'coverage']);
-  const snippets: string[] = [];
-  let fileCount = 0;
+  const firstUse = new Map<string, string>();
 
   function walk(dir: string) {
-    if (fileCount >= maxFiles) return;
-
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -209,8 +233,6 @@ function collectImportSnippets(maxFiles = 100): string {
     }
 
     for (const entry of entries) {
-      if (fileCount >= maxFiles) break;
-
       if (entry.isDirectory()) {
         if (!ignoreDirs.has(entry.name)) {
           walk(path.join(dir, entry.name));
@@ -221,23 +243,8 @@ function collectImportSnippets(maxFiles = 100): string {
           const fullPath = path.join(dir, entry.name);
           try {
             const content = fs.readFileSync(fullPath, 'utf-8');
-            // Extract only import/require lines to save tokens
-            const importLines = content
-              .split('\n')
-              .filter(line => {
-                const trimmed = line.trim();
-                return trimmed.startsWith('import ') ||
-                       trimmed.startsWith('from ') ||
-                       trimmed.includes('require(') ||
-                       trimmed.startsWith('use ') ||
-                       (trimmed.startsWith('import ') && ext === '.go');
-              })
-              .join('\n');
-
-            if (importLines.trim()) {
-              const relative = path.relative(cwd, fullPath);
-              snippets.push(`// ${relative}\n${importLines}`);
-              fileCount++;
+            for (const name of extractImports(content, ext)) {
+              if (!firstUse.has(name)) firstUse.set(name, path.relative(cwd, fullPath).split(path.sep).join('/'));
             }
           } catch { /* skip unreadable files */ }
         }
@@ -246,7 +253,7 @@ function collectImportSnippets(maxFiles = 100): string {
   }
 
   walk(cwd);
-  return snippets.join('\n\n');
+  return [...firstUse].map(([name, file]) => `${name}  (${file})`).join('\n');
 }
 
 // ─── Main Command ────────────────────────────────────────────────────────────
@@ -318,7 +325,7 @@ export async function depsCommand(options: DepsCommandOptions): Promise<void> {
         userMessage =
           `Identify unused dependencies.\n\n` +
           `Dependency manifest (${path.basename(manifest.filePath)}):\n\`\`\`\n${manifest.content}\n\`\`\`\n\n` +
-          `Source file imports:\n\`\`\`\n${importSnippets || '(no source imports found)'}\n\`\`\``;
+          `Everything the source files import, each listed once with the first file that uses it:\n\`\`\`\n${importSnippets || '(no source imports found)'}\n\`\`\``;
         break;
       }
 

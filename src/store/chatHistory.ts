@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { ChatMessage } from '@shared/types'
+import { isQuotaError, setItemOverHistory } from './fileHistory'
 import { useToastStore } from './toast'
 
 /* ── Types ─────────────────────────────────────────────── */
@@ -142,12 +143,6 @@ function loadFromStorage(): { conversations: Conversation[]; activeConversationI
   return { conversations: [], activeConversationId: null }
 }
 
-function isQuotaError(err: unknown): boolean {
-  if (!(err instanceof Error) && !(typeof DOMException !== 'undefined' && err instanceof DOMException)) return false
-  const e = err as { name?: string; code?: number }
-  return e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED' || e.code === 22 || e.code === 1014
-}
-
 /** Pruning rounds before giving up; each drops about a quarter of what is prunable. */
 const MAX_QUOTA_PRUNE_ROUNDS = 8
 
@@ -168,7 +163,7 @@ function warnStorage(message: string) {
  */
 function saveToStorage(conversations: Conversation[], activeConversationId: string | null) {
   const write = (convos: Conversation[]) =>
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ conversations: convos, activeConversationId }))
+    setItemOverHistory(STORAGE_KEY, JSON.stringify({ conversations: convos, activeConversationId }))
   try {
     write(conversations)
     lastStorageWarning = ''

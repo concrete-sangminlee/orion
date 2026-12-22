@@ -8,6 +8,7 @@ export interface GitStashCreateOptions {
 
 export interface GitStashApplyOptions {
   drop?: boolean
+  hash?: string
 }
 
 const STASH_MODES = new Set<GitStashMode>(['all', 'staged', 'keep-index'])

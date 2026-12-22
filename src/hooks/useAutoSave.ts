@@ -1,7 +1,7 @@
 import { useEffect, useRef, useCallback } from 'react'
 import { useEditorStore } from '@/store/editor'
 import { useToastStore } from '@/store/toast'
-import { useFileHistoryStore } from '@/store/fileHistory'
+import { setItemOverHistory, useFileHistoryStore } from '@/store/fileHistory'
 import { ipcErrorMessage, writeFileChecked } from '@/utils/ipcResult'
 import { canAutoSave, needsSaveLocation } from '@/utils/saveGuards'
 import { useFileStore } from '@/store/files'
@@ -39,6 +39,18 @@ function normalizeAutoSaveDelay(value: unknown): number {
 // ── Recovery helpers ──────────────────────────────────
 const RECOVERY_INDEX_KEY = 'orion-recovery-index'
 const MAX_RECOVERY_FILES = 10
+/** Keys of the copies earlier sessions left, until the user restores or discards them. */
+const PREVIOUS_KEYS_KEY = 'orion-recovery-previous'
+
+/**
+ * Part of every key this session writes. Copies an earlier session left keep
+ * their own keys, so typing in one of those files cannot overwrite them.
+ */
+let sessionId = newSessionId()
+
+function newSessionId(): string {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+}
 
 function recoveryKey(filePath: string): string {
   // Simple hash to avoid special characters in keys
@@ -46,13 +58,13 @@ function recoveryKey(filePath: string): string {
   for (let i = 0; i < filePath.length; i++) {
     h = ((h << 5) - h + filePath.charCodeAt(i)) | 0
   }
-  return `orion-recovery-${(h >>> 0).toString(36)}`
+  return `orion-recovery-${(h >>> 0).toString(36)}-${sessionId}`
 }
 
 function getRecoveryIndex(): Record<string, string> {
   try {
-    const raw = localStorage.getItem(RECOVERY_INDEX_KEY)
-    return raw ? JSON.parse(raw) : {}
+    const parsed: unknown = JSON.parse(localStorage.getItem(RECOVERY_INDEX_KEY) ?? '{}')
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, string> : {}
   } catch {
     return {}
   }
@@ -60,7 +72,7 @@ function getRecoveryIndex(): Record<string, string> {
 
 function setRecoveryIndex(index: Record<string, string>) {
   try {
-    localStorage.setItem(RECOVERY_INDEX_KEY, JSON.stringify(index))
+    setItemOverHistory(RECOVERY_INDEX_KEY, JSON.stringify(index))
   } catch {
     // localStorage full or unavailable
   }
@@ -71,10 +83,14 @@ function baseKey(entryKey: string): string {
   return `${entryKey}-base`
 }
 
-function setRecoveryBase(filePath: string, diskContent: string) {
+function storeBaseHash(filePath: string, hash: string) {
   try {
-    localStorage.setItem(baseKey(recoveryKey(filePath)), contentHash(diskContent))
+    setItemOverHistory(baseKey(recoveryKey(filePath)), hash)
   } catch {}
+}
+
+function setRecoveryBase(filePath: string, diskContent: string) {
+  storeBaseHash(filePath, contentHash(diskContent))
 }
 
 function removeEntry(entryKey: string) {
@@ -152,14 +168,17 @@ function storeRecovery(filePath: string, content: string) {
 
   try {
     const root = useFileStore.getState().rootPath
-    localStorage.setItem(key, JSON.stringify({ path: filePath, content, timestamp: Date.now(), ...(root ? { root } : {}) }))
+    setItemOverHistory(key, JSON.stringify({ path: filePath, content, timestamp: Date.now(), ...(root ? { root } : {}) }))
     lastStored.set(filePath, content)
   } catch {
     // localStorage full – silently skip
   }
 }
 
-/** Clear the recovery entry for a file (its buffer was saved or discarded). */
+/**
+ * Clear this session's recovery entry for a file (its buffer was saved or
+ * discarded). What an earlier session left for it stays until the user decides.
+ */
 export function clearRecovery(filePath: string) {
   lastStored.delete(filePath)
   const index = getRecoveryIndex()
@@ -168,6 +187,58 @@ export function clearRecovery(filePath: string) {
     setRecoveryIndex(index)
   }
   removeEntry(recoveryKey(filePath))
+}
+
+// ── Copies earlier sessions left ──────────────────────
+function getPreviousKeys(): string[] {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(PREVIOUS_KEYS_KEY) ?? '[]')
+    return Array.isArray(parsed) ? parsed.filter((key): key is string => typeof key === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function setPreviousKeys(keys: string[]) {
+  if (keys.length > 0) setItemOverHistory(PREVIOUS_KEYS_KEY, JSON.stringify(keys))
+  else localStorage.removeItem(PREVIOUS_KEYS_KEY)
+}
+
+/**
+ * Set the copies the last session left aside, with any from before it that are
+ * still undecided. Runs when the app starts, before anything can be typed: the
+ * question about them comes seconds later and may stay unanswered.
+ */
+export function setPreviousSessionAside() {
+  try {
+    sessionId = newSessionId()
+    lastStored.clear()
+    const index = localStorage.getItem(RECOVERY_INDEX_KEY)
+    const left = Object.values(getRecoveryIndex())
+    if (!index || left.length === 0) return
+    // Only the list of keys moves, not the copies: there may be no room for them twice.
+    localStorage.removeItem(RECOVERY_INDEX_KEY)
+    try {
+      setPreviousKeys([...new Set([...getPreviousKeys(), ...left])].filter((key) => localStorage.getItem(key) !== null))
+    } catch {
+      localStorage.setItem(RECOVERY_INDEX_KEY, index)
+    }
+  } catch {
+    // localStorage unavailable
+  }
+}
+
+setPreviousSessionAside()
+
+/** Drop copies an earlier session left: they were restored or discarded. */
+function forgetPreviousEntries(entries: RecoveryEntry[]) {
+  const gone = new Set(entries.map((entry) => entry.key))
+  try {
+    setPreviousKeys(getPreviousKeys().filter((key) => !gone.has(key)))
+  } catch {
+    // Without its copies the list says nothing.
+  }
+  for (const key of gone) removeEntry(key)
 }
 
 // A recovery copy belongs to a buffer that is open with unsaved edits. Once the
@@ -194,6 +265,8 @@ useEditorStore.subscribe((state, prev) => {
 })
 
 export interface RecoveryEntry {
+  /** The localStorage key of the copy. */
+  key: string
   path: string
   content: string
   timestamp: number
@@ -203,24 +276,36 @@ export interface RecoveryEntry {
   root?: string
 }
 
-/** Check for any pending recovery entries. Returns array of recoverable files. */
+/** The copy under `key`; null when there is none that can be read. */
+function readEntry(key: string): RecoveryEntry | null {
+  try {
+    const { path, content, timestamp, root } = JSON.parse(localStorage.getItem(key) ?? 'null') as RecoveryEntry
+    if (typeof path !== 'string' || typeof content !== 'string') return null
+    const baseHash = localStorage.getItem(baseKey(key)) ?? undefined
+    return { key, path, content, timestamp, baseHash, ...(typeof root === 'string' && root ? { root } : {}) }
+  } catch {
+    return null
+  }
+}
+
+/** What earlier sessions left and the user has neither restored nor discarded, newest first. */
+export function getPreviousSessionEntries(): RecoveryEntry[] {
+  return getPreviousKeys()
+    .map(readEntry)
+    .filter((entry): entry is RecoveryEntry => entry !== null)
+    .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+}
+
+/** The copies of this session's unsaved buffers. */
 export function getRecoveryEntries(): RecoveryEntry[] {
   const index = getRecoveryIndex()
   const entries: RecoveryEntry[] = []
 
   for (const [filePath, key] of Object.entries(index)) {
-    try {
-      const raw = localStorage.getItem(key)
-      if (raw) {
-        const { path, content, timestamp, root } = JSON.parse(raw) as RecoveryEntry
-        const baseHash = localStorage.getItem(baseKey(key)) ?? undefined
-        entries.push({ path, content, timestamp, baseHash, ...(typeof root === 'string' && root ? { root } : {}) })
-      } else {
-        // Stale index entry
-        removeEntry(key)
-        delete index[filePath]
-      }
-    } catch {
+    const entry = readEntry(key)
+    if (entry) entries.push(entry)
+    else {
+      // Stale index entry
       removeEntry(key)
       delete index[filePath]
     }
@@ -230,21 +315,17 @@ export function getRecoveryEntries(): RecoveryEntry[] {
   return entries
 }
 
-/** Clear all recovery entries. */
-export function clearAllRecovery() {
-  const index = getRecoveryIndex()
-  for (const key of Object.values(index)) removeEntry(key)
-  try { localStorage.removeItem(RECOVERY_INDEX_KEY) } catch {}
-}
-
 /**
  * Reopen the buffers of `entries` with their unsaved edits. Auto-save may then
  * write a restored buffer only when the file is still exactly what it was when
  * those edits began; otherwise the tab is flagged as changed on disk, so the
- * user compares, keeps or reloads it first.
+ * user compares, keeps or reloads it first. Text that cannot go back into its
+ * file's tab opens in a new untitled one instead of being left out. An earlier
+ * session's copy goes away only once its buffer has a copy of its own.
  */
 export async function restoreRecoveryEntries(entries: RecoveryEntry[]): Promise<void> {
-  const failures: string[] = []
+  const notes: string[] = []
+  const handled: Array<{ entry: RecoveryEntry; buffer?: string }> = []
   // At launch no folder is open, and files can only be read inside one: reopen
   // the folder the edits were made in (one the user already chose, so the main
   // process allows it). A folder the user opened since is left as it is.
@@ -256,33 +337,66 @@ export async function restoreRecoveryEntries(entries: RecoveryEntry[]): Promise<
     const name = entry.path.split(/[\\/]/).pop() || entry.path
     let language = guessLanguage(name)
     let changedOnDisk = false
+    let deletedOnDisk = false
+    let ownTabReason: string | null = null
     if (!needsSaveLocation(entry.path)) {
-      let disk: { content: string; language: string }
       try {
-        disk = await window.api.readFile(entry.path)
+        const disk = await window.api.readFile(entry.path)
+        if (disk.content === entry.content && !disk.binary) {
+          // Nothing unsaved: the file already holds this text.
+          handled.push({ entry })
+          continue
+        }
+        language = disk.language
+        changedOnDisk = entry.baseHash !== contentHash(disk.content)
       } catch (err) {
-        failures.push(`${name} (${ipcErrorMessage(err)})`)
-        continue
+        const message = ipcErrorMessage(err)
+        deletedOnDisk = /\bENOENT\b/.test(message)
+        if (!deletedOnDisk) ownTabReason = `it could not be read (${message})`
       }
-      if (disk.content === entry.content) {
-        // Nothing unsaved: the file already holds this text.
-        clearRecovery(entry.path)
-        continue
-      }
-      language = disk.language
-      changedOnDisk = entry.baseHash !== contentHash(disk.content)
     }
-    const { openFiles, openFile, updateFileContent, markExternalChange } = useEditorStore.getState()
+    const { openFiles, openFile, updateFileContent, markExternalChange, markDeletedOnDisk } = useEditorStore.getState()
+    const tab = openFiles.find((f) => f.path === entry.path)
     // A tab with edits of its own made since launch keeps them.
-    if (openFiles.some((f) => f.path === entry.path && f.isModified)) continue
+    if (tab?.isModified) {
+      if (tab.content === entry.content) {
+        handled.push({ entry, buffer: tab.path })
+        continue
+      }
+      ownTabReason ??= 'it has newer edits'
+    }
+    if (ownTabReason) {
+      const path = `untitled-${Date.now()}-${handled.length}`
+      openFile({ path, name: `${name} (recovered)`, content: entry.content, language, isModified: true, aiModified: false })
+      notes.push(`Opened the recovered text of ${name} in a new tab: ${ownTabReason}`)
+      handled.push({ entry, buffer: path })
+      continue
+    }
     openFile({ path: entry.path, name, content: entry.content, language, isModified: true, aiModified: false })
     // openFile only activates a tab that is already open.
     updateFileContent(entry.path, entry.content)
     if (changedOnDisk) markExternalChange(entry.path)
+    if (deletedOnDisk) {
+      markDeletedOnDisk(entry.path)
+      notes.push(`${name} no longer exists on disk; save the restored text to create it again`)
+    }
+    // The file as it was when these edits began (unknown: ''), not as it is
+    // now: after another crash it still tells that the file changed since.
+    storeBaseHash(entry.path, entry.baseHash ?? '')
+    handled.push({ entry, buffer: entry.path })
   }
-  if (failures.length > 0) {
-    useToastStore.getState().addToast({ type: 'error', message: `Could not restore ${failures.join(', ')}` })
+  for (const { buffer } of handled) {
+    const file = buffer && useEditorStore.getState().openFiles.find((f) => f.path === buffer)
+    if (file && file.isModified) storeRecovery(file.path, file.content)
   }
+  // Storage can be full, and holds copies of a limited number of buffers.
+  // (A buffer that is gone or clean by now was discarded or saved.)
+  const copied = getRecoveryIndex()
+  const isUnsaved = (path: string) => useEditorStore.getState().openFiles.some((f) => f.path === path && f.isModified)
+  forgetPreviousEntries(handled
+    .filter(({ buffer }) => !buffer || !isUnsaved(buffer) || (copied[buffer] && readEntry(copied[buffer])))
+    .map(({ entry }) => entry))
+  if (notes.length > 0) useToastStore.getState().addToast({ type: 'warning', message: notes.join('. ') })
 }
 
 // ── Read settings from localStorage ──────────────────
@@ -501,11 +615,15 @@ export function useAutoSave() {
 
 // ── Startup recovery check hook ──────────────────────
 export function useRecoveryCheck() {
+  const restoring = useRef(false)
   useEffect(() => {
     // Short delay so the app is fully rendered
     const timer = setTimeout(() => {
-      const entries = getRecoveryEntries()
+      const entries = getPreviousSessionEntries()
       if (entries.length === 0) return
+      // The question stays in the notification list too: a second answer finds only what is left.
+      const shown = new Set(entries.map((entry) => entry.key))
+      const undecided = () => getPreviousSessionEntries().filter((entry) => shown.has(entry.key))
 
       const { addToast } = useToastStore.getState()
       addToast({
@@ -513,13 +631,16 @@ export function useRecoveryCheck() {
         message: `Found unsaved changes to ${entries.length} file(s) from the last session.`,
         action: {
           label: 'Restore',
-          // The entries stay until the restored buffers are saved or discarded.
-          onClick: () => { void restoreRecoveryEntries(entries) },
+          onClick: () => {
+            if (restoring.current) return
+            restoring.current = true
+            void restoreRecoveryEntries(undecided()).finally(() => { restoring.current = false })
+          },
         },
         secondaryAction: {
           label: 'Discard',
           onClick: () => {
-            clearAllRecovery()
+            if (!restoring.current) forgetPreviousEntries(undecided())
           },
         },
         duration: 15000, // show for 15 seconds

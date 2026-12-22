@@ -24,14 +24,15 @@ vi.mock('openai', () => ({
 const httpGet = vi.hoisted(() => vi.fn())
 vi.mock('http', () => ({ default: { get: httpGet }, get: httpGet }))
 
-function ollamaServes(models: string[] | null) {
+type Installed = string | { name: string; remote_host?: string; remote_model?: string }
+function ollamaServes(models: Installed[] | null) {
   httpGet.mockImplementation((_url: string, _opts: unknown, onResponse: (res: EventEmitter) => void) => {
     const req = new EventEmitter()
     queueMicrotask(() => {
       if (!models) return req.emit('error', new Error('ECONNREFUSED'))
       const res = new EventEmitter()
       onResponse(res)
-      res.emit('data', JSON.stringify({ models: models.map(name => ({ name })) }))
+      res.emit('data', JSON.stringify({ models: models.map(m => (typeof m === 'string' ? { name: m } : m)) }))
       res.emit('end')
     })
     return Object.assign(req, { destroy() {} })
@@ -268,6 +269,18 @@ describe('sendToOmo', () => {
     expect(of('ollama-status').at(-1)?.payload).toEqual({ available: true, models: ['qwen2.5-coder:7b'] })
     expect(sdk.openaiCreate.mock.calls[0][0]).toMatchObject({ model: 'qwen2.5-coder:7b', stream: true })
     expect(payloads('chat-response')[0]).toMatchObject({ requestId: 'o', content: '로컬 답변', model: 'qwen2.5-coder:7b' })
+  })
+
+  it('does not send the chat to an Ollama cloud model nobody chose, and says no local model is installed', async () => {
+    setApiKeys({})
+    ollamaServes([{ name: 'gpt-oss:120b-cloud', remote_model: 'gpt-oss:120b', remote_host: 'https://ollama.com:443' }])
+
+    sendToOmo({ type: 'chat', payload: { message: 'hi', model: 'Ollama', requestId: 'c' } })
+    await vi.waitFor(() => expect(of('chat-response')).toHaveLength(1))
+
+    expect(sdk.openaiCreate).not.toHaveBeenCalled()
+    expect(of('ollama-status').at(-1)?.payload).toEqual({ available: true, models: [] })
+    expect(payloads('chat-response')[0].content).toContain('이 컴퓨터에서 실행되는 모델이 없습니다')
   })
 
   it('says Ollama is not running only after the new probe fails', async () => {

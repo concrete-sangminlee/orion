@@ -92,6 +92,33 @@ describe('EmmetProvider', () => {
       expect(markup('/w/src/App.tsx', 'items.map((i) =>\n  i*2')).toEqual([])
     })
 
+    it.each([
+      ['return (', 'ul>li*2'],
+      ['return (', 'div>(header>h1)+p'],
+      ['{xs.map((x) => (', 'li*2'],
+      ['{open && (', 'li+li'],
+      ['<ul>\n  {items}', 'li*2'],
+      [')}', 'li.item*2'],
+    ])('expands known tags where JSX can stand: after %j, %s', (before, abbr) => {
+      expect(markup('/w/src/App.tsx', `${before}\n  ${abbr}`)).not.toEqual([])
+      // Only in a file that can hold JSX.
+      if (!abbr.includes('>')) expect(markup('/w/src/sum.ts', `${before}\n  ${abbr}`)).toEqual([])
+    })
+
+    it('expands text after a closed element', () => {
+      expect(markup('/w/src/App.tsx', '<li>one</li> li*2')).toContain('<li>$1</li>\n<li>$2</li>')
+    })
+
+    it.each(['return (', '{open && (', '{items}', '}', 'sum('])('still offers no markup for an expression after %s', (before) => {
+      for (const line of ['a+b', 'i*2', 'a>b', 'user.name', 'user.name*2', 'width*2', 'label(title)']) {
+        expect(markup('/w/src/App.tsx', `${before}\n  ${line}`)).toEqual([])
+      }
+    })
+
+    it('takes tag names in the arguments of a call for variables', () => {
+      expect(markup('/w/src/App.tsx', 'sum(\n  label+title')).toEqual([])
+    })
+
     it('still expands nesting that no expression looks like', () => {
       expect(markup('/w/src/App.tsx', 'return ul>li.item')).toContain('<ul>\n\t<li className="item">$1</li>\n</ul>')
     })

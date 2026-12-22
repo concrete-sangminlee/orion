@@ -22,7 +22,7 @@ vi.mock('child_process', async () => {
     [p.custom]: (_file: string, args: string[], options: { timeout?: number }) => {
       const call = { args, options }
       exec.calls.push(call)
-      return exec.next(call)
+      return Object.assign(exec.next(call), { child: { stdin: null } })
     },
   })
   return { execFile }
@@ -65,6 +65,8 @@ describe('git timeouts', () => {
     ['git:stage-all', []],
     ['git:cherry-pick', ['abc1234']],
   ])('gives the local mutation %s the long timeout, not the query one', async (channel, args) => {
+    // git:merge looks its branch up first.
+    if (channel === 'git:merge') exec.next = () => Promise.resolve({ stdout: 'abc1234', stderr: '' })
     await invoke(channel, ...args)
     expect(exec.calls.at(-1)!.options.timeout).toBe(MUTATION_TIMEOUT_MS)
     expect(MUTATION_TIMEOUT_MS).toBeGreaterThanOrEqual(5 * 60_000)

@@ -28,7 +28,7 @@ import {
   keyValue,
   progressBar,
 } from '../ui.js';
-import { getPipelineOptions, jsonOutput } from '../pipeline.js';
+import { getPipelineOptions, isDryRun, jsonOutput } from '../pipeline.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
@@ -290,6 +290,7 @@ export async function costCommand(options: {
   if (options.reset) {
     if (fs.existsSync(COSTS_FILE)) {
       const data = loadCosts();
+      if (isDryRun(`erase ${data.entries.length} cost entries`)) return;
       const budgetBackup = data.budget;
       saveCosts({ version: 1, budget: budgetBackup, entries: [] });
       printSuccess('Cost tracking data has been reset. Budget setting preserved.');
@@ -307,6 +308,8 @@ export async function costCommand(options: {
       printError('Budget must be a positive number (e.g., --budget 10.00).');
       process.exit(1);
     }
+
+    if (isDryRun(`set the monthly budget to $${amount.toFixed(2)}`)) return;
 
     const data = loadCosts();
     data.budget = amount;

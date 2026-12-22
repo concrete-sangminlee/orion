@@ -227,7 +227,7 @@ export function parseEnvFile(filePath: string): EnvEntry[] {
     let value = match[2].trim();
 
     const quoted = /^["'`]/.test(value)
-      ? [value, ...lines.slice(i + 1)].join('\n').match(/^(["'`])((?:\\[^]|(?!\1)[^])*)\1/)
+      ? [value, ...lines.slice(i + 1)].join('\n').match(/^(["'`])((?:\\[^]|(?!\1)[^\\])*)\1/)
       : null;
     if (quoted) {
       value = quoted[2];

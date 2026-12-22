@@ -21,11 +21,11 @@ const IGNORED_SEGMENTS = new Set([
   '__pycache__',
 ])
 
-/** Names of the temporary files a save writes beside the file it replaces (see writeFileBytes). */
+/** Names of the temporary files a save writes beside the file it saves (see writeFileBytes). */
 export const SAVE_TEMP_PREFIX = '.orion-save-'
 export const SAVE_TEMP_SUFFIX = '.tmp'
 
-/** Such a file lives for a moment only: it is neither watched nor listed. */
+/** Such a file lives for a moment only, unless a save failed halfway: it is neither watched nor listed. */
 export function isSaveTempFile(name: string): boolean {
   return name.startsWith(SAVE_TEMP_PREFIX) && name.endsWith(SAVE_TEMP_SUFFIX)
 }

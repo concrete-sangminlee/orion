@@ -17,11 +17,13 @@ vi.mock('../utils.js', async (importOriginal) => ({
   loadProjectContext: () => '',
 }));
 
-import { parseFixResponse, runCommand } from '../commands/run.js';
+import { collectNamedFiles, parseFixResponse, runCommand } from '../commands/run.js';
 import { setPipelineOptions } from '../pipeline.js';
 
 const ORIGINAL = 'export const broken = ;\n';
 const FIXED = 'export const broken = 1;';
+// Fails and names the file, as a compiler does (works in sh and cmd).
+const FAILS = 'echo src/a.ts:1:23: error&& exit 2';
 
 let tmp: string;
 let savedCwd: string;
@@ -87,9 +89,9 @@ describe('runCommand --fix', () => {
   it('backs up the original before overwriting it and shows a diff', async () => {
     mocks.reply = `---FILE: src/a.ts---\n${FIXED}\n---END FILE---`;
 
-    await runCommand('exit 2', { fix: true });
+    await runCommand(FAILS, { fix: true });
 
-    expect(fs.readFileSync(path.join(tmp, 'src', 'a.ts'), 'utf-8')).toBe(FIXED);
+    expect(fs.readFileSync(path.join(tmp, 'src', 'a.ts'), 'utf-8')).toBe(`${FIXED}\n`);
     const [bak] = backups();
     expect(bak).toBeDefined();
     expect(fs.readFileSync(path.join(tmp, '.orion', 'backups', bak), 'utf-8')).toBe(ORIGINAL);
@@ -100,7 +102,7 @@ describe('runCommand --fix', () => {
     setPipelineOptions({ dryRun: true });
     mocks.reply = `---FILE: src/a.ts---\n${FIXED}\n---END FILE---`;
 
-    await runCommand('exit 2', { fix: true });
+    await runCommand(FAILS, { fix: true });
 
     expect(fs.readFileSync(path.join(tmp, 'src', 'a.ts'), 'utf-8')).toBe(ORIGINAL);
     expect(backups()).toEqual([]);
@@ -113,12 +115,57 @@ describe('runCommand --fix', () => {
       '---FILE: ../escape.ts---\npwned\n---END FILE---',
     ].join('\n');
 
-    await runCommand('exit 2', { fix: true });
+    await runCommand(FAILS, { fix: true });
 
     const result = logs.map(l => { try { return JSON.parse(l); } catch { return null; } })
       .find(j => j?.type === 'run_result');
     expect(result.data.fixesApplied).toBe(1);
     expect(fs.existsSync(path.join(tmp, '..', 'escape.ts'))).toBe(false);
+  });
+});
+
+describe('files sent with a fix request', () => {
+  const sent = () => mocks.askAI.mock.calls[0][1] as string;
+
+  it('sends the contents of the files the output names', async () => {
+    mocks.reply = 'nothing to change';
+    await runCommand(FAILS, { fix: true });
+    expect(sent()).toContain(ORIGINAL);
+  });
+
+  it('does not overwrite an existing file whose contents were not sent', async () => {
+    mocks.reply = `---FILE: src/a.ts---\n${FIXED}\n---END FILE---`;
+    await runCommand('exit 2', { fix: true });
+    expect(sent()).not.toContain(ORIGINAL);
+    expect(fs.readFileSync(path.join(tmp, 'src', 'a.ts'), 'utf-8')).toBe(ORIGINAL);
+    expect(logs.join('\n')).toContain('Refusing to overwrite src/a.ts');
+  });
+
+  it('still creates a new file', async () => {
+    mocks.reply = '---FILE: src/new.ts---\nexport {};\n---END FILE---';
+    await runCommand('exit 2', { fix: true });
+    expect(fs.readFileSync(path.join(tmp, 'src', 'new.ts'), 'utf-8')).toBe('export {};\n');
+  });
+
+  it('writes the code without a fence, with the line endings of the original', async () => {
+    fs.writeFileSync(path.join(tmp, 'src', 'a.ts'), 'one\r\ntwo\r\n');
+    mocks.reply = '---FILE: src/a.ts---\n```ts\none\nTWO\n```\n---END FILE---';
+    await runCommand(FAILS, { fix: true });
+    expect(fs.readFileSync(path.join(tmp, 'src', 'a.ts'), 'utf-8')).toBe('one\r\nTWO\r\n');
+  });
+
+  it('leaves out credentials, dependencies, binary, large and outside files', () => {
+    fs.writeFileSync(path.join(tmp, '.env'), 'KEY=1');
+    fs.writeFileSync(path.join(tmp, 'server.pem'), 'pem');
+    fs.writeFileSync(path.join(tmp, 'bin.dat'), Buffer.from([1, 0, 2]));
+    fs.writeFileSync(path.join(tmp, 'big.log'), 'x'.repeat(1024 * 1024 + 1));
+    fs.mkdirSync(path.join(tmp, 'node_modules'));
+    fs.writeFileSync(path.join(tmp, 'node_modules', 'm.js'), 'm');
+    const text = [
+      '.env server.pem bin.dat big.log node_modules/m.js', __filename,
+      `at f (${path.join(tmp, 'src', 'a.ts')}:3:1)`, `src${path.sep}a.ts(3,1): error`, './src/a.ts',
+    ].join('\n');
+    expect([...collectNamedFiles(text, tmp).keys()]).toEqual(['src/a.ts']);
   });
 });
 

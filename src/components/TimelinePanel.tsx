@@ -629,6 +629,18 @@ export default function TimelinePanel() {
   const [compareSelection, setCompareSelection] = useState<[string | null, string | null]>([null, null])
   const [showGitCommits, setShowGitCommits] = useState(true)
 
+  // Ctrl+Tab, or a file opened elsewhere, changes the file under an open
+  // question: its answer must not apply to the new one.
+  const [stateFor, setStateFor] = useState(activeFilePath)
+  if (stateFor !== activeFilePath) {
+    setStateFor(activeFilePath)
+    setConfirmAction(null)
+    setPreviewId(null)
+    setCompareSelection([null, null])
+    setHoveredSnapshotId(null)
+    setShowCleanup(false)
+  }
+
   const hoverTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // Load the file's git history so the timeline can show commits next to local snapshots.
@@ -745,8 +757,8 @@ export default function TimelinePanel() {
   const handleRestore = useCallback(
     (id: string) => {
       const snapshot = restoreSnapshot(id)
-      if (snapshot && activeFilePath) {
-        updateFileContent(activeFilePath, snapshot.content)
+      if (snapshot && snapshot.path === activeFilePath) {
+        updateFileContent(snapshot.path, snapshot.content)
         addToast({
           type: 'success',
           message: `Restored "${snapshot.label}" from ${formatRelativeTime(snapshot.timestamp)}`,

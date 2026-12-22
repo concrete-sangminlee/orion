@@ -26,7 +26,7 @@ import {
   printInfo,
 } from '../utils.js';
 import { commandHeader, statusLine, divider, palette } from '../ui.js';
-import { getPipelineOptions } from '../pipeline.js';
+import { getPipelineOptions, isDryRun } from '../pipeline.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
@@ -200,6 +200,7 @@ function installHooks(hooksDir: string, hookName?: string, force = false): void 
   if (hookName && hooks.length === 0) {
     printError(`Unknown hook: ${colors.command(hookName)}`);
     printInfo(`Valid hooks: ${VALID_HOOK_NAMES.map((n) => colors.command(n)).join(', ')}`);
+    process.exitCode = 1;
     return;
   }
 
@@ -240,6 +241,7 @@ function uninstallHooks(hooksDir: string, hookName?: string): void {
   if (hookName && hooks.length === 0) {
     printError(`Unknown hook: ${colors.command(hookName)}`);
     printInfo(`Valid hooks: ${VALID_HOOK_NAMES.map((n) => colors.command(n)).join(', ')}`);
+    process.exitCode = 1;
     return;
   }
 
@@ -257,6 +259,8 @@ function uninstallHooks(hooksDir: string, hookName?: string): void {
       continue;
     }
 
+    if (isDryRun(`remove the ${hook.name} hook from ${hooksDir}`)) continue;
+
     fs.unlinkSync(hookPath);
     printSuccess(`Removed ${colors.command(hook.name)} hook.`);
     removed++;
@@ -268,6 +272,8 @@ function uninstallHooks(hooksDir: string, hookName?: string): void {
       printInfo(`Restored original ${hook.name} hook from backup.`);
     }
   }
+
+  if (getPipelineOptions().dryRun) return;
 
   console.log();
   if (removed > 0) {

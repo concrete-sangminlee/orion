@@ -63,14 +63,14 @@ describe('pushCurrentBranch', () => {
   it('publishes a branch without an upstream and sets it', async () => {
     status = statusWith({ branch: 'topic', upstream: '' })
     expect(await pushCurrentBranch('/w')).toBe('Published topic to origin')
-    expect(api.gitPush).toHaveBeenCalledWith('/w', 'origin', 'topic', false, true)
+    expect(api.gitPush).toHaveBeenCalledWith('/w', 'origin', 'refs/heads/topic', false, true)
   })
 
   it('uses the only remote when it is not called origin', async () => {
     status = statusWith({ branch: 'topic', upstream: '' })
     remotes = [remote('github')]
     await pushCurrentBranch('/w')
-    expect(api.gitPush).toHaveBeenCalledWith('/w', 'github', 'topic', false, true)
+    expect(api.gitPush).toHaveBeenCalledWith('/w', 'github', 'refs/heads/topic', false, true)
   })
 
   it('does not guess between several remotes', async () => {
@@ -102,7 +102,7 @@ describe('pullCurrentBranch', () => {
   it('pulls a branch without an upstream from its namesake on the remote', async () => {
     status = statusWith({ branch: 'topic', upstream: '' })
     await pullCurrentBranch('/w')
-    expect(api.gitPull).toHaveBeenCalledWith('/w', 'origin', 'topic')
+    expect(api.gitPull).toHaveBeenCalledWith('/w', 'origin', 'refs/heads/topic')
   })
 })
 

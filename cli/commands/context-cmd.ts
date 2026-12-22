@@ -22,6 +22,7 @@ import {
   readFileContent,
   fileExists,
 } from '../utils.js';
+import { isDryRun } from '../pipeline.js';
 import { commandHeader, divider, palette, table as uiTable } from '../ui.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -230,6 +231,8 @@ function addFile(filePath: string): void {
     return;
   }
 
+  if (isDryRun(`add ${relative} to the context`)) return;
+
   config.files.push(relative);
   config.addedAt[relative] = new Date().toISOString();
   saveContextConfig(config);
@@ -269,6 +272,7 @@ function removeFile(filePath: string): void {
   }
 
   const removed = config.files[idx];
+  if (isDryRun(`remove ${removed} from the context`)) return;
   config.files.splice(idx, 1);
   delete config.addedAt[removed];
   saveContextConfig(config);
@@ -589,8 +593,11 @@ function addRule(globPattern: string, ruleText?: string): void {
     printError('Rule text is required.');
     printInfo(`Usage: ${colors.command('orion context rules add "<glob>" --rule "Your rule text"')}`);
     console.log();
+    process.exitCode = 1;
     return;
   }
+
+  if (isDryRun(`create a rule for ${globPattern} in .orion/rules/`)) return;
 
   const rulesDir = ensureRulesDir();
 
@@ -633,6 +640,7 @@ function removeRule(ruleName: string): void {
 
   if (!fs.existsSync(rulesDir)) {
     printError('No rules directory found.');
+    process.exitCode = 1;
     return;
   }
 
@@ -646,8 +654,11 @@ function removeRule(ruleName: string): void {
   if (!fs.existsSync(rulePath)) {
     printError(`Rule file not found: ${colors.file(target)}`);
     printInfo(`Use ${colors.command('orion context rules list')} to see available rules.`);
+    process.exitCode = 1;
     return;
   }
+
+  if (isDryRun(`remove rule ${target}`)) return;
 
   fs.unlinkSync(rulePath);
   printSuccess(`Removed rule ${colors.file(target)}`);

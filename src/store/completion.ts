@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { InlineCompletionProvider } from '@shared/ipc-contract'
+import { setItemOverHistory } from './fileHistory'
 
 /** 'off' disables inline completion; otherwise where suggestions come from. */
 export type CompletionProviderSetting = 'off' | InlineCompletionProvider
@@ -39,11 +40,28 @@ function storedSettings(): CompletionSettings {
   }
 }
 
+/** Store the status bar's toggle where Settings keeps it, leaving the other AI fields as they are. */
+function storeEnabled(enabled: boolean) {
+  let stored: unknown
+  try {
+    stored = JSON.parse(localStorage.getItem(AI_SETTINGS_STORAGE_KEY) ?? 'null')
+  } catch {
+    // Unreadable settings count as the defaults everywhere; start over.
+  }
+  const fields = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {}
+  try {
+    setItemOverHistory(AI_SETTINGS_STORAGE_KEY, JSON.stringify({ ...fields, ghostTextEnabled: enabled }))
+  } catch {
+    // Storage full or unavailable: the toggle holds until the app restarts.
+  }
+}
+
 interface CompletionStore extends CompletionSettings {
   ghostText: string | null
   triggerLine: number | null
   triggerColumn: number | null
   isLoading: boolean
+  /** Turn suggestions on or off, and remember it. */
   setEnabled: (enabled: boolean) => void
   applySettings: (settings: CompletionSettings) => void
   setGhostText: (text: string | null, line?: number, column?: number) => void
@@ -57,7 +75,10 @@ export const useCompletionStore = create<CompletionStore>((set) => ({
   triggerLine: null,
   triggerColumn: null,
   isLoading: false,
-  setEnabled: (enabled) => set({ enabled }),
+  setEnabled: (enabled) => {
+    storeEnabled(enabled)
+    set({ enabled })
+  },
   applySettings: (settings) => set({ ...settings }),
   setGhostText: (text, line, column) => set({
     ghostText: text,
