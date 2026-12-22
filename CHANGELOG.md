@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- API keys saved in Settings go only to the provider's own address. With `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL` set in the shell for another tool, the app sent them to that tool's server.
+- Client-data masking finds resident, phone and account numbers next to an underscore (`홍길동_900101-1234567.pdf`) and in more spellings: en dashes and other hyphens, `(010)1234-5678`, `82-10-…`, an account number followed by the bank's name, lowercase passport numbers.
+- Your own masking terms are also found in macOS file names (decomposed Hangul) and in other letter case, and inline edit refuses a selection that cuts one in half.
+- Long attachments and files sent to the AI no longer end in the middle of a personal number, and the notice states how much was really sent.
+- Duplicating or copying a file no longer writes through a broken link to a place outside the workspace.
+- `orion history` no longer stores tokens, passwords or request bodies, and its file is readable by its owner only. Entries already stored are masked the next time a command runs.
+- The CLI applies client-data protection to Ollama cloud models saved under another name, and whenever it cannot tell where a model runs.
+- `orion diff` and `orion changelog --since` refuse refs that start with `-`, which git reads as options.
 - Ollama cloud models (`…-cloud`) now follow the client-data protection policy and appear in the transmission log. They answer through the local Ollama address but send the text to ollama.com, so they passed unmasked, even when cloud AI was blocked. Orion no longer picks one by itself.
 - `orion run --fix` does not send files that usually hold credentials (`.env`, `*.pem`, SSH keys), and a malformed `~/.orion/config.json` is reported without quoting it. It used to be ignored, which could send code to a cloud provider instead of the chosen local model.
 - Personal-data masking covers the whole email, phone or account number when part of it is one of your custom terms, and a type you turned off no longer hides one that is on.
@@ -86,6 +94,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CodeLens reference counts read each open file once.** They copied and scanned every open model again for each definition in the file; each model's identifier counts are now computed once and kept until it changes.
 
 ### Fixed
+- Saving one very large file no longer erases the local history of every other file. Versions too big to store are kept until Orion closes and marked "this session only" in the Timeline.
+- `orion profile use` and `orion profile import` no longer lose an API key stored in a profile: a key that is replaced is kept in a copy of the profile. `orion config-export --import` no longer marks a profile active when its settings are not the ones in use.
+- The Linux .deb installs the AppArmor profile and sandbox settings that Ubuntu 24.04 needs to start the app; the package's own scripts had replaced the ones that do so.
+- Local AI skips Ollama embedding models, which cannot chat, and notices models added or removed while the app is running.
+- Packages no longer contain leftover files from earlier builds.
+- Switching tabs while editing a value in the JSON tree no longer writes it into the other file.
+- In split view, commands from the palette, menus, status bar and chat act on the pane used last, and the status bar describes that pane.
+- An empty Mermaid `pie` or `sequenceDiagram` block no longer blanks the window, and a preview that fails no longer takes the editor down with it.
+- Code blocks in the Markdown preview show the code exactly as written, and Copy leaves out the line numbers. Files with Windows line endings show their code blocks, tables and frontmatter, and fences such as `c++` work.
+- Explorer exclude patterns support paths and `**` (`src/generated`, `**/dist`), an invalid pattern no longer breaks the explorer, and filtering opens the folders that contain matches.
+- The compare view closes when you switch to another tab or close one of its files.
+- The CSV table no longer merges rows when a value contains a quote mark, such as `5"`.
+- Git change marks appear in the gutter for the first file opened and after returning from an image or table view.
+- A file open in both panes is no longer marked as edited when it is reloaded from disk.
+- `orion docs` no longer cuts a file off at a code example, and `orion translate --apply` refuses files that are not UTF-8 instead of corrupting them. Both, and `orion refactor --rename`, keep the file's line endings.
+- `orion refactor --rename` changes nothing when the AI's rename is incomplete, instead of reporting success.
+- `orion test --generate`, `learn`, `changelog` and chat `/write` save the AI's file without stray or cut-off code fences.
+- `orion blame` credits each line to its real author.
+- `orion agent` works with only an API key set, and rejects an invalid `--parallel`.
+- `orion cron` understands names, steps, seconds and `@daily`, explains invalid expressions, and no longer hangs on `*/0`.
+- `orion http` times out when a server stalls, and says why a connection failed.
+- `orion pair` ignores `node_modules` and build folders again.
+- `orion diff-files` no longer calls different non-UTF-8 files identical, and `orion diff` counts files correctly with any git configuration and points out untracked files.
+- `orion csv` says when only part of the data was analysed, and refuses conversions that would lose columns or characters.
+- `orion regex --test` checks patterns with `|` correctly; `orion map --deps` shows the real links between files, and `--output` backs up the file it replaces; `orion typecheck`'s quick scan no longer reports `if` statements; `orion search` finds deeply nested files; `orion format` works on Rust folders; `orion translate` accepts a single word ending with a period; shell completions cover every command and option.
 - Timeline: switching files while a Restore or Clear question is open no longer applies it to the other file.
 - AI completions are now shown in the editor, including multi-line ones, and Tab inserts only a suggestion you can see. They were inserted without ever being displayed.
 - Completions at the end of a file no longer insert chat-style prose from Ollama.
@@ -340,6 +373,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `CHANGELOG.md` and `SECURITY.md` are now shipped in the published npm tarball via the `files` manifest.
 
 ### Changed
+- Explorer exclude patterns read regular-expression characters such as `(js|map)` literally; `[ab]` still works. Plain names are case-sensitive.
+- In split view, Ctrl+W closes the file in the pane used last.
+- The Linux .deb links `orion-ide` from `/usr/bin` instead of `/usr/local/bin`.
 - Dependencies: Electron 45.8, Vite 8.4.4, the Anthropic and OpenAI SDKs, inquirer 16 and others. `plist` is overridden to 5.x, which fixes uncontrolled recursion in its binary parser (GHSA-rwwr-mcmf-whxp).
 - **TypeScript 5.9 → 6.0** (the newest typescript-eslint supports; TypeScript 7 is not yet supported by it). `baseUrl`, deprecated in 6.0 and removed in 7.0, is gone: `paths` are relative to each tsconfig. TypeScript 6 no longer includes every `@types` package, so each project names what it uses (`node`, plus `vite/client` for the renderer); the CLI had been getting Node's types only through another package's reference.
 - **Monaco 0.52 → 0.58.** Its new `exports` map moved the worker entry points (`monaco-editor/editor/editor.worker`, `monaco-editor/language/*/…worker`) and the TypeScript, CSS and JSON language APIs (top-level `typescript`, `css`, `json` instead of `languages.typescript` etc., which are now stubs); `freeInlineCompletions` is `disposeInlineCompletions`. `@monaco-editor/react` 4.7 still imports Monaco's types from the old `editor.api` path, so `tsconfig.json` maps it, or every Monaco type it exposes would be `any`. The smoke test now checks that the editor's TypeScript and JSON settings reach those services.

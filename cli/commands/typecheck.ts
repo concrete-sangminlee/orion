@@ -144,11 +144,17 @@ interface TypeIssue {
   snippet: string;
 }
 
-function quickTypeAnalysis(content: string, language: string): TypeIssue[] {
+const NOT_METHODS = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'function', 'constructor']);
+
+/**
+ * A line-by-line hint for TypeScript files, not a type checker: it reports
+ * only what is clear from one line. Plain JavaScript has no annotations to check.
+ */
+export function quickTypeAnalysis(content: string, language: string): TypeIssue[] {
   const issues: TypeIssue[] = [];
   const lines = content.split(/\r?\n/);
 
-  if (language !== 'typescript' && language !== 'javascript') {
+  if (language !== 'typescript') {
     return issues;
   }
 
@@ -161,36 +167,29 @@ function quickTypeAnalysis(content: string, language: string): TypeIssue[] {
       continue;
     }
 
-    // Find `any` usage
-    if (/\bany\b/.test(trimmed) && !trimmed.startsWith('//')) {
-      issues.push({
-        line: i + 1,
-        type: 'any',
-        snippet: trimmed,
-      });
+    // Words inside strings and trailing comments are not code.
+    const code = trimmed
+      .replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g, "''")
+      .replace(/\/\/.*$/, '');
+
+    // Find `any` where a type can stand (not `z.any()` or a word in JSX text)
+    if (/(?:[:<,|&=(]|\b(?:as|extends))\s*any\b(?!\s*[(:])/.test(code)) {
+      issues.push({ line: i + 1, type: 'any', snippet: trimmed });
     }
 
-    // Find type assertions (as X)
-    if (/\bas\s+\w/.test(trimmed) && language === 'typescript') {
-      issues.push({
-        line: i + 1,
-        type: 'assertion',
-        snippet: trimmed,
-      });
+    // Find type assertions: `x as Type`, but not `as const`, nor a rename in
+    // an import or export (`* as x`, `a as b,` on its own line).
+    if (!/^(?:import|export)\s*(?:type\s*)?[{*]/.test(code) && !/^(?:type\s+)?[\w$]+ as [\w$]+,?$/.test(code)
+      && /[\w$)\]}'!]\s+as\s+(?:[A-Z][\w.]*(?![\w.]|\s*<\/)|(?:any|unknown|never|string|number|boolean|object|symbol|bigint|readonly|keyof|typeof)\b|[{[(])/.test(code)) {
+      issues.push({ line: i + 1, type: 'assertion', snippet: trimmed });
     }
 
-    // Find functions without return types (TypeScript)
-    if (language === 'typescript') {
-      // Match function declarations and arrow functions without explicit return type
-      if (/(?:function\s+\w+|(?:async\s+)?(?:\w+|\([^)]*\)))\s*\([^)]*\)\s*\{/.test(trimmed)) {
-        if (!/\)\s*:\s*\w/.test(trimmed)) {
-          issues.push({
-            line: i + 1,
-            type: 'missing-return',
-            snippet: trimmed,
-          });
-        }
-      }
+    // Find function declarations and methods without a return type. A line
+    // such as `if (b) {` looks like a method, and a constructor has no return type.
+    const method = code.match(/^(?:(?:public|private|protected|static|async|override|get)\s+)*([\w$]+)\s*(?:<[^()]*>)?\([^()]*\)\s*\{/);
+    if (/\bfunction\b\s*\*?\s*[\w$]*\s*(?:<[^()]*>)?\([^()]*\)\s*\{/.test(code)
+      || (method && !NOT_METHODS.has(method[1]))) {
+      issues.push({ line: i + 1, type: 'missing-return', snippet: trimmed });
     }
   }
 
@@ -244,7 +243,13 @@ function discoverFiles(dir: string): string[] {
 
 // ─── Display Helpers ────────────────────────────────────────────────────────
 
-function displayQuickAnalysis(issues: TypeIssue[]): void {
+function displayQuickAnalysis(issues: TypeIssue[], language: string): void {
+  if (language !== 'typescript') {
+    console.log(statusLine('i', palette.dim('The quick scan covers TypeScript files only')));
+    console.log();
+    return;
+  }
+
   if (issues.length === 0) {
     console.log(statusLine('\u2713', palette.green('No obvious type issues detected by quick scan')));
     console.log();
@@ -325,7 +330,7 @@ async function analyzeFile(filePath: string, options: TypecheckOptions): Promise
   console.log(`  ${palette.violet.bold('Quick Scan')}`);
   console.log(divider());
   const quickIssues = quickTypeAnalysis(file.content, lang);
-  displayQuickAnalysis(quickIssues);
+  displayQuickAnalysis(quickIssues, lang);
 
   // AI deep analysis
   console.log(`  ${palette.violet.bold('AI Type Analysis')}`);
@@ -424,7 +429,7 @@ async function analyzeDirectory(dirPath: string, options: TypecheckOptions): Pro
     console.log(`  ${parts.join('  ')}`);
     console.log(`  ${palette.dim(`${totalIssues} total issues across ${files.length} files`)}`);
   } else {
-    console.log(statusLine('\u2713', palette.green('No obvious type issues found')));
+    console.log(statusLine('\u2713', palette.green('No obvious type issues found in TypeScript files')));
   }
   console.log();
 

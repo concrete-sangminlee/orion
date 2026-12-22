@@ -1,6 +1,7 @@
 import { useEditorStore } from '@/store/editor'
 import type { OpenFile } from '@shared/types'
 import { fenced } from '@shared/markdown-fences'
+import { headWithoutCutIdentifier } from '@shared/pii'
 
 /* ── Types ────────────────────────────────────────────── */
 
@@ -169,7 +170,7 @@ function truncateToTokenBudget(text: string, maxTokens: number): string {
   // Truncate at line boundary
   const truncated = text.substring(0, maxChars)
   const lastNewline = truncated.lastIndexOf('\n')
-  return (lastNewline > 0 ? truncated.substring(0, lastNewline) : truncated) + '\n// ... (truncated to fit token budget)'
+  return (lastNewline > 0 ? truncated.substring(0, lastNewline) : headWithoutCutIdentifier(text, maxChars)) + '\n// ... (truncated to fit token budget)'
 }
 
 /**
@@ -202,7 +203,7 @@ export function activeFileExcerpt(content: string, cursorLine: number | null, ma
   return {
     label: `Part of the current file (lines ${start + 1}-${end} of ${lines.length}; the file is too long to include whole)`,
     // Only a single line longer than the budget is still over it.
-    text: lines.slice(start, end).join('\n').slice(0, maxChars),
+    text: headWithoutCutIdentifier(lines.slice(start, end).join('\n'), maxChars),
     whole: false,
   }
 }

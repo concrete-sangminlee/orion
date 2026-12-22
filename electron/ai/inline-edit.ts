@@ -6,9 +6,9 @@
  * (ai-client.ts completeAI) with the model picked in the chat and no chat history.
  */
 import type { InlineEditRequest, InlineEditResult } from '../../shared/ipc-contract'
-import { findPii, headAtBoundary, PII_LABELS, tailAtBoundary } from '../../shared/pii'
+import { findPii, headAtBoundary, PII_LABELS, tailAtBoundary, type MaskOptions } from '../../shared/pii'
 import { completeAI, ollamaLacksLocalModel, type AICompletion } from '../omo-bridge/ai-client'
-import { PrivacyBlockedError } from '../privacy/gate'
+import { getPrivacyGate, PrivacyBlockedError } from '../privacy/gate'
 import { handle } from '../ipc/typed-ipc'
 import { getApiKeyStore } from '../secrets'
 
@@ -64,10 +64,10 @@ export function normalizeInlineEditRequest(raw: unknown): Required<InlineEditReq
  * identifier and send both; and masking it whole would put the placeholder on
  * one side of the edge. The user is asked to select the whole value instead.
  */
-export function identifierCutBySelection(request: Pick<InlineEditRequest, 'code'> & { before: string; after: string }): string | null {
+export function identifierCutBySelection(request: Pick<InlineEditRequest, 'code'> & { before: string; after: string }, options: MaskOptions = getPrivacyGate().maskOptions()): string | null {
   const text = request.before + request.code + request.after
   const edges = [request.before.length, request.before.length + request.code.length]
-  const cut = findPii(text).find((m) => edges.some((edge) => m.start < edge && edge < m.end))
+  const cut = findPii(text, options.customTerms, options.kinds).find((m) => edges.some((edge) => m.start < edge && edge < m.end))
   return cut ? PII_LABELS[cut.kind] : null
 }
 
@@ -151,7 +151,7 @@ export function createInlineEditor(deps: InlineEditorDeps): InlineEditor {
         controller.signal.throwIfAborted()
         if (!reply) {
           if (ollamaLacksLocalModel()) {
-            return { error: 'Ollama has no local model installed. Run "ollama pull llama3.2", or add an API key in Settings.' }
+            return { error: 'Ollama has no local chat model installed. Run "ollama pull llama3.2", or add an API key in Settings.' }
           }
           if (request.model === 'Ollama') return { error: 'Ollama is not running. Start it, or add an API key in Settings.' }
           return { error: `No API key for ${request.model}. Add one in Settings, or run Ollama for a free local model.` }

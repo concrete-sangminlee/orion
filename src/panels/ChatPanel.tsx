@@ -24,6 +24,7 @@ import { confirmOverwriteIfChangedOnDisk, needsSaveLocation } from '@/utils/save
 import { activeCodeEditor } from '@/commands/editor'
 import { isImeComposing } from '@/utils/ime'
 import { fenced, fencedBlocks, isFenceOpening, readFencedBlock, REPLY_NOTICES } from '@shared/markdown-fences'
+import { headWithoutCutIdentifier } from '@shared/pii'
 import { REVIEW_PROMPT } from '@/documents/commands'
 
 /* ── Model definitions ─────────────────────────────────── */
@@ -329,7 +330,8 @@ export const ATTACHED_FILE_MAX_CHARS = 60_000
 function attachedFileText(name: string, content: string | undefined): string {
   if (content === undefined) return `[File: ${name}]\n(content unavailable)`
   if (content.length <= ATTACHED_FILE_MAX_CHARS) return `[File: ${name}]\n${fenced(content)}`
-  return `[File: ${name}, first ${ATTACHED_FILE_MAX_CHARS} of ${content.length} characters; the rest is not included]\n${fenced(content.slice(0, ATTACHED_FILE_MAX_CHARS))}`
+  const head = headWithoutCutIdentifier(content, ATTACHED_FILE_MAX_CHARS)
+  return `[File: ${name}, first ${head.length} of ${content.length} characters; the rest is not included]\n${fenced(head)}`
 }
 
 /** Selection and cursor of the active file's editor, read when a question is sent. */
@@ -2375,8 +2377,9 @@ export default function ChatPanel() {
     })
     if (!sent) return
     for (const file of attachedFiles) {
-      if ((file.content?.length ?? 0) > ATTACHED_FILE_MAX_CHARS) {
-        addToast({ type: 'warning', message: `${file.name} is long: only its first ${ATTACHED_FILE_MAX_CHARS.toLocaleString()} characters were sent` })
+      if (file.content && file.content.length > ATTACHED_FILE_MAX_CHARS) {
+        const sentChars = headWithoutCutIdentifier(file.content, ATTACHED_FILE_MAX_CHARS).length
+        addToast({ type: 'warning', message: `${file.name} is long: only its first ${sentChars.toLocaleString()} characters were sent` })
       }
     }
     setInput('')

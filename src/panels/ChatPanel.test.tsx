@@ -168,6 +168,23 @@ describe('ChatPanel', () => {
     expect(sentChats()[1].payload.message).toBe(message)
   })
 
+  it('does not end a long attachment inside an identifier, and says how much was sent', async () => {
+    openFileDialog.mockResolvedValue(['/x/clients.csv'])
+    const before = 'x'.repeat(ATTACHED_FILE_MAX_CHARS - 11) + ','
+    const content = `${before}900101-1234567,끝`
+    readFile.mockResolvedValue({ content, language: 'plaintext' })
+    render(<ChatPanel />)
+    fireEvent.click(screen.getByTitle('Attach file'))
+    await waitFor(() => expect(screen.getByText('clients.csv')).toBeTruthy())
+    type('summarize')
+    pressEnter()
+
+    const { message } = sentChats()[0].payload
+    expect(message).not.toContain('900101')
+    expect(message).toContain(`first ${before.length} of ${content.length} characters`)
+    expect(toastMessages().join()).toContain(`first ${before.length.toLocaleString()} characters`)
+  })
+
   it('sends what is selected in the editor with the question', () => {
     const selection = { isEmpty: () => false, positionLineNumber: 1 }
     const spy = vi.spyOn(editorCommands, 'activeCodeEditor').mockReturnValue({

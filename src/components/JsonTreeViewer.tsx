@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useRef } from 'react'
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { ChevronRight, ChevronDown, Copy, Search } from 'lucide-react'
 
 type PathSegment = string | number
@@ -179,7 +179,11 @@ function JsonNode({
   const [editing, setEditing] = useState(false)
   const [editValue, setEditValue] = useState('')
   // Enter/Escape unmount the input, which may still fire blur: end each edit once.
-  const editEndedRef = useRef(false)
+  const editEndedRef = useRef(true)
+  const finishEditRef = useRef(() => {})
+  // React delivers no blur for an input it removes. Switching tabs with the
+  // keyboard while editing commits the value to this file, as a click does.
+  useEffect(() => () => finishEditRef.current(), [])
   const [copied, setCopied] = useState(false)
   const [hovered, setHovered] = useState(false)
   const [visibleCount, setVisibleCount] = useState(JSON_CHILD_PAGE)
@@ -225,6 +229,8 @@ function JsonNode({
     const literal = editedLiteral(value, editValue)
     if (literal !== null) onEdit(segments, literal)
   }
+
+  finishEditRef.current = handleFinishEdit
 
   const handleCancelEdit = () => {
     editEndedRef.current = true

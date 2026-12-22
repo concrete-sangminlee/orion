@@ -672,6 +672,7 @@ export default function TimelinePanel() {
   // dependencies so the memos recompute when they change.
   const storedSnapshots = useFileHistoryStore((s) => s.snapshots)
   const storedGitCommits = useFileHistoryStore((s) => s.gitCommits)
+  const sessionOnly = useFileHistoryStore((s) => s.sessionOnly)
   const snapshots = useMemo(
     () => (activeFilePath ? getSnapshots(activeFilePath) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1207,6 +1208,9 @@ export default function TimelinePanel() {
                           >
                             <span>{formatRelativeTime(snap.timestamp)}</span>
                             <span>{formatBytes(snap.size)}</span>
+                            {sessionOnly.has(snap.id) && (
+                              <span title="There is no room to store this version: it is gone after Orion restarts">this session only</span>
+                            )}
                             {(snap.linesAdded > 0 || snap.linesRemoved > 0) && (
                               <>
                                 <span style={{ color: 'var(--accent-green)', display: 'flex', alignItems: 'center', gap: 1 }}>

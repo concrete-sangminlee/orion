@@ -389,14 +389,14 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
     return startVisiblePoll(fetchGit, 5000)
   }, [rootPath])
 
-  // Listen for cursor position changes from EditorPanel
+  // Listen for cursor changes in the pane that this bar's commands act on
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail
       if (detail) setCursorInfo(detail)
     }
-    window.addEventListener('orion:cursor-position', handler)
-    return () => window.removeEventListener('orion:cursor-position', handler)
+    window.addEventListener('orion:target-cursor', handler)
+    return () => window.removeEventListener('orion:target-cursor', handler)
   }, [])
 
   // Reset cursor position when the active file changes

@@ -7,14 +7,15 @@ import { loader } from '@monaco-editor/react'
 import type { editor as MonacoEditor } from 'monaco-editor'
 import { useEditorStore } from '@/store/editor'
 import { useToastStore } from '@/store/toast'
+import { targetEditor } from '@/utils/targetEditor'
 
 function info(message: string): void {
   useToastStore.getState().addToast({ type: 'info', message })
 }
 
 /**
- * The editor a command applies to: the one with focus, else the one showing
- * the active file. Commands run from the palette or a menu while focus is in
+ * The editor a command applies to: the one with focus, else the one in the
+ * pane used last, else the one showing the active file. Commands run from the palette or a menu while focus is in
  * that UI, so "focused" alone would almost never find one.
  */
 export function activeCodeEditor(): MonacoEditor.ICodeEditor | null {
@@ -23,6 +24,8 @@ export function activeCodeEditor(): MonacoEditor.ICodeEditor | null {
   const editors = monaco.editor.getEditors().filter((ed) => ed.getModel() && ed.getDomNode()?.isConnected)
   const focused = editors.find((ed) => ed.hasTextFocus()) ?? editors.find((ed) => ed.hasWidgetFocus())
   if (focused) return focused
+  const target = targetEditor()
+  if (target) return target
   const activePath = useEditorStore.getState().activeFilePath
   if (!activePath) return null
   const uri = monaco.Uri.file(activePath).toString()

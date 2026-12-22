@@ -29,6 +29,7 @@ import EmmetProvider from '@/components/EmmetProvider'
 import MarkdownPreview, { markdownPreviewStyles } from '@/components/MarkdownPreview'
 import JsonTreeViewer from '@/components/JsonTreeViewer'
 import CsvTableViewer from '@/components/CsvTableViewer'
+import ErrorBoundary from '@/components/ErrorBoundary'
 import {
   ChevronRight, Loader2,
   Search, Columns,
@@ -45,6 +46,8 @@ import type { OpenFile } from '@shared/types'
 import { FileChangedOnDiskError, ipcErrorMessage, writeFileChecked } from '@/utils/ipcResult'
 import { confirmOverwriteIfChangedOnDisk, needsSaveLocation } from '@/utils/saveGuards'
 import { resolveMarkdownLink } from '@/utils/markdownLinks'
+import { sameText } from '@/utils/sameText'
+import { provideTargetEditor } from '@/utils/targetEditor'
 import { filePathToFileUrl, parentPath, pathFromSegments } from '@/utils/pathSegments'
 import { openFileInEditor } from '@/utils/openFileInEditor'
 import TimelinePanel from '@/components/TimelinePanel'
@@ -72,6 +75,22 @@ function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+/** The cursor and selection of `editor`, as the status bar shows them. */
+function cursorDetail(editor: MonacoEditor.IStandaloneCodeEditor) {
+  const model = editor.getModel()
+  const position = editor.getPosition()
+  const selection = editor.getSelection()
+  const isEmpty = !selection || (selection.startLineNumber === selection.endLineNumber && selection.startColumn === selection.endColumn)
+  const selected = model && !isEmpty ? selection : null
+  return {
+    line: position?.lineNumber ?? 1,
+    column: position?.column ?? 1,
+    selectedChars: selected ? model!.getValueInRange(selected).length : 0,
+    selectedLines: selected ? selected.endLineNumber - selected.startLineNumber + 1 : 0,
+    totalLines: model?.getLineCount() ?? 0,
+  }
 }
 
 export default function EditorPanel() {
@@ -190,6 +209,17 @@ export default function EditorPanel() {
   // Compare on the "changed on disk" bar: the disk version is the original
   // side, the buffer the modified side.
   const [diffDiskContent, setDiffDiskContent] = useState<string | null>(null)
+  // The active tab when the comparison opened; not always one of its files
+  // (Compare with... works from any tab's menu).
+  const [diffOpenedOn, setDiffOpenedOn] = useState<string | null>(null)
+  // A rename moves the comparison's files with it, as it does the split pane's.
+  useEffect(() => {
+    if (!lastRename) return
+    const moved = (current: string | null) => (current ? retargetPath(current, lastRename.oldPath, lastRename.newPath) : current)
+    setDiffOriginalPath(moved)
+    setDiffModifiedPath(moved)
+    setDiffOpenedOn(moved)
+  }, [lastRename])
 
   // Pane 2 only receives saves while it is on screen.
   const activePaneRef = useRef(activePane)
@@ -321,14 +351,30 @@ export default function EditorPanel() {
     return () => window.removeEventListener('orion:theme-changed', handler)
   }, [])
 
-  const handleChange = (value: string | undefined) => {
-    if (activeFilePath && value !== undefined) {
-      updateFileContent(activeFilePath, value)
+  // An edit made in either pane. A change that brings the model to the text the
+  // buffer already has is not one: with a file in both panes, reloading it from
+  // disk reached the second pane as if it had been typed, so the tab showed
+  // unsaved edits and the next outside change became a conflict.
+  const handleBufferChange = (path: string | null, value: string | undefined, isEolChange = false) => {
+    if (!path || value === undefined) return
+    const current = useEditorStore.getState().openFiles.find((f) => f.path === path)
+    if (!current) return
+    // Changing the file's line endings (the status bar) is an edit, though the lines are the same.
+    if (value === current.content || (!isEolChange && sameText(value, current.content))) return
+    updateFileContent(path, value)
 
-      // Auto-save (mode & delay handled by the hook)
-      scheduleAutoSave(activeFilePath, value)
-    }
+    // Auto-save (mode & delay handled by the hook)
+    scheduleAutoSave(path, value)
   }
+  const handleChange = (value: string | undefined, event?: { isEolChange?: boolean }) =>
+    handleBufferChange(activeFilePath, value, event?.isEolChange)
+
+  // The pane used last is where commands go while focus is in the palette, a
+  // menu or the status bar. The ref too: such a command can run before the next render.
+  const activatePane = useCallback((pane: 1 | 2) => {
+    activePaneRef.current = pane
+    setActivePane(pane)
+  }, [])
 
   // Both editors pass keepCurrentModel: two panes showing one file share its
   // model, and unmounting either one used to dispose it under the other
@@ -348,6 +394,7 @@ export default function EditorPanel() {
     editorRef.current = editor
     monacoRef.current = monaco
     setLensEditor(editor)
+    editor.onDidFocusEditorWidget(() => activatePane(1))
 
     // Register custom Monaco themes from the theme registry
     for (const t of useThemeStore.getState().themes) {
@@ -592,8 +639,9 @@ export default function EditorPanel() {
             detail: {
               action: 'explain',
               selectedText: text,
-              filePath: activeFilePath,
-              language: activeFile?.language || '',
+              // This runs long after the mount it was registered in: read the file shown now.
+              filePath: activeFileRef.current?.path ?? null,
+              language: activeFileRef.current?.language || '',
             },
           }),
         )
@@ -619,80 +667,17 @@ export default function EditorPanel() {
     // Set initial active line decoration
     updateActiveLineDecoration(editor.getPosition()?.lineNumber || 1)
 
-    // Dispatch cursor position changes to status bar + update active line decoration
+    // The breadcrumbs and the outline follow this pane's cursor.
+    const reportCursor = () => {
+      if (editor.getModel()) window.dispatchEvent(new CustomEvent('orion:cursor-position', { detail: cursorDetail(editor) }))
+    }
     editor.onDidChangeCursorPosition((e) => {
       updateActiveLineDecoration(e.position.lineNumber)
-      const position = editor.getPosition()
-      const selection = editor.getSelection()
-      const model = editor.getModel()
-      if (!position || !model) return
-
-      let selectedChars = 0
-      let selectedLines = 0
-      if (selection && !selection.isEmpty()) {
-        selectedChars = model.getValueInRange(selection).length
-        selectedLines = selection.endLineNumber - selection.startLineNumber + 1
-      }
-
-      window.dispatchEvent(new CustomEvent('orion:cursor-position', {
-        detail: {
-          line: position.lineNumber,
-          column: position.column,
-          selectedChars,
-          selectedLines,
-          totalLines: model.getLineCount(),
-        }
-      }))
+      reportCursor()
     })
+    editor.onDidChangeCursorSelection(reportCursor)
 
-    // Dispatch selection changes to status bar
-    editor.onDidChangeCursorSelection((e) => {
-      const selection = e.selection
-      const model = editor.getModel()
-      if (!model) return
-      const position = editor.getPosition()
-
-      let selectedChars = 0
-      let selectedLines = 0
-      if (!selection.isEmpty()) {
-        selectedChars = model.getValueInRange(selection).length
-        selectedLines = selection.endLineNumber - selection.startLineNumber + 1
-      }
-
-      window.dispatchEvent(new CustomEvent('orion:cursor-position', {
-        detail: {
-          line: position?.lineNumber || selection.startLineNumber,
-          column: position?.column || selection.startColumn,
-          selectedChars,
-          selectedLines,
-          totalLines: model.getLineCount(),
-        }
-      }))
-    })
-
-    // ── Dispatch file-level info (indent, EOL, language) to StatusBar ──────────────────
-    const dispatchFileInfo = () => {
-      const m = editor.getModel()
-      if (!m) return
-      const opts = m.getOptions()
-      const eolVal = m.getEOL() === '\r\n' ? 'CRLF' : 'LF'
-      const langId = m.getLanguageId()
-      window.dispatchEvent(new CustomEvent('orion:file-info', {
-        detail: {
-          useSpaces: opts.insertSpaces,
-          tabSize: opts.tabSize,
-          eol: eolVal,
-          languageId: langId,
-        }
-      }))
-    }
-    // Dispatch immediately on mount
-    dispatchFileInfo()
-    // Also dispatch on a tab switch (the editor swaps models without
-    // remounting) and whenever the shown model's options or language change.
-    editor.onDidChangeModel(() => dispatchFileInfo())
-    editor.onDidChangeModelOptions(() => dispatchFileInfo())
-    editor.onDidChangeModelLanguage(() => dispatchFileInfo())
+    reportToStatusBar(editor)
 
     // Color swatches: Monaco's color decorators (colorDecorators option) draw them
     // from the color provider registered below, for the languages it covers.
@@ -994,14 +979,25 @@ export default function EditorPanel() {
       addToast({ type: 'info', message: 'Open a file to edit it with AI' })
       return
     }
+    // Only pane 1 has the widget: do not edit its file for a selection made in pane 2.
+    if (visibleSplitFileRef.current && activePaneRef.current === 2) {
+      addToast({ type: 'info', message: 'AI: Inline Edit works in the first pane' })
+      return
+    }
     editor.focus()
     void editor.getAction('orion-inline-edit')?.run()
   }), [addToast])
 
+  // Pane 1's editor, for the effects that draw in it. Monaco mounts <Editor>
+  // asynchronously, after those effects have run for the newly shown file, so
+  // they rerun on every mount (the first file, and after an image, a table or
+  // a diff was shown) instead of only on a tab switch.
+  const [lensEditor, setLensEditor] = useState<MonacoEditor.IStandaloneCodeEditor | null>(null)
+
   // ── Git gutter decorations ──────────────────
   // Show colored indicators in the editor gutter for modified/added/deleted lines
   useEffect(() => {
-    const editor = editorRef.current
+    const editor = lensEditor
     const monaco = monacoRef.current
     if (!editor || !monaco || !activeFilePath || !rootPath) return
 
@@ -1098,13 +1094,9 @@ export default function EditorPanel() {
       window.removeEventListener('focus', onFocus)
       if (debounceTimer) clearTimeout(debounceTimer)
     }
-  }, [activeFilePath, rootPath, scmRevision])
+  }, [activeFilePath, rootPath, scmRevision, lensEditor])
 
   // ── Error Lens - inline diagnostic decorations ──────────────────
-  // The editor it draws in. Monaco mounts <Editor> asynchronously, after this
-  // effect has run for the newly shown file, so it reruns on every mount
-  // (first file, and after a remount) instead of only on a tab switch.
-  const [lensEditor, setLensEditor] = useState<MonacoEditor.IStandaloneCodeEditor | null>(null)
   useEffect(() => {
     const monaco = monacoRef.current
     if (!lensEditor || !monaco || !activeFilePath) return
@@ -1157,9 +1149,10 @@ export default function EditorPanel() {
     return useProblemsStore.subscribe(showErrorLens)
   }, [activeFilePath, lensEditor])
 
-  // The file a save applies to, and the editor showing it: the pane with
-  // keyboard focus, else the pane last clicked. Saves used to always take
-  // pane 1, so Ctrl+S typed in pane 2 wrote (and reported) the other file.
+  // The file a save or an editor command applies to, and the editor showing
+  // it: the pane with keyboard focus, else the pane used last. They used to
+  // always take pane 1, so Ctrl+S typed in pane 2 wrote (and reported) the
+  // other file, and Sort Lines from the palette sorted it.
   const getSaveTarget = useCallback((): { file: OpenFile; editor: MonacoEditor.IStandaloneCodeEditor | null } | null => {
     const split = visibleSplitFileRef.current
     const splitFocused = splitEditorRef.current?.hasTextFocus() ?? false
@@ -1170,6 +1163,58 @@ export default function EditorPanel() {
     const primary = activeFileRef.current
     return primary ? { file: primary, editor: editorRef.current } : null
   }, [])
+
+  // That editor while it shows a file. One unmounted for an image or a diff has no model.
+  const targetPaneEditor = useCallback(() => {
+    const editor = getSaveTarget()?.editor ?? null
+    return editor?.getModel() ? editor : null
+  }, [getSaveTarget])
+  useEffect(() => provideTargetEditor(targetPaneEditor), [targetPaneEditor])
+
+  // The status bar shows (and changes) the target pane's line endings,
+  // indentation, language and cursor. `orion:cursor-position` stays pane 1's:
+  // the breadcrumbs and the outline describe the active tab.
+  const announceTargetEditor = useCallback((cursorOnly = false) => {
+    const editor = targetPaneEditor()
+    const model = editor?.getModel()
+    if (!editor || !model) return
+    window.dispatchEvent(new CustomEvent('orion:target-cursor', { detail: cursorDetail(editor) }))
+    if (cursorOnly) return
+    const opts = model.getOptions()
+    window.dispatchEvent(new CustomEvent('orion:file-info', {
+      detail: {
+        useSpaces: opts.insertSpaces,
+        tabSize: opts.tabSize,
+        eol: model.getEOL() === '\r\n' ? 'CRLF' : 'LF',
+        languageId: model.getLanguageId(),
+      },
+    }))
+  }, [targetPaneEditor])
+  // Both panes' editors report; only the target's report is passed on.
+  const reportToStatusBar = (editor: MonacoEditor.IStandaloneCodeEditor) => {
+    const report = () => { if (targetPaneEditor() === editor) announceTargetEditor() }
+    report()
+    editor.onDidFocusEditorWidget(report)
+    editor.onDidChangeCursorSelection(() => { if (targetPaneEditor() === editor) announceTargetEditor(true) })
+    // A tab switch swaps the model without remounting the editor.
+    editor.onDidChangeModel(report)
+    editor.onDidChangeModelOptions(report)
+    editor.onDidChangeModelLanguage(report)
+  }
+  // Showing another file in pane 1 (a tab, the explorer, a search result) makes
+  // it the one in use, unless typing goes on in pane 2 (Ctrl+Tab there).
+  useEffect(() => {
+    if (!splitEditorRef.current?.hasTextFocus()) activatePane(1)
+  }, [activeFilePath, activatePane])
+  // With no second pane there is only the first to act on, also when the split opens again.
+  useEffect(() => {
+    if (splitMode === 'single') activatePane(1)
+  }, [splitMode, activatePane])
+  // Once this render's effects ran: the status bar clears its values when the active tab changes.
+  useEffect(() => {
+    const timer = setTimeout(announceTargetEditor, 0)
+    return () => clearTimeout(timer)
+  }, [activePane, activeFilePath, splitFilePath, diffEditorMode, announceTargetEditor])
 
   // Write a buffer to its file. A buffer with no file yet (Ctrl+N's
   // untitled-<id>, which fs:write-file rejects), or a Save As, first asks
@@ -1393,18 +1438,18 @@ export default function EditorPanel() {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
         if (e.key === '1') {
           e.preventDefault()
-          setActivePane(1)
+          activatePane(1)
           editorRef.current?.focus()
         } else if (e.key === '2' && splitMode !== 'single') {
           e.preventDefault()
-          setActivePane(2)
+          activatePane(2)
           splitEditorRef.current?.focus()
         }
       }
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [splitMode])
+  }, [splitMode, activatePane])
 
   // Drag resize for split divider
   useEffect(() => {
@@ -1463,6 +1508,7 @@ export default function EditorPanel() {
     setDiffDiskContent(null)
     setDiffModifiedPath(path)
     setDiffFilePickerOpen(false)
+    setDiffOpenedOn(activeFilePathRef.current)
     setDiffEditorMode(true)
   }, [])
 
@@ -1473,6 +1519,18 @@ export default function EditorPanel() {
     setDiffModifiedPath(null)
     setDiffDiskContent(null)
   }, [])
+
+  // The comparison covers the editor area: showing another tab, or closing a
+  // compared file, ends it. Picking its files in other tabs' menus does not.
+  useEffect(() => {
+    if (!diffEditorMode) return
+    // Just renamed: the effect above is moving the comparison to the new path.
+    const same = (path: string, now: string | null) =>
+      path === now || (lastRename !== null && now === retargetPath(path, lastRename.oldPath, lastRename.newPath))
+    const isOpen = (path: string | null) => path !== null && openFiles.some((f) => same(path, f.path))
+    if (diffOpenedOn !== null && same(diffOpenedOn, activeFilePath) && isOpen(diffOriginalPath) && isOpen(diffModifiedPath)) return
+    handleCloseDiffEditor()
+  }, [diffEditorMode, diffOpenedOn, activeFilePath, diffOriginalPath, diffModifiedPath, openFiles, lastRename, handleCloseDiffEditor])
 
   // Move a tab between the main pane and the side pane. The side pane shows
   // one file, so moving that file back to the main pane closes the split.
@@ -1570,22 +1628,23 @@ export default function EditorPanel() {
       // Back to the size chosen in Settings (or its default), not a fixed one.
       'orion:font-reset': () => setEditorConfig(prev => ({ ...prev, fontSize: loadEditorConfig().fontSize })),
       'orion:format-document': () => {
-        editorRef.current?.getAction('editor.action.formatDocument')?.run()
+        targetPaneEditor()?.getAction('editor.action.formatDocument')?.run()
       },
       'orion:editor-find': () => {
-        editorRef.current?.getAction('actions.find')?.run()
+        targetPaneEditor()?.getAction('actions.find')?.run()
       },
       'orion:editor-replace': () => {
-        editorRef.current?.getAction('editor.action.startFindReplaceAction')?.run()
+        targetPaneEditor()?.getAction('editor.action.startFindReplaceAction')?.run()
       },
       'orion:close-tab': () => {
-        if (!activeFilePath) return
+        const path = getSaveTarget()?.file.path ?? activeFilePath
+        if (!path) return
         // closeFile skips pinned tabs; say why instead of doing nothing.
-        if (useEditorStore.getState().pinnedTabs.includes(activeFilePath)) {
+        if (useEditorStore.getState().pinnedTabs.includes(path)) {
           useToastStore.getState().addToast({ type: 'info', message: 'Unpin the tab first to close it', duration: 2000 })
           return
         }
-        closeFile(activeFilePath)
+        closeFile(path)
       },
       'orion:close-all-tabs': () => {
         closeAllFiles()
@@ -1594,70 +1653,70 @@ export default function EditorPanel() {
       'orion:save-file-as': () => saveFocusedPane(true),
       // Multi-cursor & selection actions (from Command Palette)
       'orion:add-selection-next-match': () => {
-        editorRef.current?.getAction('editor.action.addSelectionToNextFindMatch')?.run()
+        targetPaneEditor()?.getAction('editor.action.addSelectionToNextFindMatch')?.run()
       },
       'orion:select-all-occurrences': () => {
-        editorRef.current?.trigger('', 'editor.action.selectHighlights', {})
+        targetPaneEditor()?.trigger('', 'editor.action.selectHighlights', {})
       },
       'orion:expand-selection': () => {
-        editorRef.current?.getAction('editor.action.smartSelect.expand')?.run()
+        targetPaneEditor()?.getAction('editor.action.smartSelect.expand')?.run()
       },
       'orion:shrink-selection': () => {
-        editorRef.current?.getAction('editor.action.smartSelect.shrink')?.run()
+        targetPaneEditor()?.getAction('editor.action.smartSelect.shrink')?.run()
       },
       'orion:add-cursor-above': () => {
-        editorRef.current?.trigger('', 'editor.action.insertCursorAbove', {})
+        targetPaneEditor()?.trigger('', 'editor.action.insertCursorAbove', {})
       },
       'orion:add-cursor-below': () => {
-        editorRef.current?.trigger('', 'editor.action.insertCursorBelow', {})
+        targetPaneEditor()?.trigger('', 'editor.action.insertCursorBelow', {})
       },
       'orion:cursors-to-line-ends': () => {
-        editorRef.current?.trigger('', 'editor.action.insertCursorAtEndOfEachLineSelected', {})
+        targetPaneEditor()?.trigger('', 'editor.action.insertCursorAtEndOfEachLineSelected', {})
       },
       'orion:column-select': () => {
-        editorRef.current?.trigger('', 'editor.action.toggleColumnSelection', {})
+        targetPaneEditor()?.trigger('', 'editor.action.toggleColumnSelection', {})
       },
       // Transform actions
       'orion:transform-uppercase': () => {
-        editorRef.current?.getAction('editor.action.transformToUppercase')?.run()
+        targetPaneEditor()?.getAction('editor.action.transformToUppercase')?.run()
       },
       'orion:transform-lowercase': () => {
-        editorRef.current?.getAction('editor.action.transformToLowercase')?.run()
+        targetPaneEditor()?.getAction('editor.action.transformToLowercase')?.run()
       },
       'orion:transform-titlecase': () => {
-        editorRef.current?.trigger('', 'editor.action.transformToTitlecase', {})
+        targetPaneEditor()?.trigger('', 'editor.action.transformToTitlecase', {})
       },
       // Sort lines
       'orion:sort-lines-asc': () => {
-        editorRef.current?.getAction('editor.action.sortLinesAscending')?.run()
+        targetPaneEditor()?.getAction('editor.action.sortLinesAscending')?.run()
       },
       'orion:sort-lines-desc': () => {
-        editorRef.current?.getAction('editor.action.sortLinesDescending')?.run()
+        targetPaneEditor()?.getAction('editor.action.sortLinesDescending')?.run()
       },
       // Join lines
       'orion:join-lines': () => {
-        editorRef.current?.getAction('editor.action.joinLines')?.run()
+        targetPaneEditor()?.getAction('editor.action.joinLines')?.run()
       },
       // Comment actions
       'orion:toggle-line-comment': () => {
-        editorRef.current?.getAction('editor.action.commentLine')?.run()
+        targetPaneEditor()?.getAction('editor.action.commentLine')?.run()
       },
       'orion:toggle-block-comment': () => {
-        editorRef.current?.getAction('editor.action.blockComment')?.run()
+        targetPaneEditor()?.getAction('editor.action.blockComment')?.run()
       },
       // Folding actions
       'orion:fold-all': () => {
-        editorRef.current?.getAction('editor.foldAll')?.run()
+        targetPaneEditor()?.getAction('editor.foldAll')?.run()
       },
       'orion:unfold-all': () => {
-        editorRef.current?.getAction('editor.unfoldAll')?.run()
+        targetPaneEditor()?.getAction('editor.unfoldAll')?.run()
       },
       // Duplicate / Trim
       'orion:duplicate-selection': () => {
-        editorRef.current?.getAction('editor.action.duplicateSelection')?.run()
+        targetPaneEditor()?.getAction('editor.action.duplicateSelection')?.run()
       },
       'orion:trim-whitespace': () => {
-        editorRef.current?.getAction('editor.action.trimTrailingWhitespace')?.run()
+        targetPaneEditor()?.getAction('editor.action.trimTrailingWhitespace')?.run()
       },
       'orion:toggle-markdown-preview': () => {
         if (activeFileRef.current?.language === 'markdown') {
@@ -1666,7 +1725,8 @@ export default function EditorPanel() {
       },
     }
 
-    // Go-to-line handler (used by Outline panel and Ctrl+G)
+    // Go-to-line handler. With a line it is a place in the active tab, which is
+    // pane 1's file (Outline, Problems, Search); without, it opens the Ctrl+G box.
     const goToLineHandler = (e: Event) => {
       const detail = (e as CustomEvent).detail
       if (detail?.line && editorRef.current) {
@@ -1685,8 +1745,8 @@ export default function EditorPanel() {
     // Set language handler (from StatusBar language selector)
     const setLanguageHandler = (e: Event) => {
       const detail = (e as CustomEvent).detail
-      if (detail?.languageId && editorRef.current && monacoRef.current) {
-        const model = editorRef.current.getModel()
+      if (detail?.languageId && monacoRef.current) {
+        const model = targetPaneEditor()?.getModel()
         if (model) {
           monacoRef.current.editor.setModelLanguage(model, detail.languageId)
         }
@@ -1696,12 +1756,12 @@ export default function EditorPanel() {
     // Set indentation handler (from StatusBar indentation selector)
     const setIndentHandler = (e: Event) => {
       const detail = (e as CustomEvent).detail
-      if (detail && editorRef.current) {
+      if (detail) {
         const { useSpaces, size } = detail as { useSpaces: boolean; size: number }
         // Model options only: editor.updateOptions({ tabSize }) writes Monaco's
         // global setting, which re-detects indentation in every open model and
         // is reset to the configured value on the next render.
-        editorRef.current.getModel()?.updateOptions({
+        targetPaneEditor()?.getModel()?.updateOptions({
           tabSize: size,
           insertSpaces: useSpaces,
         })
@@ -1711,19 +1771,19 @@ export default function EditorPanel() {
     // Set EOL handler (from StatusBar EOL selector)
     const setEolHandler = (e: Event) => {
       const detail = (e as CustomEvent).detail
-      if (detail && editorRef.current && monacoRef.current) {
+      if (detail && monacoRef.current) {
         const eolValue = detail.eol === 'CRLF'
           ? monacoRef.current.editor.EndOfLineSequence.CRLF
           : monacoRef.current.editor.EndOfLineSequence.LF
-        editorRef.current.getModel()?.pushEOL(eolValue)
+        targetPaneEditor()?.getModel()?.pushEOL(eolValue)
       }
     }
 
     // Insert at cursor handler (from ChatPanel "Insert at Cursor" button)
     const insertAtCursorHandler = (e: Event) => {
       const detail = (e as CustomEvent).detail
-      if (detail?.code && editorRef.current) {
-        const editor = editorRef.current
+      const editor = targetPaneEditor()
+      if (detail?.code && editor) {
         const position = editor.getPosition()
         if (position) {
           editor.executeEdits('insert-from-chat', [{
@@ -1778,7 +1838,7 @@ export default function EditorPanel() {
       window.removeEventListener('orion:editor-config', editorConfigHandler)
       window.removeEventListener('orion:toggle-timeline', toggleTimelineHandler)
     }
-  }, [activeFilePath, closeFile, closeAllFiles, addToast, saveFocusedPane])
+  }, [activeFilePath, closeFile, closeAllFiles, addToast, saveFocusedPane, getSaveTarget, targetPaneEditor])
 
   const editorOptions: MonacoEditor.IStandaloneEditorConstructionOptions = {
     ...monacoOptionsFor(editorConfig),
@@ -2157,6 +2217,7 @@ export default function EditorPanel() {
                 setDiffDiskContent(disk.content)
                 setDiffOriginalPath(activeFile.path)
                 setDiffModifiedPath(activeFile.path)
+                setDiffOpenedOn(activeFile.path)
                 setDiffEditorMode(true)
               } catch (err) {
                 addToast({ type: 'error', message: `Failed to read ${activeFile.name} from disk: ${ipcErrorMessage(err)}` })
@@ -2179,7 +2240,71 @@ export default function EditorPanel() {
         </div>
       )}
 
-      <div ref={splitContainerRef} className="flex-1 overflow-hidden" style={{ display: 'flex', flexDirection: splitMode === 'vertical' ? 'column' : 'row' }}>
+      <div ref={splitContainerRef} className="flex-1 overflow-hidden" style={{ position: 'relative', display: 'flex', flexDirection: splitMode === 'vertical' ? 'column' : 'row' }}>
+        {/* Go to Line Overlay, over both panes: it acts on the one used last */}
+        {goToLineOpen && activeFile && !diffEditorMode && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              zIndex: 50,
+              display: 'flex',
+              justifyContent: 'center',
+              paddingTop: 60,
+            }}
+            onClick={() => setGoToLineOpen(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: 340,
+                background: 'var(--bg-secondary)',
+                border: '1px solid var(--border)',
+                borderRadius: 8,
+                boxShadow: '0 8px 32px rgba(0,0,0,0.5)',
+                padding: 4,
+                height: 'fit-content',
+              }}
+            >
+              <input
+                autoFocus
+                type="text"
+                value={goToLineValue}
+                onChange={(e) => setGoToLineValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setGoToLineOpen(false)
+                  }
+                  if (e.key === 'Enter') {
+                    const lineNum = parseInt(goToLineValue, 10)
+                    const editor = targetPaneEditor()
+                    if (editor && lineNum > 0) {
+                      editor.revealLineInCenter(lineNum)
+                      editor.setPosition({ lineNumber: lineNum, column: 1 })
+                      editor.focus()
+                    }
+                    setGoToLineOpen(false)
+                  }
+                }}
+                placeholder={`Go to Line (1-${targetPaneEditor()?.getModel()?.getLineCount() || '...'})`}
+                style={{
+                  width: '100%',
+                  padding: '8px 12px',
+                  background: 'var(--bg-primary)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 6,
+                  color: 'var(--text-primary)',
+                  fontSize: 13,
+                  outline: 'none',
+                  boxSizing: 'border-box',
+                }}
+              />
+            </div>
+          </div>
+        )}
         {activeFile ? (
           <>
             {/* Diff editor mode */}
@@ -2259,7 +2384,7 @@ export default function EditorPanel() {
                     flexDirection: 'column',
                     borderTop: splitMode !== 'single' && activePane === 1 ? '2px solid var(--accent)' : '2px solid transparent',
                   }}
-                  onClick={() => setActivePane(1)}
+                  onClick={() => activatePane(1)}
                 >
                   {/* Group 1 header (only shown when split) */}
                   {splitMode !== 'single' && (
@@ -2286,14 +2411,22 @@ export default function EditorPanel() {
                     </div>
                   )}
                   {isImageFile(activeFile.path) ? (
-                    <ImagePreview filePath={activeFile.path} />
+                    <ErrorBoundary inline resetKey={activeFile.path}>
+                      <ImagePreview filePath={activeFile.path} />
+                    </ErrorBoundary>
                   ) : csvTableView && (activeFile.path?.endsWith('.csv') || activeFile.path?.endsWith('.tsv')) ? (
                     <div style={{ flex: 1, overflow: 'hidden' }}>
-                      <CsvTableViewer content={activeFile.content || ''} isTsv={activeFile.path?.endsWith('.tsv')} />
+                      {/* Keyed by file: sorting, widths and page belong to one table. */}
+                      <ErrorBoundary inline resetKey={activeFile}>
+                        <CsvTableViewer key={activeFile.path} content={activeFile.content || ''} isTsv={activeFile.path?.endsWith('.tsv')} />
+                      </ErrorBoundary>
                     </div>
                   ) : jsonTreeView && activeFile?.path?.endsWith('.json') ? (
                     <div style={{ flex: 1, overflow: 'hidden' }}>
-                      <JsonTreeViewer content={activeFile.content || ''} onChange={handleChange} />
+                      {/* Keyed by file: a value being edited here was written into the next file shown. */}
+                      <ErrorBoundary inline resetKey={activeFile}>
+                        <JsonTreeViewer key={activeFile.path} content={activeFile.content || ''} onChange={handleChange} />
+                      </ErrorBoundary>
                     </div>
                   ) : (
                     <>
@@ -2339,84 +2472,24 @@ export default function EditorPanel() {
                           language={activeFile?.language}
                         />
                       )}
-                      {/* Go to Line Overlay */}
-                      {goToLineOpen && (
-                        <div
-                          style={{
-                            position: 'absolute',
-                            top: 0,
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            zIndex: 50,
-                            display: 'flex',
-                            justifyContent: 'center',
-                            paddingTop: 60,
-                          }}
-                          onClick={() => setGoToLineOpen(false)}
-                        >
-                          <div
-                            onClick={(e) => e.stopPropagation()}
-                            style={{
-                              width: 340,
-                              background: 'var(--bg-secondary)',
-                              border: '1px solid var(--border)',
-                              borderRadius: 8,
-                              boxShadow: '0 8px 32px rgba(0,0,0,0.5)',
-                              padding: 4,
-                              height: 'fit-content',
-                            }}
-                          >
-                            <input
-                              autoFocus
-                              type="text"
-                              value={goToLineValue}
-                              onChange={(e) => setGoToLineValue(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Escape') {
-                                  setGoToLineOpen(false)
-                                }
-                                if (e.key === 'Enter') {
-                                  const lineNum = parseInt(goToLineValue, 10)
-                                  if (editorRef.current && lineNum > 0) {
-                                    editorRef.current.revealLineInCenter(lineNum)
-                                    editorRef.current.setPosition({ lineNumber: lineNum, column: 1 })
-                                    editorRef.current.focus()
-                                  }
-                                  setGoToLineOpen(false)
-                                }
-                              }}
-                              placeholder={`Go to Line (1-${editorRef.current?.getModel()?.getLineCount() || '...'})`}
-                              style={{
-                                width: '100%',
-                                padding: '8px 12px',
-                                background: 'var(--bg-primary)',
-                                border: '1px solid var(--border)',
-                                borderRadius: 6,
-                                color: 'var(--text-primary)',
-                                fontSize: 13,
-                                outline: 'none',
-                                boxSizing: 'border-box',
-                              }}
-                            />
-                          </div>
-                        </div>
-                      )}
                       </div>
                       {/* Markdown Preview Pane */}
                       {markdownPreview && activeFile?.language === 'markdown' && (
                         <>
                           <div style={{ width: 1, background: 'var(--border)', flexShrink: 0 }} />
                           <div style={{ flex: 1, overflow: 'hidden' }}>
-                            <MarkdownPreview
-                              content={activeFile.content || ''}
-                              filePath={needsSaveLocation(activeFile.path) ? undefined : activeFile.path}
-                              onNavigate={(href) => {
-                                // Relative links open the file they name; untitled buffers have no folder.
-                                const target = needsSaveLocation(activeFile.path) ? null : resolveMarkdownLink(activeFile.path, href)
-                                if (target) void openFileInEditor(target)
-                              }}
-                            />
+                            {/* A preview that fails is tried again on the next edit; the editor beside it stays. */}
+                            <ErrorBoundary inline resetKey={activeFile}>
+                              <MarkdownPreview
+                                content={activeFile.content || ''}
+                                filePath={needsSaveLocation(activeFile.path) ? undefined : activeFile.path}
+                                onNavigate={(href) => {
+                                  // Relative links open the file they name; untitled buffers have no folder.
+                                  const target = needsSaveLocation(activeFile.path) ? null : resolveMarkdownLink(activeFile.path, href)
+                                  if (target) void openFileInEditor(target)
+                                }}
+                              />
+                            </ErrorBoundary>
                           </div>
                         </>
                       )}
@@ -2518,7 +2591,7 @@ export default function EditorPanel() {
                         flexDirection: 'column',
                         borderTop: activePane === 2 ? '2px solid var(--accent)' : '2px solid transparent',
                       }}
-                      onClick={() => setActivePane(2)}
+                      onClick={() => activatePane(2)}
                       onDragOver={(e) => {
                         e.preventDefault()
                         e.dataTransfer.dropEffect = 'move'
@@ -2606,15 +2679,12 @@ export default function EditorPanel() {
                           language={splitFile.language}
                           value={splitFile.content}
                           keepCurrentModel
-                          onChange={(val) => {
-                            if (splitFilePath && val !== undefined) {
-                              updateFileContent(splitFilePath, val)
-                              scheduleAutoSave(splitFilePath, val)
-                            }
-                          }}
+                          onChange={(value, event) => handleBufferChange(splitFilePath, value, event?.isEolChange)}
                           onMount={(editor, monaco) => {
                             syncModelWithBuffer(editor)
                             splitEditorRef.current = editor
+                            editor.onDidFocusEditorWidget(() => activatePane(2))
+                            reportToStatusBar(editor)
                             registerEmmetWrapAction(editor, monaco)
                           }}
                           options={{

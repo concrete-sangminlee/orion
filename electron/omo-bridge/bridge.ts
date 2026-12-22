@@ -1,7 +1,7 @@
 import type { OmoBridgeMessage, OmoEvent } from './protocol'
 import type { Agent } from '../../shared/types'
 import { PrivacyBlockedError } from '../privacy/gate'
-import { ASSISTANT_AGENT_ID, callAI, callAIStreaming, canRespond, checkOllama, ollamaLacksLocalModel, setCustomPrompts, type ChatMessage } from './ai-client'
+import { ASSISTANT_AGENT_ID, callAI, callAIStreaming, canRespond, checkOllama, ollamaLacksLocalModel, refreshOllama, setCustomPrompts, type ChatMessage } from './ai-client'
 
 let messageHandler: ((event: OmoEvent) => void) | null = null
 let apiKeys: Record<string, string> = {}
@@ -26,11 +26,11 @@ Ollama를 실행한 뒤 메시지를 다시 보내면 자동으로 감지됩니�
 
 또는 Settings(⚙️)에서 API 키를 입력할 수도 있습니다.`
 
-const NO_LOCAL_MODEL_TEXT = `**Ollama에 이 컴퓨터에서 실행되는 모델이 없습니다.**
+const NO_LOCAL_MODEL_TEXT = `**Ollama에 이 컴퓨터에서 실행되는 대화용 모델이 없습니다.**
 
 터미널에서 \`ollama pull llama3.2\` 를 실행한 뒤 메시지를 다시 보내세요.
 
-이름이 \`-cloud\`로 끝나는 모델은 내용을 ollama.com으로 보내므로 자동으로 선택하지 않습니다. 클라우드 AI를 쓰려면 Settings(⚙️)에서 API 키를 입력하세요.`
+이름이 \`-cloud\`로 끝나는 모델은 내용을 ollama.com으로 보내므로 자동으로 선택하지 않습니다. 임베딩 모델(예: \`nomic-embed-text\`)은 대화에 답할 수 없습니다. 클라우드 AI를 쓰려면 Settings(⚙️)에서 API 키를 입력하세요.`
 
 function emit(event: OmoEvent) {
   try { messageHandler?.(event) } catch (err) { console.error('[OMO] emit error:', err) }
@@ -84,11 +84,9 @@ async function handleWithAI({ message, model, requestId, history, systemPrompt }
   try {
     log(`Received: "${message.slice(0, 80)}"`, 'info')
 
-    if (!canRespond(model, apiKeys)) {
-      // Ollama may have been started since the last probe; check again before saying it is not running.
-      emit({ type: 'ollama-status', payload: await checkOllama() })
-      signal.throwIfAborted()
-    }
+    // Ollama may have been started, or its models changed, since the last probe.
+    await refreshOllama(model, apiKeys, (payload) => emit({ type: 'ollama-status', payload }))
+    signal.throwIfAborted()
     if (!canRespond(model, apiKeys)) {
       chatResponse(requestId, ollamaLacksLocalModel() ? NO_LOCAL_MODEL_TEXT : NO_PROVIDER_TEXT, 'System', 'System')
       return

@@ -15,7 +15,7 @@
  */
 import type { InlineCompletionRequest, InlineCompletionResult } from '../../shared/ipc-contract'
 import { headAtBoundary, tailAtBoundary } from '../../shared/pii'
-import { localOllamaModels } from './ollama-models'
+import { localChatModels } from './ollama-models'
 import { PrivacyBlockedError, getPrivacyGate, type PrivacyGate } from '../privacy/gate'
 
 /** The cloud model for inline completion; chosen by the user in Settings. */
@@ -163,7 +163,7 @@ export function createInlineCompleter(deps: InlineCompleterDeps): InlineComplete
   let inFlight: AbortController | null = null
   let ollamaTags: { at: number; models: string[]; running: boolean } | null = null
 
-  /** The models Ollama runs on this machine; its cloud models are left out, as nobody chose to send code there. */
+  /** The models that can answer on this machine; cloud models are left out, as nobody chose to send code there. */
   async function installedOllamaModels(signal: AbortSignal): Promise<{ models: string[]; running: boolean }> {
     if (ollamaTags && now() - ollamaTags.at < OLLAMA_TAGS_TTL_MS) return ollamaTags
     let models: string[] = []
@@ -171,7 +171,7 @@ export function createInlineCompleter(deps: InlineCompleterDeps): InlineComplete
     try {
       const response = await deps.fetch(`${host}/api/tags`, { signal })
       if (response.ok) {
-        models = localOllamaModels(await response.json())
+        models = localChatModels(await response.json())
         running = true
       }
     } catch (err) {
@@ -197,7 +197,7 @@ export function createInlineCompleter(deps: InlineCompleterDeps): InlineComplete
   async function completeWithOllama(request: InlineCompletionRequest, signal: AbortSignal): Promise<InlineCompletionResult> {
     const { models, running } = await installedOllamaModels(signal)
     const model = pickOllamaModel(models)
-    if (!model) return { text: '', reason: running ? 'Ollama has no local model installed' : 'Ollama is not running' }
+    if (!model) return { text: '', reason: running ? 'Ollama has no local model installed that can write text' : 'Ollama is not running' }
     const options = { temperature: 0.2, num_predict: request.maxTokens }
     // OLLAMA_HOST can name another machine; the gate passes loopback hosts through unchanged.
     // The text around the caret is masked as one, so an identifier the caret splits is still found.

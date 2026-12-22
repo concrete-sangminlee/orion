@@ -1,9 +1,10 @@
 import type Anthropic from '@anthropic-ai/sdk'
 import type { OmoEvent } from './protocol'
 import type { AiFeature } from '../../shared/privacy'
+import { headWithoutCutIdentifier } from '../../shared/pii'
 import { INTERRUPTED_NOTICE, TRUNCATED_NOTICE } from '../../shared/markdown-fences'
 import { ollamaRoot } from '../ai/ollama-host'
-import { localOllamaModels } from '../ai/ollama-models'
+import { localChatModels } from '../ai/ollama-models'
 import { getPrivacyGate } from '../privacy/gate'
 
 type EventHandler = ((event: OmoEvent) => void) | null
@@ -37,6 +38,13 @@ export const OLLAMA_BASE_URL = 'http://localhost:11434/v1'
 export const NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1'
 /** Moonshot AI (Kimi) OpenAI-compatible endpoint, international region. */
 export const MOONSHOT_BASE_URL = 'https://api.moonshot.ai/v1'
+/**
+ * The providers' own endpoints. Always passed to the SDKs: without one they
+ * read ANTHROPIC_BASE_URL and OPENAI_BASE_URL, and a shell that sets those for
+ * another tool had the keys saved in Settings sent to that tool's server.
+ */
+export const ANTHROPIC_BASE_URL = 'https://api.anthropic.com'
+export const OPENAI_BASE_URL = 'https://api.openai.com/v1'
 /** Google Gemini API OpenAI-compatibility endpoint. */
 export const GEMINI_OPENAI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/'
 
@@ -133,6 +141,11 @@ export interface CallOptions {
   feature?: AiFeature
 }
 
+/** Client options for a key saved in Settings; `authToken: null` keeps ANTHROPIC_AUTH_TOKEN out of it. */
+export function anthropicClientOptions(apiKey: string) {
+  return { apiKey, authToken: null, baseURL: ANTHROPIC_BASE_URL }
+}
+
 function toAnthropicRequest(config: AIConfig, messages: ChatMessage[]): Anthropic.MessageCreateParamsNonStreaming {
   return {
     model: config.model,
@@ -145,7 +158,7 @@ function toAnthropicRequest(config: AIConfig, messages: ChatMessage[]): Anthropi
 // Call Anthropic API; streams through onChunk when it is given
 async function callAnthropic(config: AIConfig, messages: ChatMessage[], handler: EventHandler, onChunk?: OnChunk, signal?: AbortSignal): Promise<ProviderReply> {
   const AnthropicSDK = (await import('@anthropic-ai/sdk')).default
-  const client = new AnthropicSDK({ apiKey: config.apiKey })
+  const client = new AnthropicSDK(anthropicClientOptions(config.apiKey))
   const request = toAnthropicRequest(config, messages)
 
   if (!onChunk) {
@@ -179,7 +192,12 @@ function outputTokenLimit(config: AIConfig): { max_tokens?: number; max_completi
 // Call OpenAI-compatible API (OpenAI, Moonshot, Gemini, NVIDIA NIM, Ollama); streams through onChunk when it is given
 async function callOpenAICompat(config: AIConfig, messages: ChatMessage[], handler: EventHandler, onChunk?: OnChunk, signal?: AbortSignal): Promise<ProviderReply> {
   const OpenAI = (await import('openai')).default
-  const client = new OpenAI({ apiKey: config.apiKey, ...(config.baseURL ? { baseURL: config.baseURL } : {}) })
+  const client = new OpenAI({
+    apiKey: config.apiKey,
+    baseURL: config.baseURL ?? OPENAI_BASE_URL,
+    // The SDK adds OPENAI_ORG_ID and OPENAI_PROJECT_ID to every request; they are no other provider's business.
+    ...(config.provider !== 'openai' && { organization: null, project: null }),
+  })
 
   const label = config.provider === 'ollama' ? 'Ollama (local)' : config.provider === 'nvidia' ? `NVIDIA NIM (${config.model})` : config.provider
   const request = {
@@ -233,8 +251,8 @@ export async function checkOllama(): Promise<{ available: boolean; models: strin
         res.on('end', () => {
           try {
             const json = JSON.parse(data)
-            // Cloud models are left out: picked here, they would send the chat to ollama.com unasked.
-            const models = localOllamaModels(json)
+            // Embedding models cannot chat; cloud models, picked here, would send the chat to ollama.com unasked.
+            const models = localChatModels(json)
             ollamaAvailable = true
             ollamaModels = models
             console.log('[AI Client] Ollama available, models:', models)
@@ -261,7 +279,30 @@ export async function checkOllama(): Promise<{ available: boolean; models: strin
   }
 }
 
-/** Ollama runs, but has no model that answers on this machine (none at all, or only cloud ones). */
+/** How long a turn waits for a fresh model list when it already has one. */
+const OLLAMA_REFRESH_WAIT_MS = 300
+
+/**
+ * Probe Ollama before a request it will answer: its models change while the
+ * app runs (`ollama pull`, `ollama rm`), and calling a removed one failed
+ * until a restart. With an earlier list to go by, a slow server does not hold
+ * the request up; the answer then counts from the next one. `onStatus` gets
+ * the answer whenever it comes.
+ */
+export async function refreshOllama(
+  selectedModel: string,
+  apiKeys: Record<string, string>,
+  onStatus: (status: { available: boolean; models: string[] }) => void = () => {},
+): Promise<void> {
+  if (selectedModel !== 'Ollama' && hasApiKey(selectedModel, apiKeys)) return
+  const probe = checkOllama().then(onStatus)
+  if (!hasApiKey('Ollama', apiKeys)) return probe
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([probe, new Promise<void>((resolve) => { timer = setTimeout(resolve, OLLAMA_REFRESH_WAIT_MS) })])
+  clearTimeout(timer)
+}
+
+/** Ollama runs, but has no model that can chat on this machine (none at all, or only cloud or embedding ones). */
 export function ollamaLacksLocalModel(): boolean {
   return ollamaAvailable === true && ollamaModels.length === 0
 }
@@ -377,7 +418,7 @@ function prepareCall(
 
   let systemPrompt = customSystemPrompt || DEFAULT_SYSTEM_PROMPT
   if (typeof extraSystemPrompt === 'string' && extraSystemPrompt.trim()) {
-    systemPrompt += `\n\n${extraSystemPrompt.slice(0, MAX_REQUEST_SYSTEM_PROMPT_CHARS)}`
+    systemPrompt += `\n\n${headWithoutCutIdentifier(extraSystemPrompt, MAX_REQUEST_SYSTEM_PROMPT_CHARS)}`
   }
 
   return {
@@ -494,8 +535,7 @@ export async function completeAI(
   handler: EventHandler,
   options?: CallOptions,
 ): Promise<AICompletion | null> {
-  // The chat probes Ollama before it answers; an edit may be the first request, or come after Ollama started.
-  if (!canRespond(selectedModel, apiKeys)) await checkOllama()
+  await refreshOllama(selectedModel, apiKeys)
   options?.signal?.throwIfAborted()
   if (!canRespond(selectedModel, apiKeys)) return null
   const result = await runCall(selectedModel, message, apiKeys, handler, undefined, options)

@@ -379,4 +379,18 @@ describe('EditorPanel inline AI edits', () => {
     expect(screen.getByText('Edit with AI')).toBeTruthy()
     expect(aiEdit).not.toHaveBeenCalled()
   })
+
+  it('says so instead of editing the first pane while the second is in use', async () => {
+    openFiles([file('/w/a.ts', 'let x = 1\n'), file('/w/b.ts', 'let y = 2\n')])
+    await renderPanel()
+    await act(async () => { window.dispatchEvent(new Event('orion:split-editor-right')) })
+    await act(async () => { fireEvent.click(screen.getByText('Group 2')) })
+
+    await act(async () => { window.dispatchEvent(new Event('orion:inline-edit')) })
+    expect(screen.queryByText('Edit with AI')).toBeNull()
+
+    await act(async () => { fireEvent.click(screen.getByText('Group 1')) })
+    await act(async () => { window.dispatchEvent(new Event('orion:inline-edit')) })
+    expect(screen.getByText('Edit with AI')).toBeTruthy()
+  })
 })

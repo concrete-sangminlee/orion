@@ -17,6 +17,7 @@ import {
   isGitRepo,
   hasCommits,
   runGitCommand,
+  checkGitRef,
   getCurrentDirectoryContext,
   loadProjectContext,
 } from '../utils.js';
@@ -58,35 +59,53 @@ export interface DiffOptions {
 
 // ─── Diff Retrieval ─────────────────────────────────────────────────────────
 
+/**
+ * The diff as parseDiffStats reads it, whatever the user's git config says:
+ * diff.mnemonicPrefix, diff.noprefix, diff.external, color.ui=always and the
+ * default quoting of non-ASCII names all change the format.
+ */
+function gitDiff(...args: string[]): string {
+  return runGitCommand(
+    '-c', 'core.quotePath=false',
+    'diff', '--no-ext-diff', '--no-color', '--src-prefix=a/', '--dst-prefix=b/',
+    ...args,
+  );
+}
+
+/** Files git does not track yet: no `git diff` shows them. */
+function untrackedFiles(): string[] {
+  return runGitCommand('ls-files', '--others', '--exclude-standard', '--full-name', '-z', ':/').split('\0').filter(Boolean);
+}
+
 function getDiff(options: DiffOptions): { diff: string; description: string } {
   if (options.staged) {
-    const diff = runGitCommand('diff', '--cached');
+    const diff = gitDiff('--cached');
     return { diff, description: 'staged changes' };
   }
 
   if (options.ref) {
-    const ref = options.ref;
+    const ref = checkGitRef(options.ref);
 
     // Handle HEAD~N pattern
     if (/^HEAD~\d+$/.test(ref)) {
-      const diff = runGitCommand('diff', `${ref}..HEAD`);
+      const diff = gitDiff(`${ref}..HEAD`);
       const n = ref.replace('HEAD~', '');
       return { diff, description: `last ${n} commit${parseInt(n) > 1 ? 's' : ''}` };
     }
 
     // Handle branch..branch or commit..commit
     if (ref.includes('..')) {
-      const diff = runGitCommand('diff', ref);
+      const diff = gitDiff(ref);
       return { diff, description: `diff ${ref}` };
     }
 
     // Handle single commit ref
-    const diff = runGitCommand('diff', `${ref}..HEAD`);
+    const diff = gitDiff(`${ref}..HEAD`);
     return { diff, description: `changes since ${ref}` };
   }
 
   // Default: uncommitted changes (both staged + unstaged)
-  const diff = runGitCommand('diff', 'HEAD');
+  const diff = gitDiff('HEAD');
   return { diff, description: 'uncommitted changes' };
 }
 
@@ -99,23 +118,24 @@ interface DiffStats {
   files: string[];
 }
 
-function parseDiffStats(diff: string): DiffStats {
+export function parseDiffStats(diff: string): DiffStats {
   const files = new Set<string>();
   let insertions = 0;
   let deletions = 0;
 
   const lines = diff.split('\n');
+  let inHunk = false; // the ---/+++ file header comes before the first @@
   for (const line of lines) {
-    // Parse file headers
-    const fileMatch = line.match(/^diff --git a\/(.+) b\/(.+)$/);
+    // Parse file headers. git still quotes a name that holds a quote or a control character.
+    const fileMatch = line.match(/^diff --git (?:a\/.+|"a\/.+") (?:b\/(.+)|"b\/(.+)")$/);
     if (fileMatch) {
-      files.add(fileMatch[2]);
-    }
-
-    // Count insertions/deletions (lines starting with + or - but not file headers)
-    if (line.startsWith('+') && !line.startsWith('+++')) {
+      files.add(fileMatch[1] ?? fileMatch[2]);
+      inHunk = false;
+    } else if (line.startsWith('@@')) {
+      inHunk = true;
+    } else if (inHunk && line.startsWith('+')) {
       insertions++;
-    } else if (line.startsWith('-') && !line.startsWith('---')) {
+    } else if (inHunk && line.startsWith('-')) {
       deletions++;
     }
   }
@@ -163,6 +183,12 @@ function flushMarkdown(lines: string[]): void {
   lines.length = 0;
 }
 
+function printUntracked(files: string[]): void {
+  const names = files.slice(0, 10).join(', ') + (files.length > 10 ? `, and ${files.length - 10} more` : '');
+  console.log(`  ${palette.yellow(`! Not reviewed, because git does not track ${files.length === 1 ? 'it' : 'them'} yet: ${names}`)}`);
+  console.log(`  ${palette.dim('Run `git add` on new files, then `orion diff` again.')}`);
+}
+
 // ─── Command Entry Point ────────────────────────────────────────────────────
 
 export async function diffCommand(ref?: string, options: Omit<DiffOptions, 'ref'> = {}): Promise<void> {
@@ -206,11 +232,19 @@ export async function diffCommand(ref?: string, options: Omit<DiffOptions, 'ref'
     process.exit(1);
   }
 
+  // Only the default mode is about the working tree.
+  const untracked = !diffOptions.staged && !diffOptions.ref ? untrackedFiles() : [];
+
   if (!diff || !diff.trim()) {
     spinner.fail(palette.red('No changes found'));
     console.log();
     if (diffOptions.staged) {
       console.log(`  ${palette.dim('No staged changes. Stage files with `git add` first.')}`);
+    } else if (diffOptions.ref) {
+      console.log(`  ${palette.dim(`No differences for ${diffOptions.ref}.`)}`);
+    } else if (untracked.length > 0) {
+      console.log(`  ${palette.dim('No changes to tracked files.')}`);
+      printUntracked(untracked);
     } else {
       console.log(`  ${palette.dim('Working tree is clean. Nothing to review.')}`);
     }
@@ -237,6 +271,7 @@ export async function diffCommand(ref?: string, options: Omit<DiffOptions, 'ref'
   if (stats.files.length > 20) {
     console.log(`  ${palette.dim(`  ...and ${stats.files.length - 20} more`)}`);
   }
+  if (untracked.length > 0) printUntracked(untracked);
   console.log();
   console.log(divider());
   console.log();

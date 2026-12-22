@@ -363,24 +363,7 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
       const dir = path.dirname(safeSrcPath)
       const ext = path.extname(safeSrcPath)
       const base = path.basename(safeSrcPath, ext)
-      let copyPath = path.join(dir, `${base} (copy)${ext}`)
-      // Avoid collisions
-      let counter = 2
-      while (true) {
-        try {
-          await fs.access(copyPath)
-          copyPath = path.join(dir, `${base} (copy ${counter})${ext}`)
-          counter++
-        } catch {
-          break // path doesn't exist, safe to use
-        }
-      }
-      const stat = await fs.stat(safeSrcPath)
-      if (stat.isDirectory()) {
-        await copyDir(safeSrcPath, copyPath)
-      } else {
-        await fs.copyFile(safeSrcPath, copyPath)
-      }
+      const copyPath = await copyToFreeName(safeSrcPath, (n) => path.join(dir, `${base} (copy${n > 1 ? ` ${n}` : ''})${ext}`))
       return { success: true, newPath: copyPath }
     } catch (err: any) {
       return { success: false, error: err.message }
@@ -411,20 +394,8 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
       const safeSrcPath = isGrantedWorkspaceRoot(srcPath) ? path.resolve(srcPath) : await resolveEditableFilePath(srcPath)
       const safeDestDir = await resolveActiveWorkspacePath(destDir, 'destination directory')
       const fileName = path.basename(safeSrcPath)
-      let destPath = path.join(safeDestDir, fileName)
-      // Avoid overwriting: if destination exists, add a suffix
-      let counter = 1
       const ext = path.extname(fileName)
       const base = path.basename(fileName, ext)
-      while (true) {
-        try {
-          await fs.access(destPath)
-          counter++
-          destPath = path.join(safeDestDir, `${base} (${counter})${ext}`)
-        } catch {
-          break // path doesn't exist, safe to use
-        }
-      }
       const stat = await fs.stat(safeSrcPath)
       if (stat.isDirectory()) {
         // A folder copied into itself would find each new copy while reading
@@ -435,11 +406,10 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
         if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
           return { success: false, error: `Cannot copy "${fileName}" into itself` }
         }
-        await copyDir(safeSrcPath, destPath)
-      } else {
-        await fs.mkdir(safeDestDir, { recursive: true })
-        await fs.copyFile(safeSrcPath, destPath)
       }
+      await fs.mkdir(safeDestDir, { recursive: true })
+      // Never overwrites: a name that is taken gets a suffix.
+      const destPath = await copyToFreeName(safeSrcPath, (n) => path.join(safeDestDir, n > 1 ? `${base} (${n})${ext}` : fileName))
       return { success: true, newPath: destPath }
     } catch (err: any) {
       return { success: false, error: err.message }
@@ -467,9 +437,32 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
   })
 }
 
-/** Recursively copy a directory */
+/**
+ * Copy a file or folder to the first of `nameFor(1)`, `nameFor(2)`, … that is
+ * free, and return it. A dangling symlink takes its name too: it looks missing
+ * to `fs.access`, and the copy written through it landed wherever the link
+ * points, outside the workspace (a cloned repository can hold such a link).
+ */
+async function copyToFreeName(src: string, nameFor: (n: number) => string): Promise<string> {
+  const isFolder = (await fs.stat(src)).isDirectory()
+  for (let n = 1; ; n++) {
+    const dest = nameFor(n)
+    const taken = await fs.lstat(dest).then(() => true, (err) => (err.code === 'ENOENT' ? false : Promise.reject(err)))
+    if (taken) continue
+    try {
+      if (isFolder) await copyDir(src, dest)
+      else await fs.copyFile(src, dest, fs.constants.COPYFILE_EXCL)
+      return dest
+    } catch (err: any) {
+      // Taken since the check; `path` tells it from a clash inside the folder.
+      if (err?.code !== 'EEXIST' || (err.dest ?? err.path) !== dest) throw err
+    }
+  }
+}
+
+/** Recursively copy a directory to a path that does not exist yet. */
 async function copyDir(src: string, dest: string) {
-  await fs.mkdir(dest, { recursive: true })
+  await fs.mkdir(dest)
   const entries = await fs.readdir(src, { withFileTypes: true })
   for (const entry of entries) {
     const srcChild = path.join(src, entry.name)
@@ -485,7 +478,7 @@ async function copyDir(src: string, dest: string) {
       if (toFolder && process.platform === 'win32') await fs.symlink(path.resolve(src, target), destChild, 'junction')
       else await fs.symlink(target, destChild, toFolder ? 'dir' : 'file')
     } else {
-      await fs.copyFile(srcChild, destChild)
+      await fs.copyFile(srcChild, destChild, fs.constants.COPYFILE_EXCL)
     }
   }
 }

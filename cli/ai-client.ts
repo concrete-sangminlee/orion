@@ -48,6 +48,8 @@ interface ProviderConfig {
   model: string;
   apiKey?: string;
   baseUrl?: string;
+  /** Ollama only: the server forwards this model's requests to another host, or that is unknown. */
+  remote?: boolean;
   maxTokens: number;
   temperature: number;
 }
@@ -171,16 +173,47 @@ export function listAvailableModels(): string[] {
 
 // ─── Ollama Detection ────────────────────────────────────────────────────────
 
-async function isOllamaAvailable(host: string = 'http://localhost:11434'): Promise<boolean> {
+/** The model list of a running Ollama (null when its reply is unusable), or false when none answers. */
+async function probeOllama(host: string = 'http://localhost:11434'): Promise<{ tags: unknown } | false> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2000);
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 2000);
     const response = await fetch(`${host}/api/tags`, { signal: controller.signal });
-    clearTimeout(timeout);
-    return response.ok;
+    if (!response.ok) return false;
+    return { tags: await response.json().catch(() => null) };
   } catch {
     return false;
+  } finally {
+    clearTimeout(timeout);
   }
+}
+
+/** `registry.ollama.ai/library/x`, `library/x` and `x` name the same model as `x:latest`. */
+function canonicalOllamaName(name: string): string {
+  const short = name.trim().toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/^registry\.ollama\.ai\//, '')
+    .replace(/^library\//, '');
+  return /:[^/]*$/.test(short) ? short : `${short}:latest`;
+}
+
+/**
+ * Whether Ollama forwards `model` to another host (ollama.com). A copy of a
+ * cloud model (`ollama cp gpt-oss:120b-cloud mine`) has any name, so only the
+ * `/api/tags` reply tells.
+ *
+ * Without a usable reply this says yes: the text is then masked as for any
+ * cloud model (or refused under "block"), which costs a local model little,
+ * while a wrong no would send client data out as it is. A model missing from a
+ * usable list is not remote: Ollama answers "not found" itself.
+ */
+export function isForwardedOllamaModel(tags: unknown, model: string): boolean {
+  const models = (tags as { models?: unknown } | null)?.models;
+  if (!Array.isArray(models)) return true;
+  const wanted = canonicalOllamaName(model);
+  return (models as Array<{ name?: unknown; model?: unknown; remote_host?: unknown; remote_model?: unknown } | null>)
+    .some(tag => !!(tag?.remote_host || tag?.remote_model)
+      && [tag.name, tag.model].some(name => typeof name === 'string' && canonicalOllamaName(name) === wanted));
 }
 
 // ─── Available Providers ─────────────────────────────────────────────────────
@@ -197,7 +230,7 @@ export async function getAvailableProviders(): Promise<AvailableProvider[]> {
   const anthropicKey = process.env.ANTHROPIC_API_KEY || config.anthropicApiKey;
   const openaiKey = process.env.OPENAI_API_KEY || config.openaiApiKey;
   const ollamaHost = config.ollamaHost || 'http://localhost:11434';
-  const ollamaUp = await isOllamaAvailable(ollamaHost);
+  const ollamaUp = !!(await probeOllama(ollamaHost));
 
   return [
     {
@@ -259,10 +292,12 @@ export async function resolveProviderConfig(overrideProvider?: AIProvider, overr
   }
 
   if (targetProvider === 'ollama') {
-    if (!(await isOllamaAvailable(ollamaHost))) {
+    const ollama = await probeOllama(ollamaHost);
+    if (!ollama) {
       throw new Error(`Ollama is selected, but it is not running at ${ollamaHost}. Start it with \`ollama serve\`, or choose another provider with \`orion config\`.`);
     }
-    return { provider: 'ollama', model: modelFor('ollama'), baseUrl: ollamaHost, maxTokens, temperature };
+    const model = modelFor('ollama');
+    return { provider: 'ollama', model, baseUrl: ollamaHost, remote: isForwardedOllamaModel(ollama.tags, model), maxTokens, temperature };
   }
 
   // No provider chosen: try Anthropic first (best quality), then OpenAI, then Ollama
@@ -272,9 +307,10 @@ export async function resolveProviderConfig(overrideProvider?: AIProvider, overr
   if (openaiKey) {
     return { provider: 'openai', model: overrideModel || DEFAULT_MODELS.openai, apiKey: openaiKey, maxTokens, temperature };
   }
-  const ollamaUp = await isOllamaAvailable(ollamaHost);
-  if (ollamaUp) {
-    return { provider: 'ollama', model: overrideModel || DEFAULT_MODELS.ollama, baseUrl: ollamaHost, maxTokens, temperature };
+  const ollama = await probeOllama(ollamaHost);
+  if (ollama) {
+    const model = overrideModel || DEFAULT_MODELS.ollama;
+    return { provider: 'ollama', model, baseUrl: ollamaHost, remote: isForwardedOllamaModel(ollama.tags, model), maxTokens, temperature };
   }
 
   throw new Error(
@@ -488,12 +524,14 @@ export async function streamChat(
 
   try {
     // The app's client-data protection: cloud providers (and an Ollama host on
-    // another machine) get identifiers masked, or nothing under "block".
+    // another machine, and a model Ollama forwards) get identifiers masked, or
+    // nothing under "block".
     const outbound = getCliPrivacyGate().prepare({
       feature: 'chat',
       provider: `${config.provider} (CLI)`,
       model: config.model,
       endpoint: config.provider === 'ollama' ? (config.baseUrl || 'http://localhost:11434') : config.baseUrl,
+      remote: config.remote,
       texts: messages.map(m => m.content),
     });
     const sent: AIMessage[] = messages.map((m, i) => ({ ...m, content: outbound.texts[i] }));

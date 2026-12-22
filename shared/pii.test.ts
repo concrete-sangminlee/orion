@@ -8,6 +8,7 @@ import {
   isBusinessRegistrationNumber,
   isCorporateRegistrationNumber,
   headAtBoundary,
+  headWithoutCutIdentifier,
   luhnValid,
   maskAroundCaret,
   maskPii,
@@ -234,9 +235,13 @@ describe('performance', () => {
     ['dotted words', 'a.'.repeat(100_000)],
     ['near-emails', 'a@b'.repeat(70_000)],
     ['spaced digits', '1234 '.repeat(40_000)],
+    ['spaced dashes', '010 - 1234 - '.repeat(15_000)],
+    ['spaces', ' '.repeat(200_000)],
+    ['joined digits', '1234567891_'.repeat(18_000)],
+    ['decomposed Hangul', '홍길'.normalize('NFD').repeat(40_000)],
   ])('masks 200K characters of %s quickly', (_name, text) => {
     const started = performance.now()
-    maskPii(text, new PiiVault(), { customTerms: ['홍길동'] })
+    maskPii(text, new PiiVault(), { customTerms: ['홍길동', 'Acme Corp'] })
     expect(performance.now() - started).toBeLessThan(1_000)
   })
 
@@ -262,5 +267,120 @@ describe('identifiers that overlap a custom term', () => {
 
   it('a kind that is off does not hide one that is on', () => {
     expect(maskPii('국민은행 110-12-34567', new PiiVault(), { kinds: new Set(['account']) }).text).toBe('국민은행 [계좌번호-1]')
+  })
+})
+
+describe('identifiers next to an underscore', () => {
+  it.each([
+    ['홍길동_900101-1234567.pdf', '홍길동_[주민등록번호-1].pdf'],
+    ['20241222_900101-1234567_원천징수.pdf', '20241222_[주민등록번호-1]_원천징수.pdf'],
+    ['홍길동_9001011234567_원천징수.pdf', '홍길동_[주민등록번호-1]_원천징수.pdf'],
+    ['연락처_010-1234-5678', '연락처_[전화번호-1]'],
+    ['국민은행 123-45-678901_홍길동', '국민은행 [계좌번호-1]_홍길동'],
+    ['rrn_9001011234567', 'rrn_[주민등록번호-1]'],
+    ['client_9001011234568', 'client_[주민등록번호-1]'],
+  ])('masks %s', (text, masked) => {
+    const vault = new PiiVault()
+    expect(maskPii(text, vault).text).toBe(masked)
+    expect(restorePii(masked, vault)).toBe(text)
+  })
+})
+
+describe('other spellings of a number', () => {
+  it.each([
+    // Hyphens and dashes other than ASCII, as Word, HWP and PDFs write them.
+    ['010\u20131234\u20135678', 'phone'],
+    ['123\u201345\u201367890', 'businessRn'],
+    ['4111\u20131111\u20131111\u20131111', 'card'],
+    ['900101\u20111234567', 'rrn'],
+    ['900101\u22121234567', 'rrn'],
+    ['010 - 1234 - 5678', 'phone'],
+    ['123 - 45 - 67891', 'businessRn'],
+    ['010)1234-5678', 'phone'],
+    ['010)-1234-5678', 'phone'],
+    ['010\u00B71234\u00B75678', 'phone'],
+    ['82-10-1234-5678', 'phone'],
+    ['+82 (0)10-1234-5678', 'phone'],
+    ['+82 (0)2-123-4567', 'phone'],
+  ])('masks %s whole and restores it as written', (value, kind) => {
+    const text = `값: ${value} 끝`
+    expect(kinds(text)).toEqual([`${kind}:${value}`])
+    const vault = new PiiVault()
+    expect(restorePii(maskPii(text, vault).text, vault)).toBe(text)
+  })
+
+  it('finds an account number followed by its bank, on the same line', () => {
+    expect(kinds('110-123-456789 (신한은행)')).toEqual(['account:110-123-456789'])
+    expect(kinds('110-123-456789 (하나)')).toEqual(['account:110-123-456789'])
+    expect(kinds('123-456-789012 KB국민은행 홍길동')).toEqual(['account:123-456-789012'])
+    expect(kinds('110-123-456789 신한 홍길동'.normalize('NFD'))).toEqual(['account:110-123-456789'])
+    expect(findPii('주문 110-123-456789 하나 더')).toEqual([])
+    expect(findPii('주문 110-123-456789\n신한은행')).toEqual([])
+  })
+
+  it('finds a passport number in lower case, or followed by the word', () => {
+    expect(kinds('여권번호: m12345678')).toEqual(['passport:m12345678'])
+    expect(kinds('M12345678 (여권)')).toEqual(['passport:M12345678'])
+  })
+})
+
+describe('source code', () => {
+  it.each([
+    ['epoch milliseconds in a name', 'const ts_1704067200000 = cache_1734861234567'],
+    ['numeric ids in names', 'order_1234567891 + id_4111111111111111 + 1_1234567891'],
+    ['a migration near a banking word', 'create_bank_account.sql\n20241222103000_create_users.sql'],
+    ['subtraction', 'const n = 100 - 10 - 10000; x = 4096 - 1024 - 2048'],
+    ['dates and versions', '2024-12-22T10:30:00.000Z v1.2.3-beta.4 2024_12_22_103000 20.11.1'],
+    ['hashes and UUIDs', 'd41d8cd98f00b204e9800998ecf8427e 123e4567-e89b-12d3-a456-426614174000 sha512-01012345678abcdef'],
+    ['numeric separators', '1_000_000_000_000 0b0101_0101_0101 0x0101_2345_6789'],
+    ['colors and ranges', '#010123 rgba(010, 123, 45) lines 1000-2000-3000'],
+    ['a commit hash away from a passport word', 'commit d12345678'],
+  ])('leaves %s alone', (_name, code) => {
+    expect(findPii(code)).toEqual([])
+  })
+})
+
+describe('custom term spellings', () => {
+  it('finds a term in decomposed Hangul, as macOS names files, and restores it as written', () => {
+    const text = `- /Users/kim/${'김철수'.normalize('NFD')}/신고.xlsx 김철수`
+    const vault = new PiiVault()
+    const masked = maskPii(text, vault, { customTerms: ['김철수'] }).text
+    expect(masked).toBe('- /Users/kim/[지정어-1]/신고.xlsx [지정어-2]')
+    expect(restorePii(masked, vault)).toBe(text)
+    // A term the user pasted decomposed is the same term.
+    expect(kinds('김철수', ['김철수'.normalize('NFD')])).toEqual(['custom:김철수'])
+    // 오리 is not the start of the decomposed 오린.
+    expect(kinds('오린'.normalize('NFD'), ['오리'])).toEqual([])
+  })
+
+  it('finds a term in other letter case only as a whole word', () => {
+    expect(kinds('ACME CORP는 acme corp', ['Acme Corp', 'Acme'])).toEqual(['custom:ACME CORP', 'custom:acme corp'])
+    expect(kinds('exchange handler HAN han_id', ['Han'])).toEqual(['custom:HAN', 'custom:han'])
+    // As typed, it is still found anywhere.
+    expect(kinds('AcmeClient', ['Acme'])).toEqual(['custom:Acme'])
+  })
+
+  it('masks the whole of overlapping terms', () => {
+    expect(kinds('ACME Corp', ['Acme Corp', 'ACME'])).toEqual(['custom:ACME Corp'])
+  })
+})
+
+describe('headWithoutCutIdentifier', () => {
+  it('never ends inside an identifier', () => {
+    const text = `${'가 '.repeat(100)}900101-1234567 ${'가 '.repeat(200)}`
+    for (let max = 195; max < 220; max++) {
+      const head = headWithoutCutIdentifier(text, max)
+      expect(text.startsWith(head)).toBe(true)
+      expect(head.replace('900101-1234567', '')).not.toMatch(/\d/)
+      expect(head.length).toBeGreaterThanOrEqual(200 - 5)
+    }
+  })
+
+  it('prefers a line break or a delimiter near the end, and keeps most of one long line', () => {
+    expect(headWithoutCutIdentifier('a,b\n900101-1234567,x', 12)).toBe('a,b\n')
+    expect(headWithoutCutIdentifier('홍길동,900101-1234567,x', 12)).toBe('홍길동,')
+    const minified = `/* license */\n${'x'.repeat(10_000)}`
+    expect(headWithoutCutIdentifier(minified, 9_000)).toHaveLength(9_000)
+    expect(headWithoutCutIdentifier('short', 9_000)).toBe('short')
   })
 })

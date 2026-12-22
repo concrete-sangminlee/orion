@@ -129,7 +129,7 @@ describe('createInlineCompleter — Ollama', () => {
     ]
     for (const [models, expected] of [
       [[...forwarded, { name: 'llama3.2:latest' }], { text: 'a + b', model: 'llama3.2:latest' }],
-      [forwarded, { text: '', reason: 'Ollama has no local model installed' }],
+      [[...forwarded, { name: 'nomic-embed-text:latest', details: { family: 'nomic-bert' } }], { text: '', reason: 'Ollama has no local model installed that can write text' }],
     ] as const) {
       const { fetch, calls } = fakeFetch({
         '/api/tags': () => ({ json: { models } }),

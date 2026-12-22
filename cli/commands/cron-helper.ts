@@ -133,134 +133,168 @@ Rules:
 
 // ─── Cron Parsing Utilities ─────────────────────────────────────────────────
 
-interface CronParts {
-  minute: string;
-  hour: string;
-  dayOfMonth: string;
-  month: string;
-  dayOfWeek: string;
+interface CronField {
+  name: string;
+  min: number;
+  max: number;
+  names?: string[];
 }
 
-function parseCronExpression(expr: string): CronParts | null {
-  const trimmed = expr.trim();
-  const parts = trimmed.split(/\s+/);
+const MONTH_NAMES = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+const DAY_NAMES = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 
-  if (parts.length === 5) {
-    return {
-      minute: parts[0],
-      hour: parts[1],
-      dayOfMonth: parts[2],
-      month: parts[3],
-      dayOfWeek: parts[4],
-    };
-  }
+const SECOND_FIELD: CronField = { name: 'Second', min: 0, max: 59 };
+const CRON_FIELDS: CronField[] = [
+  { name: 'Minute', min: 0, max: 59 },
+  { name: 'Hour', min: 0, max: 23 },
+  { name: 'Day of Month', min: 1, max: 31 },
+  { name: 'Month', min: 1, max: 12, names: MONTH_NAMES },
+  { name: 'Day of Week', min: 0, max: 7, names: DAY_NAMES }, // 0 and 7 are Sunday
+];
 
-  // Handle 6-field (with seconds) by ignoring the first field
-  if (parts.length === 6) {
-    return {
-      minute: parts[1],
-      hour: parts[2],
-      dayOfMonth: parts[3],
-      month: parts[4],
-      dayOfWeek: parts[5],
-    };
-  }
+const CRON_MACROS: Record<string, string> = {
+  '@yearly': '0 0 1 1 *',
+  '@annually': '0 0 1 1 *',
+  '@monthly': '0 0 1 * *',
+  '@weekly': '0 0 * * 0',
+  '@daily': '0 0 * * *',
+  '@midnight': '0 0 * * *',
+  '@hourly': '0 * * * *',
+};
 
-  return null;
+export interface CronSchedule {
+  /** The fields as written, with their names. */
+  fields: { name: string; value: string }[];
+  seconds: Set<number>;
+  minutes: Set<number>;
+  hours: Set<number>;
+  daysOfMonth: Set<number>;
+  months: Set<number>;
+  daysOfWeek: Set<number>;
+  /** The field starts with `*`, so it does not restrict the day (as in cron itself). */
+  anyDayOfMonth: boolean;
+  anyDayOfWeek: boolean;
+  /** The hour field starts with `*`. */
+  anyHour: boolean;
 }
 
-function expandCronField(field: string, min: number, max: number): number[] {
+function parseCronValue(text: string, field: CronField): number {
+  const named = field.names?.indexOf(text.toUpperCase()) ?? -1;
+  if (named >= 0) return named + field.min;
+  if (!/^\d{1,2}$/.test(text)) {
+    throw new Error(`${field.name}: "${text}" is not a ${field.names ? `number or a name such as ${field.names[1]}` : 'number'}.`);
+  }
+  const value = parseInt(text, 10);
+  if (value < field.min || value > field.max) {
+    throw new Error(`${field.name}: ${value} is out of range (${field.min}-${field.max}).`);
+  }
+  return value;
+}
+
+function parseCronField(text: string, field: CronField): Set<number> {
   const values = new Set<number>();
 
-  for (const part of field.split(',')) {
-    // Handle */n (every n)
-    const stepMatch = part.match(/^(\*|(\d+)-(\d+))\/(\d+)$/);
-    if (stepMatch) {
-      const step = parseInt(stepMatch[4], 10);
-      const start = stepMatch[2] ? parseInt(stepMatch[2], 10) : min;
-      const end = stepMatch[3] ? parseInt(stepMatch[3], 10) : max;
-      for (let i = start; i <= end; i += step) {
-        values.add(i);
-      }
-      continue;
+  for (const part of text.split(',')) {
+    const match = part.match(/^([^/-]+)(?:-([^/-]+))?(?:\/([^/-]+))?$/);
+    if (!match || (match[1] === '*' && match[2] !== undefined)) {
+      throw new Error(`${field.name}: "${part}" is not a value, a range (1-5) or a step (*/10).`);
+    }
+    const [, first, last, stepText] = match;
+
+    let step = 1;
+    if (stepText !== undefined) {
+      step = /^\d{1,2}$/.test(stepText) ? parseInt(stepText, 10) : 0;
+      if (step < 1) throw new Error(`${field.name}: the step in "${part}" must be a number, 1 or more.`);
     }
 
-    // Handle range (n-m)
-    const rangeMatch = part.match(/^(\d+)-(\d+)$/);
-    if (rangeMatch) {
-      const start = parseInt(rangeMatch[1], 10);
-      const end = parseInt(rangeMatch[2], 10);
-      for (let i = start; i <= end; i++) {
-        values.add(i);
-      }
-      continue;
+    const start = first === '*' ? field.min : parseCronValue(first, field);
+    let end: number;
+    if (last !== undefined) {
+      end = parseCronValue(last, field);
+      if (last.toUpperCase() === 'SUN') end = 7; // FRI-SUN
+    } else {
+      // `5/15` counts from 5 to the end of the range.
+      end = first === '*' || stepText !== undefined ? field.max : start;
     }
+    if (end < start) throw new Error(`${field.name}: the range "${part}" runs backwards.`);
 
-    // Handle wildcard
-    if (part === '*') {
-      for (let i = min; i <= max; i++) {
-        values.add(i);
-      }
-      continue;
-    }
-
-    // Handle single number
-    const num = parseInt(part, 10);
-    if (!isNaN(num)) {
-      values.add(num);
+    for (let i = start; i <= end; i += step) {
+      values.add(field.names === DAY_NAMES && i === 7 ? 0 : i);
     }
   }
 
-  return Array.from(values).sort((a, b) => a - b);
+  return values;
 }
 
-function getNextExecutions(cronExpr: string, count: number): Date[] {
-  const parts = parseCronExpression(cronExpr);
-  if (!parts) return [];
+/** Parses a 5-field cron expression, one with seconds first, or an @macro. Throws on anything invalid. */
+export function parseCronExpression(expr: string): CronSchedule {
+  let trimmed = expr.trim();
+  if (trimmed.startsWith('@')) {
+    const macro = CRON_MACROS[trimmed.toLowerCase()];
+    if (!macro) {
+      throw new Error(trimmed.toLowerCase() === '@reboot'
+        ? '@reboot runs at startup, so it has no execution times.'
+        : `Unknown shorthand "${trimmed}". Use one of: ${Object.keys(CRON_MACROS).join(', ')}.`);
+    }
+    trimmed = macro;
+  }
 
-  const minutes = expandCronField(parts.minute, 0, 59);
-  const hours = expandCronField(parts.hour, 0, 23);
-  const months = expandCronField(parts.month, 1, 12);
-  const daysOfMonth = expandCronField(parts.dayOfMonth, 1, 31);
-  const daysOfWeek = expandCronField(parts.dayOfWeek, 0, 7).map(d => d === 7 ? 0 : d);
+  const texts = trimmed.split(/\s+/).filter(Boolean);
+  if (texts.length !== 5 && texts.length !== 6) {
+    throw new Error(`Expected 5 fields (or 6 with seconds first), got ${texts.length}.`);
+  }
+  const defs = texts.length === 6 ? [SECOND_FIELD, ...CRON_FIELDS] : CRON_FIELDS;
+  const parsed = texts.map((text, i) => parseCronField(text, defs[i]));
+  if (texts.length === 5) parsed.unshift(new Set([0]));
+  const [seconds, minutes, hours, daysOfMonth, months, daysOfWeek] = parsed;
+  const [, hourText, dayText, , weekdayText] = texts.slice(-5);
 
+  return {
+    fields: texts.map((value, i) => ({ name: defs[i].name, value })),
+    seconds, minutes, hours, daysOfMonth, months, daysOfWeek,
+    anyDayOfMonth: dayText.startsWith('*'),
+    anyDayOfWeek: weekdayText.startsWith('*'),
+    anyHour: hourText.startsWith('*'),
+  };
+}
+
+/** How far ahead to look: February 29 can be 8 years away (around 2100). */
+const SEARCH_YEARS = 8;
+
+export function getNextExecutions(schedule: CronSchedule, count: number, now = new Date()): Date[] {
   const results: Date[] = [];
-  const now = new Date();
-  const current = new Date(now.getTime() + 60000); // Start 1 minute from now
-  current.setSeconds(0, 0);
+  const seconds = [...schedule.seconds].sort((a, b) => a - b);
+  const wallClock = (d: Date) => `${d.getHours()}:${d.getMinutes()}`;
 
-  const maxIterations = 525960; // ~1 year of minutes
-  let iterations = 0;
+  for (let offset = 0; offset <= SEARCH_YEARS * 366; offset++) {
+    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+    if (!schedule.months.has(day.getMonth() + 1)) continue;
+    const inMonth = schedule.daysOfMonth.has(day.getDate());
+    const inWeek = schedule.daysOfWeek.has(day.getDay());
+    // When both day fields are restricted, either one is enough (POSIX).
+    const dayOk = schedule.anyDayOfMonth || schedule.anyDayOfWeek ? inMonth && inWeek : inMonth || inWeek;
+    if (!dayOk) continue;
 
-  while (results.length < count && iterations < maxIterations) {
-    iterations++;
-
-    const month = current.getMonth() + 1;
-    const day = current.getDate();
-    const dow = current.getDay();
-    const hour = current.getHours();
-    const minute = current.getMinutes();
-
-    const monthMatch = months.includes(month);
-    const dayMatch = parts.dayOfMonth === '*' || daysOfMonth.includes(day);
-    const dowMatch = parts.dayOfWeek === '*' || daysOfWeek.includes(dow);
-    const hourMatch = hours.includes(hour);
-    const minuteMatch = minutes.includes(minute);
-
-    // For day matching: if both day-of-month and day-of-week are specified (not *),
-    // either can match (OR logic per POSIX standard)
-    let dayOk: boolean;
-    if (parts.dayOfMonth !== '*' && parts.dayOfWeek !== '*') {
-      dayOk = dayMatch || dowMatch;
-    } else {
-      dayOk = dayMatch && dowMatch;
+    // Real minutes from midnight to midnight, not hours times minutes: on the
+    // days the clocks change, an hour is missing or occurs twice. A time in the
+    // missing hour is left out; one in the repeated hour is listed once, unless
+    // the job runs every hour.
+    const end = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime();
+    const seen = new Set<string>();
+    for (let time = day.getTime(); time < end; time += 60000) {
+      const minute = new Date(time);
+      if (!schedule.hours.has(minute.getHours()) || !schedule.minutes.has(minute.getMinutes())) continue;
+      if (!schedule.anyHour) {
+        if (seen.has(wallClock(minute))) continue;
+        seen.add(wallClock(minute));
+      }
+      for (const second of seconds) {
+        const run = new Date(time + second * 1000);
+        if (run.getTime() <= now.getTime()) continue;
+        results.push(run);
+        if (results.length >= count) return results;
+      }
     }
-
-    if (monthMatch && dayOk && hourMatch && minuteMatch) {
-      results.push(new Date(current));
-    }
-
-    current.setMinutes(current.getMinutes() + 1);
   }
 
   return results;
@@ -275,7 +309,8 @@ function formatDate(date: Date): string {
   const day = date.getDate();
   const year = date.getFullYear();
   const hours = date.getHours();
-  const minutes = date.getMinutes().toString().padStart(2, '0');
+  const seconds = date.getSeconds();
+  const minutes = date.getMinutes().toString().padStart(2, '0') + (seconds ? `:${seconds.toString().padStart(2, '0')}` : '');
   const ampm = hours >= 12 ? 'PM' : 'AM';
   const hour12 = hours % 12 || 12;
 
@@ -283,6 +318,15 @@ function formatDate(date: Date): string {
 }
 
 // ─── Subcommands ────────────────────────────────────────────────────────────
+
+function printInvalidCron(cronExpr: string, reason: string): void {
+  console.log(`  ${colors.error('Invalid cron expression:')} "${cronExpr}"`);
+  console.log(`  ${reason}`);
+  console.log(`  ${palette.dim('Expected format: "minute hour day-of-month month day-of-week"')}`);
+  console.log(`  ${palette.dim('Example: "0 9 * * 1" (every Monday at 9 AM)')}`);
+  console.log();
+  process.exitCode = 1;
+}
 
 async function showNextExecutions(cronExpr: string, count: number): Promise<void> {
   console.log(commandHeader('Orion Cron Helper', [
@@ -292,26 +336,24 @@ async function showNextExecutions(cronExpr: string, count: number): Promise<void
   ]));
   console.log();
 
-  const parts = parseCronExpression(cronExpr);
-  if (!parts) {
-    console.log(`  ${colors.error('Invalid cron expression:')} "${cronExpr}"`);
-    console.log(`  ${palette.dim('Expected format: "minute hour day-of-month month day-of-week"')}`);
-    console.log(`  ${palette.dim('Example: "0 9 * * 1" (every Monday at 9 AM)')}`);
-    console.log();
-    process.exitCode = 1;
+  let schedule: CronSchedule;
+  try {
+    schedule = parseCronExpression(cronExpr);
+  } catch (err: any) {
+    printInvalidCron(cronExpr, err.message);
     return;
   }
 
   const spinner = startSpinner('Calculating next execution times...');
 
-  const executions = getNextExecutions(cronExpr, count);
+  const executions = getNextExecutions(schedule, count);
 
   stopSpinner(spinner, `Calculated ${executions.length} execution time(s)`);
   console.log();
 
   if (executions.length === 0) {
-    console.log(`  ${palette.yellow('!')} No executions found within the next year.`);
-    console.log(`  ${palette.dim('This expression may never trigger or triggers very rarely.')}`);
+    console.log(`  ${palette.yellow('!')} No executions found within the next ${SEARCH_YEARS} years.`);
+    console.log(`  ${palette.dim('The date it asks for may not exist (such as February 30).')}`);
     console.log();
     return;
   }
@@ -321,11 +363,8 @@ async function showNextExecutions(cronExpr: string, count: number): Promise<void
   console.log();
   console.log(`  ${palette.dim('Field Breakdown:')}`);
 
-  const fieldNames = ['Minute', 'Hour', 'Day of Month', 'Month', 'Day of Week'];
-  const fieldValues = [parts.minute, parts.hour, parts.dayOfMonth, parts.month, parts.dayOfWeek];
-
-  for (let i = 0; i < fieldNames.length; i++) {
-    console.log(`    ${palette.dim(fieldNames[i].padEnd(15))} ${fieldValues[i]}`);
+  for (const field of schedule.fields) {
+    console.log(`    ${palette.dim(field.name.padEnd(15))} ${field.value}`);
   }
   console.log();
 
@@ -364,9 +403,19 @@ async function explainCron(cronExpr: string): Promise<void> {
   console.log();
 
   // First show local computation of next executions
-  const parts = parseCronExpression(cronExpr);
-  if (parts) {
-    const nextExecs = getNextExecutions(cronExpr, 3);
+  let schedule: CronSchedule | null = null;
+  try {
+    schedule = parseCronExpression(cronExpr);
+  } catch (err: any) {
+    // Quartz and other dialects have more (`?`, `L`, `W`, `#`, a year field):
+    // no local preview for those, but the AI can explain them.
+    if (!/[?#]|(?:^|\s)L|\dL|\dW|^@reboot$/i.test(cronExpr.trim())) {
+      printInvalidCron(cronExpr, err.message);
+      return;
+    }
+  }
+  if (schedule) {
+    const nextExecs = getNextExecutions(schedule, 3);
     if (nextExecs.length > 0) {
       console.log(`  ${palette.dim('Quick preview - next runs:')}`);
       for (const exec of nextExecs) {

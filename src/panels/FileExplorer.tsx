@@ -18,6 +18,7 @@ import {
   Search, GitBranch, FileSearch, ScanText,
 } from 'lucide-react'
 import { isExtractable } from '@/documents/extract'
+import { compileExcludePatterns, filterTreeByExcludes } from '@/utils/excludePatterns'
 import { workspaceRelativePath } from '@/utils/relativePath'
 import { baseNameOrRoot } from '@/utils/pathSegments'
 import type { FileNode } from '@shared/types'
@@ -715,6 +716,7 @@ function FileTreeNodeRow({
   onFolderDragOver,
   onFolderDragLeave,
   onRequestRename,
+  filter = null,
 }: {
   node: FileNode
   depth: number
@@ -726,9 +728,10 @@ function FileTreeNodeRow({
   onFolderDragOver?: (e: React.DragEvent, folderPath: string) => void
   onFolderDragLeave?: (e: React.DragEvent) => void
   onRequestRename?: (node: FileNode) => void
+  filter?: TreeFilter | null
 }) {
   const expandedDirs = useFileStore((s) => s.expandedDirs)
-  const toggleDir = useFileStore((s) => s.toggleDir)
+  const toggleExpandedDir = useFileStore((s) => s.toggleDir)
   const openFile = useEditorStore((s) => s.openFile)
   const activeFilePath = useEditorStore((s) => s.activeFilePath)
   // A primitive, so typing in an open file doesn't re-render this row.
@@ -742,7 +745,14 @@ function FileTreeNodeRow({
   const [nestedExpanded, setNestedExpanded] = useState(false)
   const rowRef = useRef<HTMLDivElement>(null)
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const isExpanded = expandedDirs.has(node.path)
+  // Opening or closing a folder while filtering is for that filter only: which
+  // folders are open without it stays as it was.
+  const [toggledInFilter, setToggledInFilter] = useState<TreeFilter | null>(null)
+  const isExpanded = filter ? filter.expand !== (toggledInFilter === filter) : expandedDirs.has(node.path)
+  const toggleDir = (path: string) => {
+    if (filter) setToggledInFilter(toggledInFilter === filter ? null : filter)
+    else toggleExpandedDir(path)
+  }
   const isActive = activeFilePath === node.path
   const isDir = node.type === 'directory'
   const isNestedParent = !!(node as any)._isNestedParent
@@ -914,6 +924,7 @@ function FileTreeNodeRow({
             onFolderDragOver={onFolderDragOver}
             onFolderDragLeave={onFolderDragLeave}
             onRequestRename={onRequestRename}
+            filter={filter}
           />
         ))}
       </>
@@ -1149,6 +1160,7 @@ function FileTreeNodeRow({
           onFolderDragOver={onFolderDragOver}
           onFolderDragLeave={onFolderDragLeave}
           onRequestRename={onRequestRename}
+          filter={filter}
         />
       ))}
 
@@ -1166,6 +1178,7 @@ function FileTreeNodeRow({
           onFolderDragOver={onFolderDragOver}
           onFolderDragLeave={onFolderDragLeave}
           onRequestRename={onRequestRename}
+          filter={filter}
         />
       ))}
     </>
@@ -1198,51 +1211,6 @@ function openTabAtOrUnder(newPath: string, oldPath: string): string | null {
     path === root || (path.startsWith(root) && (path.charAt(root.length) === '/' || path.charAt(root.length) === '\\'))
   const tabs = [...openFiles, ...editorGroups.flatMap((group) => group.openFiles)]
   return tabs.find((tab) => inside(tab.path, newPath) && !inside(tab.path, oldPath))?.path ?? null
-}
-
-/* ── Glob pattern matching (simple) ────────────────────── */
-
-/**
- * Convert a simple glob pattern to a RegExp.
- * Supports: * (any chars except /), ** (any chars), ? (single char).
- * A bare name like "node_modules" matches any segment.
- */
-function globToRegExp(pattern: string): RegExp {
-  // If the pattern has no path separators and no wildcards, match as a segment name
-  if (!pattern.includes('/') && !pattern.includes('*') && !pattern.includes('?')) {
-    // Match the name exactly as a path segment
-    return new RegExp('(^|[\\\\/])' + escapeRegExp(pattern) + '($|[\\\\/])')
-  }
-  let re = pattern
-    .replace(/\\/g, '/')
-    .replace(/\*\*/g, '\0GLOBSTAR\0')
-    .replace(/\*/g, '[^/]*')
-    .replace(/\?/g, '[^/]')
-    .replace(/\0GLOBSTAR\0/g, '.*')
-  // Escape dots
-  re = re.replace(/\./g, '\\.')
-  return new RegExp('(^|[\\\\/])' + re + '$', 'i')
-}
-
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-function filterTreeByExcludes(tree: FileNode[], patterns: RegExp[]): FileNode[] {
-  return tree
-    .filter((node) => {
-      // Check if the node name matches any exclude pattern
-      for (const re of patterns) {
-        if (re.test(node.name)) return false
-      }
-      return true
-    })
-    .map((node) => {
-      if (node.type === 'directory' && node.children) {
-        return { ...node, children: filterTreeByExcludes(node.children, patterns) }
-      }
-      return node
-    })
 }
 
 /* ── Compact folders helper ─────────────────────────────── */
@@ -1337,6 +1305,15 @@ const gitBadgeColors: Record<string, string> = {
   conflict:  'var(--git-conflict, #e3b341)',
 }
 
+/** An active filter; the tree then holds only its matches and their folders. */
+interface TreeFilter {
+  /** Folders start open, so that the matches are visible. */
+  expand: boolean
+}
+
+/** With more matches than this (one letter in a large project), folders start closed: every row is a DOM node. */
+const MAX_EXPANDED_MATCHES = 1000
+
 /* ── Count files in a tree recursively ─────────────────── */
 
 function countFiles(nodes: FileNode[]): number {
@@ -1363,15 +1340,9 @@ export default function FileExplorer() {
   const addToast = useToastStore((s) => s.addToast)
   const excludePatterns = useWorkspaceStore((s) => s.settings.excludePatterns)
 
-  // Compile exclude patterns into RegExps and filter the tree
-  const excludeRegExps = useMemo(
-    () => excludePatterns.map(globToRegExp),
-    [excludePatterns],
-  )
-  const filteredTree = useMemo(
-    () => filterTreeByExcludes(fileTree, excludeRegExps),
-    [fileTree, excludeRegExps],
-  )
+  // Hide what the workspace's exclude patterns match
+  const excludes = useMemo(() => compileExcludePatterns(excludePatterns), [excludePatterns])
+  const filteredTree = useMemo(() => filterTreeByExcludes(fileTree, excludes), [fileTree, excludes])
 
   // Search/filter state
   const [searchQuery, setSearchQuery] = useState('')
@@ -1383,13 +1354,16 @@ export default function FileExplorer() {
     [filteredTree, searchQuery],
   )
 
+  const isFiltering = searchQuery.trim() !== ''
+  const treeFilter = useMemo<TreeFilter | null>(
+    () => isFiltering ? { expand: countFiles(searchFilteredTree) <= MAX_EXPANDED_MATCHES } : null,
+    [isFiltering, searchFilteredTree],
+  )
   const displayTree = useMemo(() => {
-    let tree = nestingEnabled ? applyFileNesting(searchFilteredTree) : searchFilteredTree
-    if (!searchQuery.trim()) {
-      tree = compactFolders(tree)
-    }
-    return tree
-  }, [searchFilteredTree, nestingEnabled, searchQuery])
+    // Every match gets a row of its own while filtering.
+    if (isFiltering) return searchFilteredTree
+    return compactFolders(nestingEnabled ? applyFileNesting(searchFilteredTree) : searchFilteredTree)
+  }, [searchFilteredTree, nestingEnabled, isFiltering])
 
   // Sticky parent header state (multi-level)
   const treeContainerRef = useRef<HTMLDivElement>(null)
@@ -2309,6 +2283,7 @@ export default function FileExplorer() {
                   onFolderDragOver={handleFolderDragOver}
                   onFolderDragLeave={handleFolderDragLeave}
                   onRequestRename={handleRequestRename}
+                  filter={treeFilter}
                 />
               ))}
             </div>

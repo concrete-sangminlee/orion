@@ -22,6 +22,7 @@ import {
   fileExists,
   formatDiff,
   writeFileContent,
+  cleanAIFileOutput,
 } from '../utils.js';
 import { createSilentStreamHandler, printCommandError } from '../shared.js';
 import { commandHeader, divider, box, palette } from '../ui.js';
@@ -71,6 +72,18 @@ export interface TranslateOptions {
 
 // ─── File Translation ────────────────────────────────────────────────────────
 
+/** With --apply the file is rewritten, so one that would not survive that is refused. */
+function readSource(filePath: string): { content: string; language: string } {
+  try {
+    return readFileContent(filePath, { strict: true });
+  } catch (err: any) {
+    console.log();
+    printError(err.message);
+    console.log();
+    process.exit(1);
+  }
+}
+
 async function translateFile(filePath: string, options: TranslateOptions): Promise<void> {
   const resolvedPath = path.resolve(filePath);
 
@@ -94,7 +107,7 @@ async function translateFile(filePath: string, options: TranslateOptions): Promi
   }
 
   // Read the source file
-  const { content: originalContent, language: codeLang } = readFileContent(filePath);
+  const { content: originalContent, language: codeLang } = readSource(filePath);
   const lineCount = originalContent.split('\n').length;
 
   console.log(commandHeader('Orion Code Translator', [
@@ -120,21 +133,13 @@ async function translateFile(filePath: string, options: TranslateOptions): Promi
     process.exit(1);
   }
 
-  const translatedContent = getResponse();
+  const cleanContent = cleanAIFileOutput(getResponse(), originalContent);
 
-  if (!translatedContent || translatedContent.trim().length === 0) {
+  if (!cleanContent) {
     console.log();
     printError('AI returned an empty translation. Please try again.');
     console.log();
     process.exit(1);
-  }
-
-  // Clean up any accidental markdown fences the AI may have added
-  let cleanContent = translatedContent.trim();
-  const fencePattern = /^```[\w]*\n?([\s\S]*?)\n?```$/;
-  const fenceMatch = cleanContent.match(fencePattern);
-  if (fenceMatch) {
-    cleanContent = fenceMatch[1];
   }
 
   // Show diff preview
@@ -275,13 +280,14 @@ export async function translateCommand(
     process.exit(1);
   }
 
-  // Determine if input is a file path or text
+  // Determine if input is a file path or text. A name without spaces that has
+  // an extension is taken for a (mistyped) path; a sentence's final dot is not one.
   const resolvedPath = path.resolve(input);
   const isFile = fileExists(input) || (
     !input.includes(' ') && (
       input.includes('/') ||
       input.includes('\\') ||
-      input.includes('.') && path.extname(input).length > 0
+      input.includes('.') && path.extname(input).length > 1
     )
   );
 

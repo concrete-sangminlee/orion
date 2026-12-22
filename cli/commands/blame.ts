@@ -115,45 +115,40 @@ Be specific with line numbers and author names.`;
 
 // ─── Blame Parsing ──────────────────────────────────────────────────────────
 
-function parseBlameOutput(raw: string): BlameLine[] {
-  const lines: BlameLine[] = [];
-  const chunks = raw.split('\n');
+type BlameCommit = Omit<BlameLine, 'lineNumber' | 'content'>;
 
-  let currentHash = '';
-  let currentAuthor = '';
-  let currentMail = '';
-  let currentTime = 0;
-  let currentSummary = '';
+export function parseBlameOutput(raw: string): BlameLine[] {
+  const lines: BlameLine[] = [];
+  // `git blame --porcelain` prints a commit's author, date and summary only
+  // the first time the commit occurs; later lines name just its hash.
+  const commits = new Map<string, BlameCommit>();
+  let commit: BlameCommit | undefined;
   let lineNumber = 0;
 
-  for (const chunk of chunks) {
-    // Commit header line: <hash> <orig-line> <final-line> [<group-count>]
-    const headerMatch = chunk.match(/^([0-9a-f]{40})\s+(\d+)\s+(\d+)/);
-    if (headerMatch) {
-      currentHash = headerMatch[1];
-      lineNumber = parseInt(headerMatch[3], 10);
+  for (const chunk of raw.split('\n')) {
+    if (chunk.startsWith('\t')) {
+      // Content line (starts with tab)
+      if (commit) lines.push({ ...commit, lineNumber, content: chunk.substring(1) });
       continue;
     }
 
-    if (chunk.startsWith('author ')) {
-      currentAuthor = chunk.replace('author ', '');
+    // Commit header line: <hash> <orig-line> <final-line> [<group-count>]
+    const headerMatch = chunk.match(/^([0-9a-f]{40,64})\s+(\d+)\s+(\d+)/);
+    if (headerMatch) {
+      const commitHash = headerMatch[1];
+      commit = commits.get(commitHash) ?? { commitHash, author: '', authorMail: '', authorTime: 0, summary: '' };
+      commits.set(commitHash, commit);
+      lineNumber = parseInt(headerMatch[3], 10);
+    } else if (!commit) {
+      continue;
+    } else if (chunk.startsWith('author ')) {
+      commit.author = chunk.replace('author ', '');
     } else if (chunk.startsWith('author-mail ')) {
-      currentMail = chunk.replace('author-mail ', '');
+      commit.authorMail = chunk.replace('author-mail ', '');
     } else if (chunk.startsWith('author-time ')) {
-      currentTime = parseInt(chunk.replace('author-time ', ''), 10);
+      commit.authorTime = parseInt(chunk.replace('author-time ', ''), 10);
     } else if (chunk.startsWith('summary ')) {
-      currentSummary = chunk.replace('summary ', '');
-    } else if (chunk.startsWith('\t')) {
-      // Content line (starts with tab)
-      lines.push({
-        commitHash: currentHash,
-        author: currentAuthor,
-        authorMail: currentMail,
-        authorTime: currentTime,
-        summary: currentSummary,
-        lineNumber,
-        content: chunk.substring(1), // strip leading tab
-      });
+      commit.summary = chunk.replace('summary ', '');
     }
   }
 
@@ -476,7 +471,7 @@ export async function blameCommand(filePath: string, options: BlameOptions = {})
   let blameRaw: string;
 
   try {
-    blameRaw = runGitCommand('blame', '--porcelain', relativePath);
+    blameRaw = runGitCommand('blame', '--porcelain', '--', relativePath);
   } catch (err: any) {
     stopSpinner(spinner, 'Failed to run git blame', false);
     console.log();

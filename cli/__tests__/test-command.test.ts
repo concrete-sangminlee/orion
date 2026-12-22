@@ -65,7 +65,7 @@ describe('orion test --generate', () => {
 
     await testCommand({ generate: 'src/a.ts' });
 
-    expect(fs.readFileSync(testFile, 'utf-8')).toBe(NEW_TESTS);
+    expect(fs.readFileSync(testFile, 'utf-8')).toBe(`${NEW_TESTS}\n`);
     const [bak] = backups();
     expect(bak).toBeDefined();
     expect(fs.readFileSync(path.join(tmp, '.orion', 'backups', bak), 'utf-8')).toBe(OLD_TESTS);

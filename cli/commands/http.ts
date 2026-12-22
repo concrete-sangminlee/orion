@@ -94,13 +94,14 @@ function getStatusBadge(status: number): string {
 
 // ─── Request Execution ───────────────────────────────────────────────────────
 
-async function executeRequest(
+export async function executeRequest(
   method: string,
   url: string,
-  options: { data?: string; headers?: Record<string, string> }
+  options: { data?: string; headers?: Record<string, string> },
+  timeoutMs = HTTP_TIMEOUT,
 ): Promise<HttpResponse> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), HTTP_TIMEOUT);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   const startTime = Date.now();
 
@@ -130,9 +131,9 @@ async function executeRequest(
 
   try {
     const response = await fetch(url, fetchOptions);
-    clearTimeout(timeout);
 
     const elapsed = Date.now() - startTime;
+    // The timeout stays on: a server can send its headers and then stall.
     const body = await response.text();
 
     // Collect response headers
@@ -153,11 +154,12 @@ async function executeRequest(
       size: Buffer.byteLength(body, 'utf-8'),
     };
   } catch (err: any) {
-    clearTimeout(timeout);
     if (err.name === 'AbortError') {
-      throw new Error(`Request timed out after ${HTTP_TIMEOUT / 1000}s`, { cause: err });
+      throw new Error(`Request timed out after ${timeoutMs / 1000}s`, { cause: err });
     }
     throw err;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -370,14 +372,22 @@ export async function httpCommand(
       size: response.size,
     });
   } catch (err: any) {
-    spinner.fail(palette.red(err.message || 'Request failed'));
+    // fetch only says "fetch failed"; the reason is in the cause.
+    const code: string = err.cause?.code ?? '';
+    const reason = code || err.cause?.message;
+    const message = err.message === 'fetch failed' && reason
+      ? `Request failed: ${reason}`
+      : err.message || 'Failed to make HTTP request.';
+    spinner.fail(palette.red(message));
     console.log();
-    printError(err.message || 'Failed to make HTTP request.');
+    printError(message);
 
-    if (err.message?.includes('ENOTFOUND')) {
+    if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
       printInfo('Could not resolve hostname. Check the URL and your network connection.');
-    } else if (err.message?.includes('ECONNREFUSED')) {
+    } else if (code === 'ECONNREFUSED') {
       printInfo('Connection refused. The server may be down or the port may be wrong.');
+    } else if (/CERT|SELF_SIGNED|UNABLE_TO_VERIFY/.test(code)) {
+      printInfo('The server\'s TLS certificate could not be verified.');
     } else if (err.message?.includes('timed out')) {
       printInfo(`Request timed out after ${HTTP_TIMEOUT / 1000}s. The server may be slow.`);
     }

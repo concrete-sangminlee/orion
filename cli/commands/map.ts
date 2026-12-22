@@ -18,6 +18,7 @@ import {
   printInfo,
 } from '../utils.js';
 import { commandHeader, divider, statusLine, palette, table as uiTable, keyValue } from '../ui.js';
+import { createBackup } from '../backup.js';
 import { getPipelineOptions, jsonOutput } from '../pipeline.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────
@@ -72,6 +73,8 @@ interface FileNode {
   children?: FileNode[];
   symbols?: SymbolInfo[];
   imports?: string[];
+  /** The imports that name a file of this project (relative ones), resolved from the root. */
+  localImports?: string[];
 }
 
 interface SymbolInfo {
@@ -166,8 +169,12 @@ function extractSymbols(content: string): SymbolInfo[] {
 // ─── Import Analysis ────────────────────────────────────────────────────────
 
 const IMPORT_PATTERNS = [
-  // ES6 imports: import X from './file'
-  /(?:import\s+.*?\s+from\s+|import\s+)['"]([^'"]+)['"]/gm,
+  // ES6 imports: import X from './file' (the names may span lines), import './file'
+  /\bimport\s*(?:[^'"();]*?\bfrom\s*)?['"]([^'"]+)['"]/gm,
+  // Re-exports: export { X } from './file'
+  /\bexport\s*(?:type\s*)?[{*][^'"();]*?\bfrom\s*['"]([^'"]+)['"]/gm,
+  // Dynamic imports: import('./file')
+  /\bimport\s*\(\s*['"]([^'"]+)['"]/gm,
   // CommonJS: require('./file')
   /require\s*\(\s*['"]([^'"]+)['"]\s*\)/gm,
   // Python: from X import Y / import X
@@ -178,8 +185,9 @@ const IMPORT_PATTERNS = [
   /^use\s+([\w:]+)/gm,
 ];
 
-function extractImports(content: string, filePath: string): string[] {
+export function extractImports(content: string, filePath: string): { all: string[]; local: string[] } {
   const imports: string[] = [];
+  const local: string[] = [];
   const dir = path.dirname(filePath);
 
   for (const pattern of IMPORT_PATTERNS) {
@@ -189,20 +197,24 @@ function extractImports(content: string, filePath: string): string[] {
       const raw = match[1];
       // Resolve relative paths
       if (raw.startsWith('.')) {
-        const resolved = path.normalize(path.join(dir, raw)).replace(/\\/g, '/');
+        // Python counts directories in dots: `.a` is ./a, `..a.b` is ../a/b
+        const python = filePath.endsWith('.py') ? raw.match(/^(\.+)([\w.]*)$/) : null;
+        const relative = python ? '../'.repeat(python[1].length - 1) + python[2].replace(/\./g, '/') : raw;
+        const resolved = path.normalize(path.join(dir, relative)).replace(/\\/g, '/').replace(/\/$/, '');
         imports.push(resolved);
+        local.push(resolved);
       } else {
         imports.push(raw);
       }
     }
   }
 
-  return [...new Set(imports)];
+  return { all: [...new Set(imports)], local: [...new Set(local)] };
 }
 
 // ─── Directory Scanner ──────────────────────────────────────────────────────
 
-function scanDirectory(
+export function scanDirectory(
   dirPath: string,
   rootPath: string,
   includeSymbols: boolean,
@@ -266,7 +278,9 @@ function scanDirectory(
             node.symbols = extractSymbols(content);
           }
           if (includeDeps) {
-            node.imports = extractImports(content, relativePath);
+            const imports = extractImports(content, relativePath);
+            node.imports = imports.all;
+            node.localImports = imports.local;
           }
         } catch { /* skip unreadable files */ }
       }
@@ -404,7 +418,19 @@ function renderTree(
 
 // ─── Dependency Graph Renderer ──────────────────────────────────────────────
 
-function buildDepGraph(node: FileNode): { edges: DepEdge[]; nodes: Set<string> } {
+/** The files an import path (without a leading ./) can stand for. */
+function importCandidates(imp: string): string[] {
+  const inDir = imp === '.' ? '' : `${imp}/`;
+  return [
+    imp,
+    ...['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.vue', '.svelte', '.py'].map(ext => imp + ext),
+    // TypeScript sources import each other by the name of the compiled file
+    ...(/\.[mc]?jsx?$/.test(imp) ? [imp.replace(/js(x?)$/, 'ts$1'), imp.replace(/jsx?$/, 'tsx')] : []),
+    ...['index.ts', 'index.tsx', 'index.js', 'index.jsx', '__init__.py'].map(name => inDir + name),
+  ];
+}
+
+export function buildDepGraph(node: FileNode): { edges: DepEdge[]; nodes: Set<string> } {
   const edges: DepEdge[] = [];
   const nodes = new Set<string>();
 
@@ -413,16 +439,10 @@ function buildDepGraph(node: FileNode): { edges: DepEdge[]; nodes: Set<string> }
       for (const child of n.children || []) walk(child);
     } else {
       nodes.add(n.relativePath);
-      if (n.imports) {
-        for (const imp of n.imports) {
-          // Only include internal (relative) dependencies
-          if (imp.startsWith('.') || !imp.includes('/') === false) {
-            // Try to find the actual file
-            const candidates = [imp, imp + '.ts', imp + '.js', imp + '/index.ts', imp + '/index.js'];
-            const target = candidates.find(c => nodes.has(c)) || imp;
-            edges.push({ from: n.relativePath, to: target });
-          }
-        }
+      // Only internal (relative) dependencies, not packages
+      for (const imp of n.localImports ?? []) {
+        const target = importCandidates(imp).find(c => nodes.has(c)) || imp;
+        edges.push({ from: n.relativePath, to: target });
       }
     }
   }
@@ -749,8 +769,12 @@ export async function mapCommand(options: {
       console.log();
       return;
     }
-    fs.writeFileSync(outputPath, markdown, 'utf-8');
     console.log();
+    // --output may name a file that holds something else.
+    if (fs.existsSync(outputPath)) {
+      printInfo(`Backup of the existing file saved: ${palette.dim(createBackup(outputPath))}`);
+    }
+    fs.writeFileSync(outputPath, markdown, 'utf-8');
     printSuccess(`Repository map saved to ${colors.file(outputPath)}`);
     printInfo(`${stats.totalFiles} files, ${stats.totalDirs} directories, ${formatSize(stats.totalSize)} total`);
     console.log();

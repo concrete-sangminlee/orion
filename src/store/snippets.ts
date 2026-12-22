@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { loader, type Monaco } from '@monaco-editor/react'
 import type { editor as MonacoEditor, IDisposable } from 'monaco-editor'
+import { targetEditor } from '@/utils/targetEditor'
 import { useEditorStore } from './editor'
 
 export interface Snippet {
@@ -1644,12 +1645,14 @@ interface SnippetController {
   insert(template: string): void
 }
 
-/** The writable Monaco editor that shows the active file, if one is mounted. */
+/** The writable Monaco editor in the pane used last, else the one that shows the active file. */
 function activeFileEditor(): MonacoEditor.ICodeEditor | null {
   // Read lazily: Monaco is configured by src/monaco/setup.ts once the editor panel loads.
   const monaco = loader.__getMonacoInstance()
   const path = useEditorStore.getState().activeFilePath
   if (!monaco || !path) return null
+  const target = targetEditor()
+  if (target && !target.getOption(monaco.editor.EditorOption.readOnly)) return target
   const uri = monaco.Uri.file(path).toString()
   return monaco.editor.getEditors().find((e) =>
     e.getModel()?.uri.toString() === uri && !e.getOption(monaco.editor.EditorOption.readOnly),

@@ -11,13 +11,13 @@
 
 // ─── Command & Flag Definitions ──────────────────────────────────────────────
 
-const COMMANDS = [
+export const COMMANDS = [
   // Core
   'chat', 'ask', 'explain', 'review', 'fix', 'edit', 'commit',
   // Code
   'search', 'diff', 'pr', 'run', 'test', 'agent', 'refactor', 'compare',
   // Generate
-  'plan', 'generate', 'docs', 'snippet', 'scaffold',
+  'plan', 'generate', 'docs', 'snippet', 'scaffold', 'boilerplate',
   // Tools
   'shell', 'todo', 'fetch', 'changelog', 'log', 'summarize', 'migrate', 'deps', 'format', 'translate', 'env',
   // Analysis
@@ -42,26 +42,63 @@ const COMMANDS = [
   'tutorial', 'examples', 'update', 'info',
 ];
 
-const COMMAND_FLAGS: Record<string, string[]> = {
-  fix:       ['--auto', '--max-iterations', '--no-commit'],
-  edit:      ['--no-commit'],
-  run:       ['--fix'],
-  test:      ['--generate'],
-  undo:      ['--list', '--file', '--clean'],
-  agent:     ['--parallel', '--provider', '--no-save'],
-  watch:     ['--on-change', '--debounce', '--ignore'],
-  search:    ['--type', '--max', '--no-ai'],
-  diff:      ['--staged'],
-  refactor:  ['--rename', '--extract', '--simplify', '--unused'],
-  generate:  ['--force'],
-  todo:      ['--fix', '--prioritize'],
-  fetch:     ['--raw'],
-  changelog: ['--since', '--days', '--output'],
-  migrate:   ['--to'],
-  deps:      ['--security', '--outdated', '--unused'],
+// Every option cli/index.ts declares; completions-sync.test.ts compares the two.
+export const COMMAND_FLAGS: Record<string, string[]> = {
+  fix:            ['--auto', '--max-iterations', '--no-commit'],
+  edit:           ['--no-commit', '--instruction'],
+  search:         ['--type', '--max', '--no-ai'],
+  diff:           ['--staged'],
+  pr:             ['--title', '--review'],
+  run:            ['--fix'],
+  test:           ['--generate'],
+  agent:          ['--parallel', '--provider', '--round-robin', '--no-save'],
+  refactor:       ['--rename', '--extract', '--simplify', '--unused'],
+  compare:        ['--approach'],
+  generate:       ['--force'],
+  docs:           ['--readme', '--api'],
+  snippet:        ['--file', '--lines', '--tag'],
+  scaffold:       ['--list', '--description'],
+  boilerplate:    ['--list', '--force', '--output'],
+  todo:           ['--fix', '--prioritize'],
+  fetch:          ['--raw'],
+  changelog:      ['--since', '--days', '--output'],
+  log:            ['--author', '--since', '--count', '--impact'],
+  summarize:      ['--meeting', '--bullet', '--length'],
+  migrate:        ['--to', '--force'],
+  deps:           ['--security', '--outdated', '--unused'],
+  format:         ['--check', '--style'],
+  translate:      ['--to', '--apply'],
+  debug:          ['--error', '--stacktrace'],
+  benchmark:      ['--memory', '--complexity'],
+  security:       ['--owasp'],
+  typecheck:      ['--strict', '--convert'],
+  optimize:       ['--bundle', '--sql', '--react'],
+  undo:           ['--list', '--file', '--clean'],
+  clean:          ['--backups', '--history', '--checkpoints', '--all'],
+  watch:          ['--on-change', '--debounce', '--ignore'],
+  hooks:          ['--hook', '--force'],
+  blame:          ['--line', '--hotspots'],
+  learn:          ['--update', '--auto'],
+  context:        ['--rule'],
+  regex:          ['--explain', '--test'],
+  cron:           ['--explain', '--next'],
+  csv:            ['--query', '--convert'],
+  http:           ['--data', '--header', '--curl'],
+  'diff-files':   ['--explain'],
+  stats:          ['--loc', '--complexity'],
+  map:            ['--symbols', '--deps', '--output'],
+  cost:           ['--detailed', '--reset', '--budget'],
+  history:        ['--clear', '--search'],
+  'config-export': ['--import'],
+  metrics:        ['--reset'],
+  tutorial:       ['--skip'],
+  update:         ['--check'],
 };
 
-const GLOBAL_FLAGS = ['--json', '-y', '--yes', '--no-color', '--quiet', '--dry-run', '-v', '--version', '-h', '--help'];
+const GLOBAL_FLAGS = [
+  '--json', '-y', '--yes', '--no-color', '--quiet', '--dry-run', '--system-prompt', '--max-turns', '--output-format',
+  '-v', '--version', '-h', '--help',
+];
 
 // ─── Bash Completion ─────────────────────────────────────────────────────────
 
@@ -131,6 +168,7 @@ function generateZsh(): string {
     docs: 'AI-powered documentation generator',
     snippet: 'Manage code snippets',
     scaffold: 'Scaffold a new project from template',
+    boilerplate: 'Generate starter files from a template',
     shell: 'AI-enhanced interactive shell',
     todo: 'Scan for TODO/FIXME/HACK comments',
     fetch: 'Fetch URL content',
@@ -211,6 +249,9 @@ ${cmdEntries}
     '--no-color[Disable color output]' \\
     '--quiet[Minimal output]' \\
     '--dry-run[Show changes without writing files]' \\
+    '--system-prompt[Override the default system prompt]:text:' \\
+    '--max-turns[Max conversation turns]:number:' \\
+    '--output-format[Output format]:format:(text json stream-json)' \\
     '(-v --version)'{-v,--version}'[Show version]' \\
     '1:command:->command' \\
     '*::arg:->args'
@@ -258,6 +299,7 @@ function generateFish(): string {
     docs: 'AI-powered documentation generator',
     snippet: 'Manage code snippets',
     scaffold: 'Scaffold a new project from template',
+    boilerplate: 'Generate starter files from a template',
     shell: 'AI-enhanced interactive shell',
     todo: 'Scan for TODO/FIXME/HACK comments',
     fetch: 'Fetch URL content',
@@ -328,6 +370,9 @@ function generateFish(): string {
     `complete -c orion -l 'no-color' -d 'Disable color output'`,
     `complete -c orion -l 'quiet' -d 'Minimal output'`,
     `complete -c orion -l 'dry-run' -d 'Show changes without writing files'`,
+    `complete -c orion -l 'system-prompt' -x -d 'Override the default system prompt'`,
+    `complete -c orion -l 'max-turns' -x -d 'Max conversation turns'`,
+    `complete -c orion -l 'output-format' -x -a 'text json stream-json' -d 'Output format'`,
     `complete -c orion -s 'v' -l 'version' -d 'Show version'`,
     `complete -c orion -s 'h' -l 'help' -d 'Show help'`,
   ].join('\n');

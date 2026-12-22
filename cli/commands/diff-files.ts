@@ -16,6 +16,9 @@ import {
   loadProjectContext,
   getCurrentDirectoryContext,
   printError,
+  printInfo,
+  printWarning,
+  decodeUtf8Strict,
 } from '../utils.js';
 import { createStreamHandler, printCommandError } from '../shared.js';
 import { commandHeader, divider, table as uiTable, palette, badge } from '../ui.js';
@@ -230,6 +233,15 @@ function displayDiff(diff: DiffResult): void {
   }
 }
 
+function isUtf8Text(bytes: Buffer): boolean {
+  try {
+    decodeUtf8Strict(bytes, '');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   const kb = bytes / 1024;
@@ -277,12 +289,35 @@ export async function diffFilesCommand(
     return;
   }
 
-  const contentA = fs.readFileSync(resolvedA, 'utf-8');
-  const contentB = fs.readFileSync(resolvedB, 'utf-8');
+  const bytesA = fs.readFileSync(resolvedA);
+  const bytesB = fs.readFileSync(resolvedB);
+
+  // Decoding turns every byte it cannot read into the same character, so two
+  // different files can look identical as text: compare the bytes first.
+  if (!bytesA.equals(bytesB)) {
+    const notText = [bytesA, bytesB]
+      .map((bytes, i) => (isUtf8Text(bytes) ? null : path.basename([fileA, fileB][i])))
+      .filter((name): name is string => name !== null);
+    if (notText.length > 0) {
+      printWarning(`The files are different (${formatSize(bytesA.length)} and ${formatSize(bytesB.length)}).`);
+      printInfo(`No line-by-line diff: ${notText.join(' and ')} ${notText.length > 1 ? 'are' : 'is'} not UTF-8 text.`);
+      console.log();
+      jsonOutput('diff-files', {
+        fileA: { path: resolvedA, size: bytesA.length },
+        fileB: { path: resolvedB, size: bytesB.length },
+        identical: false,
+        notText,
+      });
+      return;
+    }
+  }
+
+  const contentA = bytesA.toString('utf-8');
+  const contentB = bytesB.toString('utf-8');
   const linesA = contentA.split('\n').length;
   const linesB = contentB.split('\n').length;
-  const sizeA = Buffer.byteLength(contentA, 'utf-8');
-  const sizeB = Buffer.byteLength(contentB, 'utf-8');
+  const sizeA = bytesA.length;
+  const sizeB = bytesB.length;
 
   // Compute diff
   const diff = computeDiff(contentA, contentB);

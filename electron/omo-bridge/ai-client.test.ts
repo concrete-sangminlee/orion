@@ -16,7 +16,7 @@ vi.mock('http', () => ({ default: { get: httpGet }, get: httpGet }))
 const httpsGet = vi.hoisted(() => vi.fn())
 vi.mock('https', () => ({ default: { get: httpsGet }, get: httpsGet }))
 
-type Installed = string | { name: string; remote_host?: string; remote_model?: string }
+type Installed = string | { name: string; remote_host?: string; remote_model?: string; capabilities?: string[]; details?: { family: string } }
 /** Make the Ollama probe answer with these installed models, or fail like a stopped server. */
 function ollamaServes(models: Installed[] | null) {
   httpGet.mockImplementation((_url: string, _opts: unknown, onResponse: (res: EventEmitter) => void) => {
@@ -59,6 +59,7 @@ import {
   callAIStreaming,
   checkOllama,
   completeAI,
+  refreshOllama,
   resolveModel,
   setCustomPrompts,
 } from './ai-client'
@@ -223,6 +224,48 @@ describe('resolveModel', () => {
       expect(sdk.openaiCreate).not.toHaveBeenCalled()
     })
 
+    it('passes over embedding models, which cannot chat', async () => {
+      ollamaServes([
+        { name: 'nomic-embed-text:latest', details: { family: 'nomic-bert' } },
+        { name: 'bge-m3:latest', details: { family: 'bert' } },
+        { name: 'qwen3-embedding:0.6b', details: { family: 'qwen3' } },
+        { name: 'my-search:latest', capabilities: ['embedding'] },
+        { name: 'embedded-c-coder:7b', details: { family: 'llama' } },
+        { name: 'embed-notes:latest', capabilities: ['completion'] },
+      ])
+      await expect(checkOllama()).resolves.toEqual({ available: true, models: ['embedded-c-coder:7b', 'embed-notes:latest'] })
+    })
+
+    it('calls the model installed now, not one removed since the last probe', async () => {
+      ollamaServes(['llama3.2:latest'])
+      await checkOllama()
+      ollamaServes(['mistral:latest'])
+      sdk.openaiCreate.mockResolvedValue(openaiReply('ok'))
+      await completeAI('Ollama', 'hi', {}, null)
+      expect(sdk.openaiCreate.mock.calls[0][0]).toMatchObject({ model: 'mistral:latest' })
+    })
+
+    it('does not wait long for a slow server when it already has a list', async () => {
+      ollamaServes(['llama3.2:latest'])
+      await checkOllama()
+      httpGet.mockImplementation(() => Object.assign(new EventEmitter(), { destroy() {} }))
+      vi.useFakeTimers()
+      try {
+        let done = false
+        void refreshOllama('Ollama', {}).then(() => { done = true })
+        await vi.advanceTimersByTimeAsync(500)
+        expect(done).toBe(true)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('does not probe Ollama for a provider that has a key', async () => {
+      httpGet.mockClear()
+      await refreshOllama('Claude Opus 5.5', ALL_KEYS)
+      expect(httpGet).not.toHaveBeenCalled()
+    })
+
     it('probes Ollama for an inline edit when it was not running at startup', async () => {
       ollamaServes(null)
       await checkOllama()
@@ -240,7 +283,7 @@ describe('resolveModel', () => {
 
       sdk.openaiCreate.mockResolvedValue(openaiReply('ok'))
       await callAI('Ollama', 'hi', {}, null)
-      expect(sdk.openaiCtor).toHaveBeenCalledWith({ apiKey: 'ollama', baseURL: 'http://localhost:11434/v1' })
+      expect(sdk.openaiCtor).toHaveBeenCalledWith({ apiKey: 'ollama', baseURL: 'http://localhost:11434/v1', organization: null, project: null })
       expect(sdk.openaiCreate.mock.calls[0][0]).toMatchObject({ model: 'qwen2.5-coder:7b' })
     })
   })
@@ -276,7 +319,7 @@ describe('provider requests', () => {
   it('sends Kimi to Moonshot with max_tokens', async () => {
     sdk.openaiCreate.mockResolvedValue(openaiReply('ok'))
     await callAI('Kimi K3.1 Pro', 'hi', ALL_KEYS, null)
-    expect(sdk.openaiCtor).toHaveBeenCalledWith({ apiKey: 'sk-kimi', baseURL: MOONSHOT_BASE_URL })
+    expect(sdk.openaiCtor).toHaveBeenCalledWith({ apiKey: 'sk-kimi', baseURL: MOONSHOT_BASE_URL, organization: null, project: null })
     const [request] = sdk.openaiCreate.mock.calls[0]
     expect(request).toMatchObject({ model: 'kimi-k3.1-pro', max_tokens: 4096 })
   })
@@ -284,18 +327,24 @@ describe('provider requests', () => {
   it('sends Gemini to the Gemini OpenAI-compatible endpoint', async () => {
     sdk.openaiCreate.mockResolvedValue(openaiReply('ok'))
     await callAI('Gemini 3.6 Flash', 'hi', ALL_KEYS, null)
-    expect(sdk.openaiCtor).toHaveBeenCalledWith({ apiKey: 'gm-key', baseURL: GEMINI_OPENAI_BASE_URL })
+    expect(sdk.openaiCtor).toHaveBeenCalledWith({ apiKey: 'gm-key', baseURL: GEMINI_OPENAI_BASE_URL, organization: null, project: null })
     expect(sdk.openaiCreate.mock.calls[0][0]).toMatchObject({ model: 'gemini-3.6-flash' })
   })
 
   it('sends OpenAI requests to the default endpoint with max_completion_tokens', async () => {
     sdk.openaiCreate.mockResolvedValue(openaiReply('ok'))
     await callAI('GPT-6.1 Sol', 'hi', ALL_KEYS, null)
-    expect(sdk.openaiCtor).toHaveBeenCalledWith({ apiKey: 'sk-oai' })
+    expect(sdk.openaiCtor).toHaveBeenCalledWith({ apiKey: 'sk-oai', baseURL: 'https://api.openai.com/v1' })
     const [request] = sdk.openaiCreate.mock.calls[0]
     expect(request).toMatchObject({ model: 'gpt-6.1-sol', max_completion_tokens: 16000 })
     expect(request).not.toHaveProperty('max_tokens')
     expect(request).not.toHaveProperty('temperature')
+  })
+
+  it('sends Claude requests to the Anthropic endpoint, whatever the shell sets', async () => {
+    sdk.anthropicCreate.mockResolvedValue(anthropicReply('ok'))
+    await callAI('Claude Opus 5.5', 'hi', ALL_KEYS, null)
+    expect(sdk.anthropicCtor).toHaveBeenCalledWith({ apiKey: 'sk-ant', authToken: null, baseURL: 'https://api.anthropic.com' })
   })
 
   it('calls Claude Opus 5.5 without sampling parameters and keeps the Korean system prompt', async () => {
@@ -428,6 +477,10 @@ describe('conversation history', () => {
     await callAI('Claude Opus 5.5', 'q', ALL_KEYS, null, { systemPrompt: 'y'.repeat(MAX_REQUEST_SYSTEM_PROMPT_CHARS + 500) })
     expect(sdk.anthropicCreate.mock.calls[1][0].system).not.toContain('Current file')
     expect(sdk.anthropicCreate.mock.calls[1][0].system).not.toContain('y'.repeat(MAX_REQUEST_SYSTEM_PROMPT_CHARS + 1))
+
+    // Cut inside a number, its first part would no longer be recognized and masked.
+    await callAI('Claude Opus 5.5', 'q', ALL_KEYS, null, { systemPrompt: `${'y'.repeat(MAX_REQUEST_SYSTEM_PROMPT_CHARS - 13)} 900101-1234567` })
+    expect(sdk.anthropicCreate.mock.calls[2][0].system).not.toContain('900101')
   })
 
   it('passes the abort signal to the SDK and rejects an aborted stream', async () => {

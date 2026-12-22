@@ -1,6 +1,7 @@
 import type { BrowserWindow, WebContents } from 'electron'
 import { IPC } from '../../shared/ipc-channels'
 import { abortAllTurns, startOmo, sendToOmo, stopOmo, setApiKeys, setPrompts } from '../omo-bridge/bridge'
+import { anthropicClientOptions } from '../omo-bridge/ai-client'
 import { handle, listen, emit } from './typed-ipc'
 import { getApiKeyStore } from '../secrets'
 import { normalizeApiKeyPatch } from '../secrets/api-key-store'
@@ -74,7 +75,7 @@ export function registerOmoHandlers(getWindow: () => BrowserWindow | null) {
     getAnthropicKey: () => getApiKeyStore().keys().anthropic,
     createAnthropic: async (apiKey) => {
       const Anthropic = (await import('@anthropic-ai/sdk')).default
-      return new Anthropic({ apiKey })
+      return new Anthropic(anthropicClientOptions(apiKey))
     },
   })
   handle('ai:complete', async (_event, request: unknown) => {

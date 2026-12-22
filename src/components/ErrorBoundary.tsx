@@ -9,6 +9,10 @@ interface ErrorBoundaryState {
 
 interface ErrorBoundaryProps {
   children: React.ReactNode
+  /** Fill the area the children had instead of the whole window. */
+  inline?: boolean
+  /** The children are tried again when this changes (another file, new content). */
+  resetKey?: unknown
 }
 
 export default class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
@@ -25,6 +29,10 @@ export default class ErrorBoundary extends React.Component<ErrorBoundaryProps, E
     this.setState({ errorInfo: info })
     console.error('[Orion ErrorBoundary] Uncaught error:', error)
     console.error('[Orion ErrorBoundary] Component stack:', info.componentStack)
+  }
+
+  componentDidUpdate(previous: ErrorBoundaryProps): void {
+    if (this.state.hasError && previous.resetKey !== this.props.resetKey) this.handleDismiss()
   }
 
   handleReload = (): void => {
@@ -67,8 +75,9 @@ export default class ErrorBoundary extends React.Component<ErrorBoundaryProps, E
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            height: '100vh',
-            width: '100vw',
+            height: this.props.inline ? '100%' : '100vh',
+            width: this.props.inline ? '100%' : '100vw',
+            overflow: 'auto',
             background: 'var(--bg-primary, #0d1117)',
             color: 'var(--text-primary, #e6edf3)',
             fontFamily: 'var(--font-sans, system-ui, sans-serif)',
@@ -137,7 +146,7 @@ export default class ErrorBoundary extends React.Component<ErrorBoundaryProps, E
                 lineHeight: 1.6,
               }}
             >
-              Orion encountered an unexpected error. You can reload the window, copy the error details for a bug report, or try dismissing this message.
+              {this.props.inline ? 'This part of the window could not be shown. Your open files, unsaved edits included, are kept.' : 'Orion encountered an unexpected error.'} You can reload the window, copy the error details for a bug report, or try dismissing this message.
             </p>
 
             {this.state.error && (

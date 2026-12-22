@@ -50,6 +50,15 @@ describe('TimelinePanel git commits', () => {
     expect(useFileHistoryStore.getState().gitCommits.get('/w/a.ts')).toBeUndefined()
   })
 
+  it('says which versions are gone after a restart', async () => {
+    const { addSnapshot } = useFileHistoryStore.getState()
+    addSnapshot('/w/a.ts', 'small', 'Saved')
+    addSnapshot('/w/a.ts', 'x'.repeat(3_000_000), 'Saved')
+    await act(async () => { render(<TimelinePanel />) })
+    expect(screen.getAllByText('this session only')).toHaveLength(1)
+    expect(useFileHistoryStore.getState().sessionOnly.has(useFileHistoryStore.getState().getSnapshots('/w/a.ts')[0].id)).toBe(true)
+  })
+
   describe('when the active file changes under an open question', () => {
     const contentOf = (path: string) => useEditorStore.getState().openFiles.find((f) => f.path === path)?.content
 

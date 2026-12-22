@@ -8,6 +8,7 @@ import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OpenFile } from '@shared/types'
 import { useEditorStore } from '@/store/editor'
+import { useFileStore } from '@/store/files'
 import { useProblemsStore } from '@/store/problems'
 import { DEFAULT_USER_SETTINGS, SETTINGS_STORAGE_KEYS } from '@/store/settingsPersistence'
 import { useToastStore } from '@/store/toast'
@@ -16,8 +17,9 @@ import { createFakeMonaco, fakeModel } from '@/providers/__tests__/fakeMonaco'
 interface MountedEditor {
   props: { path?: string; value?: string; options?: Record<string, unknown>; onMount?: (editor: unknown, monaco: unknown) => void }
   value: string
-  decorations: Array<{ options?: { after?: { content?: string } } }>
+  decorations: Array<{ options?: { after?: { content?: string }; linesDecorationsClassName?: string } }>
   actions: string[]
+  runAction: (id: string) => void
 }
 
 const fake = vi.hoisted(() => ({
@@ -50,7 +52,7 @@ vi.mock('@monaco-editor/react', async () => {
 
   function Editor(props: MountedEditor['props']) {
     const ref = React.useRef<MountedEditor | null>(null)
-    if (!ref.current) ref.current = { props, value: props.value ?? '', decorations: [], actions: [] }
+    if (!ref.current) ref.current = { props, value: props.value ?? '', decorations: [], actions: [], runAction: () => {} }
     const mounted = ref.current
     mounted.props = props
     React.useEffect(() => {
@@ -65,7 +67,13 @@ vi.mock('@monaco-editor/react', async () => {
         getModel: () => model,
         hasTextFocus: () => false,
         getAction: () => null,
-        addAction: ({ id }: { id: string }) => { mounted.actions.push(id); return { dispose() {} } },
+        addAction: ({ id, run }: { id: string; run: (editor: unknown) => void }) => {
+          mounted.actions.push(id)
+          const previous = mounted.runAction
+          mounted.runAction = (wanted) => (wanted === id ? run(api) : previous(wanted))
+          return { dispose() {} }
+        },
+        getSelection: () => ({}),
         // A disposed Monaco editor ignores decoration changes.
         deltaDecorations: (_old: string[], next: MountedEditor['decorations']) => {
           if (disposed) return []
@@ -289,5 +297,44 @@ describe('Problems feed (#61)', () => {
       expect(fake.editors).toHaveLength(1)
       expect(lensMessages(fake.editors[0])).toEqual(['Still bad'])
     })
+  })
+})
+
+describe('git gutter in an editor Monaco mounts after the file is shown', () => {
+  const marks = (editor: MountedEditor) => editor.decorations.map((d) => d.options?.linesDecorationsClassName).filter(Boolean)
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+
+  beforeEach(() => {
+    fake.asyncMount = true
+    ;(window as unknown as { api: Record<string, unknown> }).api.gitDiffFile = vi.fn().mockResolvedValue([{ type: 'added', startLine: 1, count: 1 }])
+    useFileStore.setState({ rootPath: '/w' })
+  })
+  afterEach(() => useFileStore.setState({ rootPath: null }))
+
+  it('marks the first file opened, and the new editor after a remount', async () => {
+    await act(async () => { render(<EditorPanel />) })
+    await settle()
+    expect(marks(fake.editors[0])).toEqual(['orion-git-gutter-added'])
+
+    // An image has no editor; the text file shown next gets a new one.
+    await act(async () => { useEditorStore.setState({ openFiles: [], activeFilePath: null }) })
+    await act(async () => { useEditorStore.setState({ openFiles: [file('/w/a.ts', 'x')], activeFilePath: '/w/a.ts' }) })
+    await settle()
+    expect(fake.editors).toHaveLength(1)
+    expect(marks(fake.editors[0])).toEqual(['orion-git-gutter-added'])
+  })
+})
+
+describe('AI: Explain Selection', () => {
+  it('names the file shown now, not the one the editor was mounted with', async () => {
+    useEditorStore.setState({ openFiles: [file('/w/a.ts', 'a'), { ...file('/w/b.py', 'b'), language: 'python' }], activeFilePath: '/w/a.ts' })
+    await act(async () => { render(<EditorPanel />) })
+    await act(async () => { useEditorStore.getState().setActiveFile('/w/b.py') })
+    const details: unknown[] = []
+    const listener = (e: Event) => { details.push((e as CustomEvent).detail) }
+    window.addEventListener('orion:ai-context-action', listener)
+    fake.editors[0].runAction('orion-ai-explain')
+    window.removeEventListener('orion:ai-context-action', listener)
+    expect(details).toEqual([expect.objectContaining({ action: 'explain', filePath: '/w/b.py', language: 'python' })])
   })
 })

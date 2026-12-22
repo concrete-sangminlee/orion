@@ -190,22 +190,23 @@ export function findFilesContaining(
   return { matches, scanTruncated: truncated };
 }
 
+/** Whether `name` occurs in `text` as a whole name, not as part of a longer one. */
+export function containsSymbol(text: string, name: string): boolean {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\p{L}\\p{N}_$])${escaped}(?![\\p{L}\\p{N}_$])`, 'u').test(text);
+}
+
 /**
  * Parse multi-file AI response with ===FILE: <path>=== delimiters.
  */
 function parseMultiFileResponse(response: string): Map<string, string> {
   const fileMap = new Map<string, string>();
-  const regex = /===FILE:\s*(.+?)===\n([\s\S]*?)===END FILE===/g;
+  const regex = /===FILE:\s*(.+?)===\r?\n([\s\S]*?)===END FILE===/g;
 
   let match;
   while ((match = regex.exec(response)) !== null) {
     const filePath = match[1].trim();
-    let content = match[2];
-    // Remove trailing newline if present
-    if (content.endsWith('\n')) {
-      content = content.slice(0, -1);
-    }
-    fileMap.set(filePath, content);
+    fileMap.set(filePath, match[2]);
   }
 
   return fileMap;
@@ -334,7 +335,7 @@ async function handleRename(
   await askAI(fullPrompt, userMessage, callbacks, { requireComplete: true });
 
   const response = getResponse();
-  const { allowed: fileChanges, refused } = confineRenameChanges(
+  const { allowed, refused } = confineRenameChanges(
     parseMultiFileResponse(response),
     searchDir,
     matchingFiles,
@@ -342,6 +343,28 @@ async function handleRename(
 
   for (const aiPath of refused) {
     printError(`Refusing to write ${aiPath}: it is not one of the files that contain "${oldName}".`);
+  }
+
+  // The model answers without a final newline or CRLF line ends: keep the file's own.
+  const fileChanges = new Map(Array.from(allowed, ([absPath, content]) =>
+    [absPath, cleanAIFileOutput(content, originals.get(absPath) ?? null)] as const));
+
+  // A file the AI emptied, left out or returned unchanged would leave the
+  // rename half done and the code broken. Files that only hold a longer name
+  // (getAll for get) are rightly left out.
+  const incomplete = matchingFiles.filter(f => {
+    const original = originals.get(f) ?? '';
+    const content = fileChanges.get(f) ?? original;
+    return content === '' || (content === original && containsSymbol(original, oldName));
+  });
+  if (incomplete.length > 0) {
+    console.log();
+    printError(`The AI's rename is incomplete: it did not change ${incomplete.map(f => path.relative(searchDir, f)).join(', ')}, which use "${oldName}".`);
+    printInfo('Nothing was changed. Run the rename again, or on a smaller directory.');
+    console.log();
+    jsonOutput('refactor_rename_result', { success: false, incomplete: incomplete.map(f => path.relative(searchDir, f)) });
+    process.exitCode = 1;
+    return;
   }
 
   if (fileChanges.size === 0) {
@@ -369,6 +392,12 @@ async function handleRename(
     filesChanged: fileChanges.size,
     files: Array.from(fileChanges.keys(), absPath => path.relative(searchDir, absPath)),
   });
+
+  // Possibly on purpose (an unrelated local variable), so only pointed out.
+  const leftOver = Array.from(fileChanges).filter(([, content]) => containsSymbol(content, oldName)).map(([f]) => path.relative(searchDir, f));
+  if (leftOver.length > 0) {
+    printWarning(`"${oldName}" still occurs after the rename in ${leftOver.join(', ')}. Check the diff.`);
+  }
 
   // Confirm
   let action: string;

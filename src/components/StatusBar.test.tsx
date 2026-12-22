@@ -165,4 +165,15 @@ describe('StatusBar keyboard access', () => {
     render(<StatusBar />)
     expect(screen.queryByRole('button', { name: /error\(s\)/ })).toBeNull()
   })
+
+  it('shows the cursor of the pane its commands act on, not always the first pane', () => {
+    withFile()
+    render(<StatusBar />)
+    const send = (name: string, line: number) => act(() => {
+      window.dispatchEvent(new CustomEvent(name, { detail: { line, column: 2, selectedChars: 0, selectedLines: 0, totalLines: 9 } }))
+    })
+    send('orion:target-cursor', 7)
+    send('orion:cursor-position', 3)
+    expect(screen.getByRole('button', { name: /^Line 7, Column 2/ })).toBeTruthy()
+  })
 })

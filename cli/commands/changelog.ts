@@ -17,6 +17,9 @@ import {
   runGitCommand,
   loadProjectContext,
   writeFileContent,
+  cleanAIFileOutput,
+  decodeUtf8Strict,
+  checkGitRef,
 } from '../utils.js';
 import { createSilentStreamHandler, printCommandError } from '../shared.js';
 import { getPipelineOptions, jsonOutput } from '../pipeline.js';
@@ -72,7 +75,7 @@ function getGitLog(since?: string, days?: number): string {
   const args: string[] = ['log', '--oneline', '--no-merges'];
 
   if (since) {
-    args.push(`${since}..HEAD`);
+    args.push(`${checkGitRef(since)}..HEAD`);
   } else if (days) {
     args.push(`--since=${days} days ago`);
   } else {
@@ -177,9 +180,13 @@ export async function changelogCommand(options: ChangelogCommandOptions): Promis
 
     const { callbacks, getResponse } = createSilentStreamHandler(spinner, 'Changelog generated');
 
-    await askAI(fullSystemPrompt, userMessage, callbacks);
+    // The reply goes into the user's file, so a cut-off one is refused.
+    await askAI(fullSystemPrompt, userMessage, callbacks, { requireComplete: true });
 
-    const changelog = getResponse().trim();
+    const changelog = cleanAIFileOutput(getResponse(), null).trim();
+    if (!changelog) {
+      throw new Error('The AI returned an empty changelog. Nothing was written.');
+    }
 
     // Output to file if requested
     if (options.output) {
@@ -191,7 +198,7 @@ export async function changelogCommand(options: ChangelogCommandOptions): Promis
           // Keep the existing history: back it up, then prepend the new section.
           const backupPath = createBackup(outputPath);
           printInfo(`Backup saved: ${palette.dim(backupPath)}`);
-          writeFileContent(outputPath, prependChangelogSection(fs.readFileSync(outputPath, 'utf-8'), changelog));
+          writeFileContent(outputPath, prependChangelogSection(decodeUtf8Strict(fs.readFileSync(outputPath), path.basename(outputPath)), changelog));
           printSuccess(`Changelog prepended to ${colors.file(outputPath)}`);
         } else {
           writeFileContent(outputPath, changelog + '\n');

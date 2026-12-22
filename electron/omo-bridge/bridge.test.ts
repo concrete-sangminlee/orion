@@ -271,6 +271,21 @@ describe('sendToOmo', () => {
     expect(payloads('chat-response')[0]).toMatchObject({ requestId: 'o', content: '로컬 답변', model: 'qwen2.5-coder:7b' })
   })
 
+  it('notices a changed model list, tells the renderer and uses it', async () => {
+    ollamaServes(['llama3.2:latest'])
+    await startOmo(e => events.push(e))
+    ollamaServes(['mistral:latest'])
+    sdk.openaiCreate.mockResolvedValue((async function* () {
+      yield { choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] }
+    })())
+
+    sendToOmo({ type: 'chat', payload: { message: 'hi', model: 'Ollama', requestId: 'm' } })
+    await vi.waitFor(() => expect(of('chat-response')).toHaveLength(1))
+
+    expect(sdk.openaiCreate.mock.calls[0][0]).toMatchObject({ model: 'mistral:latest' })
+    expect(of('ollama-status').at(-1)?.payload).toEqual({ available: true, models: ['mistral:latest'] })
+  })
+
   it('does not send the chat to an Ollama cloud model nobody chose, and says no local model is installed', async () => {
     setApiKeys({})
     ollamaServes([{ name: 'gpt-oss:120b-cloud', remote_model: 'gpt-oss:120b', remote_host: 'https://ollama.com:443' }])
@@ -280,7 +295,7 @@ describe('sendToOmo', () => {
 
     expect(sdk.openaiCreate).not.toHaveBeenCalled()
     expect(of('ollama-status').at(-1)?.payload).toEqual({ available: true, models: [] })
-    expect(payloads('chat-response')[0].content).toContain('이 컴퓨터에서 실행되는 모델이 없습니다')
+    expect(payloads('chat-response')[0].content).toContain('이 컴퓨터에서 실행되는 대화용 모델이 없습니다')
   })
 
   it('says Ollama is not running only after the new probe fails', async () => {

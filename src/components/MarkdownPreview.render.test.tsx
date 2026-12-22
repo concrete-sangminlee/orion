@@ -111,3 +111,72 @@ describe('mailto and tel links', () => {
     open.mockRestore()
   })
 })
+
+describe('Mermaid blocks with nothing to draw yet', () => {
+  for (const source of ['pie', 'pie\ntitle Pets', 'sequenceDiagram', 'sequencediagram x']) {
+    it(`shows the source of ${JSON.stringify(source)} instead of recursing without end`, () => {
+      const doc = parse(parseMarkdown('```mermaid\n' + source + '\n```'))
+      expect(doc.querySelector('.md-mermaid-code code')?.textContent).toBe(source)
+    })
+  }
+})
+
+describe('code blocks', () => {
+  /** The code of each block as shown, without the line numbers. */
+  const codeOf = (markdown: string) => Array.from(parse(parseMarkdown(markdown)).querySelectorAll('.md-code-block code')).map((code) =>
+    Array.from(code.querySelectorAll('.md-code-line')).map((line) => {
+      line.querySelectorAll('.md-code-ln, .md-code-blank').forEach((el) => el.remove())
+      return line.textContent
+    }).join('\n'))
+
+  it('show the code as written', () => {
+    const code = "kill $$ && grep 'foo$' x $& $` // it's 1\n\nclass A { b = \"<b>\" } /* a\nb */"
+    expect(codeOf('```js\n' + code + '\n```')).toEqual([code])
+  })
+
+  it('keep hostile code and info strings as text', () => {
+    const code = '</span></code></pre><img src=x onerror=alert(1)><script>alert(1)</script>\n"><svg onload=alert(1)> \'onclick=\'x'
+    const markdown = '```"><img/src=x/onerror=alert(1)>\n' + code + '\n```\n\n> ~~~html\n> <script>alert(1)</script>\n> ~~~'
+    const doc = parse(parseMarkdown(markdown))
+    expect(doc.querySelectorAll('script, img, svg[onload]')).toHaveLength(0)
+    expect(injectedAttributes(doc)).toEqual([])
+    expect(codeOf(markdown)).toEqual([code, '<script>alert(1)</script>'])
+  })
+
+  it('open with any info string and end at their own fence', () => {
+    expect(codeOf('```c++\nint x;\n```\n\nprose\n\n```js title="a b"\ny\n```\n\n````md\n```\nz\n```\n````')).toEqual(['int x;', 'y', '```\nz\n```'])
+    const doc = parse(parseMarkdown('```c++\nint x;\n```\n\nprose'))
+    expect(doc.querySelector('.md-code-lang')?.textContent).toBe('c++')
+    expect(doc.querySelector('p')?.textContent).toBe('prose')
+  })
+
+  it('stay in their list item or quote', () => {
+    expect(codeOf('- item\n\n  ```js\n  if (a)\n    b\n  ```\n- ```\n  c\n  ```')).toEqual(['if (a)\n  b', 'c'])
+    const quoted = parse(parseMarkdown('> ```js\n> a\n> ```\n\nafter'))
+    expect(quoted.querySelector('blockquote .md-code-block')).toBeTruthy()
+    expect(codeOf('> ```js\n> a\n> ```\n\nafter')).toEqual(['a'])
+  })
+
+  it('Copy leaves out the line numbers and keeps blank lines empty', () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const { container } = render(<MarkdownPreview content={'```js\nconst a = 1\n\nb()\n```'} />)
+    fireEvent.click(container.querySelector('.md-code-copy')!)
+    expect(writeText).toHaveBeenCalledWith('const a = 1\n\nb()')
+    expect(container.querySelectorAll('.md-code-ln')).toHaveLength(3)
+  })
+})
+
+describe('files with Windows line breaks', () => {
+  const source = '---\ntitle: T\n---\n# Setup\n\n```js\nlet x\n```\n\n|a|b|\n|-|-|\n|1|2|\n'
+
+  it('render as they do with \\n', () => {
+    expect(parseMarkdown(source.replace(/\n/g, '\r\n'))).toBe(parseMarkdown(source))
+    const { container } = render(<MarkdownPreview content={source.replace(/\n/g, '\r\n')} />)
+    expect(container.querySelector('.md-frontmatter')?.textContent).toContain('title')
+    expect(container.querySelector('.md-code-block')).toBeTruthy()
+    expect(container.querySelectorAll('table.md-table td')).toHaveLength(2)
+    // The table of contents is built from the source too.
+    expect(container.querySelector('[title="Table of Contents"]')).toBeTruthy()
+  })
+})
