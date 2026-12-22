@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- Ollama cloud models (`…-cloud`) now follow the client-data protection policy and appear in the transmission log. They answer through the local Ollama address but send the text to ollama.com, so they passed unmasked, even when cloud AI was blocked. Orion no longer picks one by itself.
+- `orion run --fix` does not send files that usually hold credentials (`.env`, `*.pem`, SSH keys), and a malformed `~/.orion/config.json` is reported without quoting it. It used to be ignored, which could send code to a cloud provider instead of the chosen local model.
 - Personal-data masking covers the whole email, phone or account number when part of it is one of your custom terms, and a type you turned off no longer hides one that is on.
 - `orion chat` stops with the reason when the configured provider is unavailable, instead of sending the conversation to another provider; `orion session resume` uses the provider and model the session was created with.
 - `orion env` no longer copies parts of multi-line secrets into `.env.example`.
@@ -84,7 +86,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CodeLens reference counts read each open file once.** They copied and scanned every open model again for each definition in the file; each model's identifier counts are now computed once and kept until it changes.
 
 ### Fixed
-- Saving replaces the file in one step, so a crash or a full disk during a save no longer loses the old text.
+- Timeline: switching files while a Restore or Clear question is open no longer applies it to the other file.
+- AI completions are now shown in the editor, including multi-line ones, and Tab inserts only a suggestion you can see. They were inserted without ever being displayed.
+- Completions at the end of a file no longer insert chat-style prose from Ollama.
+- Turning AI autocomplete on or off in the status bar is remembered after a restart.
+- If a window crashes, Orion offers to reload or close it instead of leaving a blank window without buttons, and ends its terminals.
+- Unsaved changes from a crashed session are no longer overwritten when you start typing before choosing Restore, and Restore no longer skips files that were deleted, cannot be read or have newer edits.
+- Local file history no longer fills the storage that chats, settings and crash recovery need.
+- Ctrl+Shift+S no longer overwrites the original file when Caps Lock is on, and Ctrl+S and Ctrl+G work with Caps Lock on.
+- Stage All refuses, naming the files, while conflicted files still contain conflict markers.
+- Merging a branch that shares its name with a tag merges the branch, not the tag.
+- Cherry-picking a commit the branch already has no longer leaves your next commit under someone else's name; a stopped cherry-pick or revert shows Continue and Abort.
+- Stash Apply, Pop and Drop refuse to act on a different stash when the stash list has changed.
+- Editor change markers and diffs work when git is set up with an external diff tool or forced colours.
+- Discarding an untracked folder that contains ignored files no longer reports a separate git repository, discarding inside a submodule explains why it cannot, and remotes with spaces in their path are listed.
+- macOS: the default terminal is a login shell with a UTF-8 locale, so Homebrew and nvm tools are found and non-ASCII text displays correctly.
+- Terminals keep running when you click a link that opens in the browser.
+- `orion run --fix` sends the files named in the error to the AI, and no longer overwrites a file the AI was not shown or writes code fences into it.
+- `orion test` runs your project's own `npm test` script, so it no longer passes when `npm test` fails.
+- `orion config` keeps a private backup of a malformed config file before replacing it.
+- `--dry-run` works for the CLI commands that delete or write files, settings or saved data; commands that cannot preview their changes refuse it.
+- CLI edits by AI keep the file's line endings (CRLF or LF).
+- `orion profile use` saves your current settings as the `default` profile first and no longer carries API keys over between profiles.
+- With `--json`, stdout contains only JSON for `run`, `test`, `shell`, `ask`, aliases and prompts, and `orion ask` supports the flag.
+- Failed `todo --fix`, `optimize`, `snippet`, `alias`, `hooks` and `plugin` commands exit with code 1.
+- `orion deps --unused` recognises multi-line, dynamic and re-exported imports in all source files.
+- `orion pr` works in clones without a local main branch, reports git errors, and includes the review in `--json` output.
+- `orion watch` supports `{ts,tsx}` patterns, aliases can contain quoted arguments, plugin commands get only their own arguments, and `orion commit` removes code fences from generated messages.
+- Saving first stores the new text in a temporary file beside the original, so a crash or a full disk no longer loses the text. The file itself stays the same file: its access permissions, macOS tags and Docker single-file mounts are kept. If a save fails halfway, the old text is put back, or the message names the file that holds the new text.
 - Saving, auto-save and Apply no longer overwrite a file that changed on disk without asking, including files outside the open folder.
 - Tabs from a folder opened through a symlink can still be saved after switching to another folder.
 - If an item cannot be moved to the trash, Orion asks before deleting it permanently.
@@ -311,7 +340,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `CHANGELOG.md` and `SECURITY.md` are now shipped in the published npm tarball via the `files` manifest.
 
 ### Changed
-- Dependencies: Electron 45.8, Vite 8.4.4, the Anthropic and OpenAI SDKs, inquirer 15 and others. `plist` is overridden to 5.x, which fixes uncontrolled recursion in its binary parser (GHSA-rwwr-mcmf-whxp).
+- Dependencies: Electron 45.8, Vite 8.4.4, the Anthropic and OpenAI SDKs, inquirer 16 and others. `plist` is overridden to 5.x, which fixes uncontrolled recursion in its binary parser (GHSA-rwwr-mcmf-whxp).
 - **TypeScript 5.9 → 6.0** (the newest typescript-eslint supports; TypeScript 7 is not yet supported by it). `baseUrl`, deprecated in 6.0 and removed in 7.0, is gone: `paths` are relative to each tsconfig. TypeScript 6 no longer includes every `@types` package, so each project names what it uses (`node`, plus `vite/client` for the renderer); the CLI had been getting Node's types only through another package's reference.
 - **Monaco 0.52 → 0.58.** Its new `exports` map moved the worker entry points (`monaco-editor/editor/editor.worker`, `monaco-editor/language/*/…worker`) and the TypeScript, CSS and JSON language APIs (top-level `typescript`, `css`, `json` instead of `languages.typescript` etc., which are now stubs); `freeInlineCompletions` is `disposeInlineCompletions`. `@monaco-editor/react` 4.7 still imports Monaco's types from the old `editor.api` path, so `tsconfig.json` maps it, or every Monaco type it exposes would be `any`. The smoke test now checks that the editor's TypeScript and JSON settings reach those services.
 - **Anthropic SDK 0.78 → 1.16** (CLI and app). SDK 1.x sends API version 2026-10-21, which rejects `temperature`, `top_p` and `top_k` on every model, so Claude requests no longer carry the configured temperature (before, only older models such as Sonnet 4.6 and Haiku 4.5 got it; Claude 4.7 and later already ignored it). The temperature setting now applies to OpenAI and Ollama, and `orion config` says so. The SDK sends the API key as `Authorization: Bearer` instead of `X-Api-Key`: a proxy or gateway in front of the API that reads `X-Api-Key` needs updating.
