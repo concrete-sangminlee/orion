@@ -94,6 +94,20 @@ describe('orion test --generate', () => {
 });
 
 describe('orion test exit status', () => {
+  it('runs the project\'s own test script, not the runner it mentions', async () => {
+    // With the runner called directly, the first step never ran.
+    fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({
+      scripts: { test: 'node -e "process.exit(4)" && vitest run' },
+      devDependencies: { vitest: '1.0.0' },
+    }));
+    mocks.reply = 'The first step fails.';
+
+    await testCommand();
+
+    expect(mocks.askAI.mock.calls[0][1]).toContain('Command: npm test');
+    expect(process.exitCode).toBe(4);
+  }, 30_000);
+
   it('exits with the test runner\'s status when tests fail', async () => {
     // A Gradle project whose wrapper fails, so the runner is deterministic.
     // Both wrappers, as Gradle generates them: the shell script and gradlew.bat.

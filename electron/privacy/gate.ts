@@ -2,7 +2,8 @@
  * The one checkpoint every AI request passes before it leaves the process.
  *
  * Requests to a model on this machine (Ollama on a loopback address) pass
- * unchanged. Requests to a cloud provider follow the user's policy:
+ * unchanged. Requests to a cloud provider, and to an Ollama cloud model that
+ * the server on this machine only forwards, follow the user's policy:
  *
  *  - `mask` (default): identifiers are replaced by placeholders before
  *    sending, and put back into the reply here.
@@ -28,6 +29,8 @@ export interface OutboundRequest {
   model: string
   /** Where the request goes; loopback hosts count as this machine. */
   endpoint?: string
+  /** The endpoint only forwards this model's requests to another host (Ollama's `remote_host`). */
+  remote?: boolean
   texts: readonly string[]
   /**
    * Text before and after an editor caret. Masked as one text, so an
@@ -77,6 +80,18 @@ export function isLocalEndpoint(endpoint: string | undefined): boolean {
   }
 }
 
+/**
+ * True for the names Ollama gives its cloud models (`gpt-oss:120b-cloud`,
+ * `kimi-k2:cloud`). The local server forwards their requests to ollama.com, so
+ * a loopback endpoint does not make them local.
+ */
+export function isCloudModelName(model: string): boolean {
+  return /[:-]cloud$/i.test(model.trim())
+}
+
+const staysOnThisMachine = (request: OutboundRequest): boolean =>
+  isLocalEndpoint(request.endpoint) && !request.remote && !isCloudModelName(request.model)
+
 const passthrough = (request: OutboundRequest): PreparedOutbound => ({
   texts: [...request.texts],
   ...(request.caret ? { caret: { ...request.caret } } : {}),
@@ -108,7 +123,7 @@ export function createPrivacyGate(deps: PrivacyGateDeps): PrivacyGate {
 
   return {
     prepare(request) {
-      if (isLocalEndpoint(request.endpoint)) return passthrough(request)
+      if (staysOnThisMachine(request)) return passthrough(request)
       const settings = deps.getSettings()
       if (settings.cloudAi === 'block') {
         record(request, 'block', 'blocked', [], {})

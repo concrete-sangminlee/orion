@@ -9,7 +9,7 @@ import * as path from 'path';
 import * as os from 'os';
 import chalk from 'chalk';
 import inquirer from 'inquirer';
-import { getPipelineOptions } from '../pipeline.js';
+import { getPipelineOptions, isDryRun } from '../pipeline.js';
 import { streamChat, type AIMessage, type AIProvider, getProviderInfo } from '../ai-client.js';
 import {
   colors,
@@ -391,6 +391,7 @@ async function exportSession(name: string): Promise<void> {
 
   console.log(commandHeader('Orion Session: Export'));
 
+  if (isDryRun(`export session "${sanitized}" to the current directory`)) return;
   const exportPath = exportSessionToMarkdown(session);
 
   printSuccess(`Session "${session.name}" exported successfully`);
@@ -408,6 +409,8 @@ async function deleteSession(name: string): Promise<void> {
     printError(`Session "${name}" not found.`);
     process.exit(1);
   }
+
+  if (isDryRun(`delete session "${sanitized}"`)) return;
 
   // --yes skips the confirmation (non-interactive / CI)
   const { confirm } = getPipelineOptions().yes ? { confirm: true } : await inquirer.prompt([

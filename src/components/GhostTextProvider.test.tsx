@@ -2,7 +2,7 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IRange } from 'monaco-editor'
-import GhostTextProvider, { ACCEPT_GHOST_PRECONDITION, GHOST_TEXT_VISIBLE_KEY } from './GhostTextProvider'
+import GhostTextProvider, { ACCEPT_GHOST_PRECONDITION, GHOST_SHOWN_PRECONDITION, GHOST_TEXT_VISIBLE_KEY } from './GhostTextProvider'
 import { useCompletionStore } from '@/store/completion'
 
 type Pos = { lineNumber: number; column: number }
@@ -113,8 +113,10 @@ function fakeEditor(model: FakeModel) {
   }
 }
 
+type Suggestions = { items: Array<{ insertText: string; range: IRange }> }
+let provider: { provideInlineCompletions: (model: unknown, pos: Pos, context: unknown, token: unknown) => Suggestions | Promise<Suggestions> }
 const monaco = {
-  languages: { registerInlineCompletionsProvider: () => ({ dispose() {} }) },
+  languages: { registerInlineCompletionsProvider: (_selector: unknown, p: typeof provider) => { provider = p; return { dispose() {} } } },
   KeyCode: { Tab: 2, RightArrow: 17 },
   KeyMod: { CtrlCmd: 2048 },
 }
@@ -201,7 +203,39 @@ describe('GhostTextProvider', () => {
     expect(fake.actions.get('orion-accept-ghost-text')!.precondition).toBe(ACCEPT_GHOST_PRECONDITION)
     expect(ACCEPT_GHOST_PRECONDITION).toContain('!suggestWidgetVisible')
     expect(ACCEPT_GHOST_PRECONDITION).toContain('!inSnippetMode')
-    expect(fake.actions.get('orion-accept-ghost-word')!.precondition).toBe(GHOST_TEXT_VISIBLE_KEY)
+    expect(fake.actions.get('orion-accept-ghost-word')!.precondition).toBe(GHOST_SHOWN_PRECONDITION)
+    // Monaco's own key: true only while it draws the suggestion.
+    for (const precondition of [ACCEPT_GHOST_PRECONDITION, GHOST_SHOWN_PRECONDITION]) expect(precondition).toContain('&& inlineSuggestionVisible')
+  })
+
+  it('answers what Monaco asked at the keystroke once the suggestion is there, also with several lines', async () => {
+    const reply = '(a) {\n  return a\n}'
+    const model = fakeModel('function f')
+    const fake = fakeEditor(model)
+    render(<GhostTextProvider editor={fake.editor as never} monaco={monaco as never} language="plaintext" filePath="/w/lines.txt" />)
+    fake.click({ lineNumber: 1, column: 11 })
+    aiComplete.mockResolvedValue({ text: reply })
+    const token = { isCancellationRequested: false, onCancellationRequested: vi.fn() }
+    let answer!: Suggestions
+    await act(async () => {
+      fake.type('g')
+      // Monaco asks now, long before the reply, and does not ask again.
+      void Promise.resolve(provider.provideInlineCompletions(model, { lineNumber: 1, column: 12 }, {}, token)).then((a) => { answer = a })
+      await vi.advanceTimersByTimeAsync(150)
+    })
+    // An empty range at the caret: Monaco draws nothing for one that spans lines.
+    expect(answer.items).toEqual([{ insertText: reply, range: { startLineNumber: 1, startColumn: 12, endLineNumber: 1, endColumn: 12 } }])
+  })
+
+  it('leaves no question open: a cancelled one, or one followed by the next keystroke, is answered with nothing', async () => {
+    render(<GhostTextProvider editor={fakeEditor(fakeModel('x')).editor as never} monaco={monaco as never} language="plaintext" filePath="/w/open.txt" />)
+    let cancel = () => {}
+    const ask = () => Promise.resolve(provider.provideInlineCompletions({}, { lineNumber: 1, column: 1 }, {}, { isCancellationRequested: false, onCancellationRequested: (fn: () => void) => { cancel = fn } }))
+    const first = ask()
+    const second = ask()
+    await expect(first).resolves.toEqual({ items: [] })
+    cancel()
+    await expect(second).resolves.toEqual({ items: [] })
   })
 
   it('clears the suggestion when the editor switches files or the provider unmounts', async () => {

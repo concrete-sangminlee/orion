@@ -77,16 +77,16 @@ describe('terminal IPC handlers', () => {
     expect(manager.killTerminalsOwnedBy).toHaveBeenCalledWith(7)
   })
 
-  it('kills the shells of a page that reloads, but not for in-page or subframe navigation', async () => {
+  it('kills the shells of a page that was replaced, but not for a navigation that only started', async () => {
     const sender = fakeSender(8)
     await call('term:create', { sender }, 'a')
-    sender.fire('did-start-navigation', { isMainFrame: true, isSameDocument: true })
-    sender.fire('did-start-navigation', { isMainFrame: false, isSameDocument: false })
-    expect(manager.killTerminalsOwnedBy).not.toHaveBeenCalled()
+    // Fires before 'will-navigate', where a link is sent to the browser instead.
     sender.fire('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    expect(manager.killTerminalsOwnedBy).not.toHaveBeenCalled()
+    sender.fire('did-navigate')
     expect(manager.killTerminalsOwnedBy).toHaveBeenCalledWith(8)
     sender.fire('destroyed')
-    expect(sender.off).toHaveBeenCalledWith('did-start-navigation', expect.any(Function))
+    expect(sender.off).toHaveBeenCalledWith('did-navigate', expect.any(Function))
   })
 
   it('ignores resize requests that are not a positive integer grid', () => {

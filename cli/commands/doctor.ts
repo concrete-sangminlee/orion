@@ -11,6 +11,7 @@ import {
   readConfig,
   getConfigPath,
   printInfo,
+  type OrionConfig,
 } from '../utils.js';
 import { commandHeader, divider, statusLine, palette } from '../ui.js';
 import { jsonOutput } from '../pipeline.js';
@@ -28,6 +29,15 @@ interface CheckResult {
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+/** The other checks still run when the config file is broken; checkConfigFile reports it. */
+function readConfigOrEmpty(): OrionConfig {
+  try {
+    return readConfig();
+  } catch {
+    return {};
+  }
+}
 
 function runCmd(cmd: string): { ok: boolean; output: string } {
   try {
@@ -152,7 +162,7 @@ function checkGit(): CheckResult {
 }
 
 async function checkOllama(): Promise<CheckResult> {
-  const config = readConfig();
+  const config = readConfigOrEmpty();
   const ollamaHost = config.ollamaHost || 'http://localhost:11434';
 
   try {
@@ -201,7 +211,7 @@ async function checkOllama(): Promise<CheckResult> {
 }
 
 function checkAnthropicKey(): CheckResult {
-  const config = readConfig();
+  const config = readConfigOrEmpty();
   const key = process.env.ANTHROPIC_API_KEY || config.anthropicApiKey;
 
   if (key) {
@@ -222,7 +232,7 @@ function checkAnthropicKey(): CheckResult {
 }
 
 function checkOpenAIKey(): CheckResult {
-  const config = readConfig();
+  const config = readConfigOrEmpty();
   const key = process.env.OPENAI_API_KEY || config.openaiApiKey;
 
   if (key) {
@@ -256,8 +266,7 @@ function checkConfigFile(): CheckResult {
 
   // Validate JSON
   try {
-    const raw = fs.readFileSync(configPath, 'utf-8');
-    JSON.parse(raw);
+    readConfig();
     return {
       label: 'config',
       status: 'pass',
@@ -268,7 +277,7 @@ function checkConfigFile(): CheckResult {
       label: 'config',
       status: 'fail',
       detail: `Config file: ${palette.red('invalid JSON')} ${palette.dim(configPath)}`,
-      fix: 'Fix the JSON syntax in your config file, or delete it and run `orion config`.',
+      fix: 'Fix the JSON syntax in your config file, or run `orion config` to set it up again (it keeps a backup).',
     };
   }
 }

@@ -20,6 +20,7 @@ import {
   printError,
   printInfo,
 } from '../utils.js';
+import { isDryRun } from '../pipeline.js';
 import { commandHeader, divider, palette, table as uiTable } from '../ui.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────
@@ -73,22 +74,41 @@ export function resolveAlias(command: string): string | null {
   return aliases[command] ?? null;
 }
 
+/**
+ * The words of an alias expansion. Quotes keep words together, as typed in a
+ * shell (`run "npm test"`, `--query='a b'`). A quote inside a word (`what's`)
+ * and one that is never closed are ordinary characters, and so is a backslash
+ * except before a double quote inside double quotes (Windows paths).
+ */
+export function splitAliasExpansion(expansion: string): string[] {
+  const words = expansion.match(/(?:[^\s"'=]+=)?(?:"(?:\\"|[^"])*"|'[^']*')(?=\s|$)|\S+/g) ?? [];
+  return words.map(word => {
+    const quoted = word.match(/^([^\s"'=]+=)?(["'])([\s\S]*)\2$/);
+    if (!quoted) return word;
+    const text = quoted[2] === '"' ? quoted[3].replace(/\\"/g, '"') : quoted[3];
+    return (quoted[1] ?? '') + text;
+  });
+}
+
 // ─── Set Alias ──────────────────────────────────────────────────────────────
 
 function setAlias(name: string, expansion: string): void {
   // Validate alias name
   if (!name || name.trim().length === 0) {
     printError('Alias name cannot be empty.');
+    process.exitCode = 1;
     return;
   }
 
   if (/\s/.test(name)) {
     printError('Alias name cannot contain spaces.');
+    process.exitCode = 1;
     return;
   }
 
   if (name.startsWith('-')) {
     printError('Alias name cannot start with a dash.');
+    process.exitCode = 1;
     return;
   }
 
@@ -96,17 +116,21 @@ function setAlias(name: string, expansion: string): void {
   if (RESERVED_COMMANDS.includes(name.toLowerCase())) {
     printError(`Cannot create alias ${colors.command(name)}: it conflicts with a built-in command.`);
     printInfo('Choose a different alias name.');
+    process.exitCode = 1;
     return;
   }
 
   // Validate expansion is not empty
   if (!expansion || expansion.trim().length === 0) {
     printError('Alias expansion (command) cannot be empty.');
+    process.exitCode = 1;
     return;
   }
 
   const aliases = loadAliases();
   const isUpdate = name in aliases;
+
+  if (isDryRun(`${isUpdate ? 'update' : 'create'} alias ${name} => ${expansion.trim()}`)) return;
 
   aliases[name] = expansion.trim();
   saveAliases(aliases);
@@ -138,6 +162,8 @@ function removeAlias(name: string): void {
   }
 
   const expansion = aliases[name];
+  if (isDryRun(`remove alias ${name} => ${expansion}`)) return;
+
   delete aliases[name];
   saveAliases(aliases);
 

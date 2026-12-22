@@ -20,6 +20,8 @@ import {
   printError,
   startSpinner,
   stopSpinner,
+  cleanAIFileOutput,
+  readFileContent,
   writeFileContent,
   loadProjectContext,
   getCurrentDirectoryContext,
@@ -53,6 +55,9 @@ Analyze the error and provide a fix. If the fix involves modifying a file, outpu
 ---END FILE---
 
 You may output multiple file blocks if multiple files need changes.
+Only output a FILE block for a file whose current contents are included below, or for a new file.
+Keep everything in the file that the fix does not need to change.
+If the fix is in an existing file whose contents are not included, describe it instead.
 If the fix involves running a command instead, output:
 ---COMMAND---
 <command to run>
@@ -133,6 +138,59 @@ interface CommandFix {
   command: string;
 }
 
+// ─── Files Sent With a Fix Request ──────────────────────────────────────────
+
+const MAX_SENT_FILES = 10;
+const MAX_SENT_CHARS = 200_000;
+// Files that usually hold credentials. A test log can name one without the
+// user having chosen to send it.
+const SECRET_FILE = /^(\.env(\..+)?|\.npmrc|\.netrc|\.pypirc|credentials(\.(json|ya?ml|ini|csv))?|id_(rsa|dsa|ecdsa|ed25519)|.+\.(pem|key|p12|pfx|keystore|jks))$/i;
+
+/** The real path, so that two spellings of one file compare equal. */
+function fileKey(filepath: string): string {
+  return realWriteTarget(path.resolve(filepath));
+}
+
+/**
+ * The project files that the command or its output names (`src/a.ts:3:1`,
+ * `src\\a.ts(3,1)`, `"my file.ts"`), as project-relative path => contents.
+ * Only regular UTF-8 text files up to 1 MB inside the project, not installed
+ * dependencies or files that usually hold credentials.
+ */
+export function collectNamedFiles(text: string, projectRoot: string = process.cwd()): Map<string, string> {
+  // Without the colour codes around a path, and with file:// URLs as paths.
+  const plain = text.replace(/\u001b\[[0-9;]*m/g, '').replace(/file:\/\/(\/[A-Za-z]:)?/g, (_m, drive?: string) => drive?.slice(1) ?? '');
+  const candidates = [
+    ...[...plain.matchAll(/(["'`])([^"'`\r\n]+)\1/g)].map(m => m[2]),
+    ...plain.split(/[\s"'`<>|,;=()[\]{}]+/),
+  ];
+
+  const files = new Map<string, string>();
+  const seen = new Set<string>();
+  let total = 0;
+  for (const candidate of candidates) {
+    if (files.size >= MAX_SENT_FILES) break;
+    const name = candidate.replace(/(:\d+)*[:.]*$/, '');
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    try {
+      const resolved = path.resolve(projectRoot, name);
+      if (!fs.statSync(resolved).isFile() || !isWithinProjectRoot(name, projectRoot)) continue;
+      const real = path.relative(realWriteTarget(path.resolve(projectRoot)), realWriteTarget(resolved));
+      const segments = real.split(path.sep);
+      if (segments.includes('node_modules') || segments.includes('.orion')) continue;
+      if (SECRET_FILE.test(path.basename(resolved)) || SECRET_FILE.test(segments[segments.length - 1])) continue;
+      const shown = segments.join('/');
+      if (files.has(shown)) continue;
+      const { content } = readFileContent(resolved, { strict: true });
+      if (total + content.length > MAX_SENT_CHARS) continue;
+      total += content.length;
+      files.set(shown, content);
+    } catch { /* not a file, or one that cannot be rewritten as text */ }
+  }
+  return files;
+}
+
 // ─── Command Execution ──────────────────────────────────────────────────────
 
 function executeCommand(command: string): Promise<RunResult> {
@@ -155,7 +213,8 @@ function executeCommand(command: string): Promise<RunResult> {
     child.stdout.on('data', (data: Buffer) => {
       const text = data.toString();
       stdout += text;
-      process.stdout.write(palette.dim(text));
+      // Under --json only the result document goes to stdout.
+      (getPipelineOptions().json ? process.stderr : process.stdout).write(palette.dim(text));
     });
 
     child.stderr.on('data', (data: Buffer) => {
@@ -314,11 +373,19 @@ export async function runCommand(command: string, options: { fix?: boolean } = {
       ? '... (truncated)\n' + errorOutput.slice(-maxOutput)
       : errorOutput;
 
+    // A fix replaces whole files, so the model needs their current contents.
+    const sentFiles = autoFix ? collectNamedFiles([
+      // What the model can see first, then what was cut from it.
+      result.command, truncatedOutput, errorOutput.slice(-100_000),
+    ].join('\n')) : new Map<string, string>();
+
     const userMessage = [
       `Command: ${result.command}`,
       `Exit code: ${result.exitCode}`,
       `Working directory context:\n${dirContext}`,
       `\nOutput:\n\`\`\`\n${truncatedOutput}\n\`\`\``,
+      ...(sentFiles.size > 0 ? ['\nCurrent file contents:'] : []),
+      ...[...sentFiles].map(([file, content]) => `---FILE: ${file}---\n${content}\n---END FILE---`),
     ].join('\n');
 
     const systemPrompt = autoFix ? AUTO_FIX_PROMPT : ERROR_ANALYSIS_PROMPT;
@@ -333,6 +400,7 @@ export async function runCommand(command: string, options: { fix?: boolean } = {
 
       const response = getResponse();
       const { explanation, files, commands: fixCommands, incomplete } = parseFixResponse(response);
+      const originals = new Map([...sentFiles].map(([file, content]) => [fileKey(file), content]));
       let fixesApplied = 0;
 
       // Show explanation
@@ -355,10 +423,24 @@ export async function runCommand(command: string, options: { fix?: boolean } = {
         // prompt-injected error stream piped into `orion run`) could otherwise
         // ask us to overwrite arbitrary paths like ../../../etc/passwd.
         const unsafe = files.filter(f => f.outsideProject);
-        const safeFiles = files.filter(f => !f.outsideProject);
+        const inside = files.filter(f => !f.outsideProject);
+        // Without the current contents the model can only have invented the
+        // parts of the file it was not shown.
+        const unseen = inside.filter(f => fs.existsSync(path.resolve(f.filepath)) && !originals.has(fileKey(f.filepath)));
+        const safeFiles = inside
+          .filter(f => !unseen.includes(f))
+          .map(f => ({ ...f, content: cleanAIFileOutput(f.content, originals.get(fileKey(f.filepath)) ?? null) }))
+          .filter(f => {
+            if (!f.content) printError(`Ignoring the fix for ${f.filepath}: its FILE block is empty.`);
+            return f.content !== '';
+          });
 
         for (const u of unsafe) {
           printError(`Refusing to write outside the project root or inside .git: ${u.filepath}`);
+        }
+
+        for (const u of unseen) {
+          printError(`Refusing to overwrite ${u.filepath}: its contents were not sent to the AI, so the reply may drop code. Try \`orion fix ${u.filepath}\`.`);
         }
 
         const pipelineOpts = getPipelineOptions();

@@ -49,4 +49,34 @@ describe('TimelinePanel git commits', () => {
     })
     expect(useFileHistoryStore.getState().gitCommits.get('/w/a.ts')).toBeUndefined()
   })
+
+  describe('when the active file changes under an open question', () => {
+    const contentOf = (path: string) => useEditorStore.getState().openFiles.find((f) => f.path === path)?.content
+
+    beforeEach(async () => {
+      const { addSnapshot } = useFileHistoryStore.getState()
+      addSnapshot('/w/a.ts', 'old a', 'Saved')
+      addSnapshot('/w/b.ts', 'old b', 'Saved')
+      useEditorStore.setState((s) => ({ openFiles: [...s.openFiles, { ...s.openFiles[0], path: '/w/b.ts', name: 'b.ts', content: 'b' }] }))
+      await act(async () => { render(<TimelinePanel />) })
+    })
+
+    it('restores a snapshot into its own file', () => {
+      fireEvent.click(screen.getByTitle('Restore this version'))
+      fireEvent.click(screen.getByText('Confirm'))
+      expect(contentOf('/w/a.ts')).toBe('old a')
+      expect(contentOf('/w/b.ts')).toBe('b')
+    })
+
+    it.each(['Restore this version', 'Clear all history for this file'])('withdraws "%s" instead of doing it to the other file', async (title) => {
+      fireEvent.click(screen.getByTitle(title))
+      expect(screen.getByText('Confirm')).toBeTruthy()
+      await act(async () => useEditorStore.setState({ activeFilePath: '/w/b.ts' }))
+      const confirm = screen.queryByText('Confirm')
+      if (confirm) fireEvent.click(confirm)
+      expect(confirm).toBeNull()
+      expect(contentOf('/w/b.ts')).toBe('b')
+      expect(useFileHistoryStore.getState().getSnapshots('/w/b.ts')).toHaveLength(1)
+    })
+  })
 })

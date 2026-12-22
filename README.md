@@ -20,7 +20,7 @@
   <img src="https://img.shields.io/github/license/concrete-sangminlee/orion?style=flat-square&color=22C55E" alt="License">
   <img src="https://img.shields.io/badge/version-2.2.0-7C5CFC?style=flat-square" alt="Version">
   <img src="https://img.shields.io/badge/commands-71-38BDF8?style=flat-square" alt="Commands">
-  <img src="https://img.shields.io/badge/tests-2372%20passing-22C55E?style=flat-square" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-2497%20passing-22C55E?style=flat-square" alt="Tests">
   <img src="https://img.shields.io/badge/platform-Win%20%7C%20Mac%20%7C%20Linux-F59E0B?style=flat-square" alt="Platform">
   <img src="https://img.shields.io/badge/AI-Claude%20%7C%20GPT%20%7C%20Ollama-9B59B6?style=flat-square" alt="AI">
   <img src="https://img.shields.io/github/stars/concrete-sangminlee/orion?style=flat-square" alt="Stars">
@@ -265,7 +265,7 @@ cat app.ts | orion fix > fixed.ts
 --output-format <format>  # text, json or stream-json (ask command)
 ```
 
-Every command accepts these flags; each command honors the ones it implements (for example, 27 commands emit `--json` output and 13 honor `--dry-run`).
+Every command accepts these flags, but not every command emits `--json` output (28 do). With `--dry-run`, commands that write or delete files, settings or saved data only say what they would change, and read-only commands run as usual. Commands that only work interactively (`config`, `init`, `gui`, `shell`, `session new`/`resume`, `profile create`) and plugin commands refuse `--dry-run`. `orion run --dry-run --fix "<command>"` still runs the command itself; only the fix is not written.
 
 ### Chat Provider Switching
 

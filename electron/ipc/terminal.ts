@@ -25,13 +25,16 @@ function killTerminalsWhenDestroyed(sender: WebContents) {
   if (watchedSenders.has(sender.id)) return
   watchedSenders.add(sender.id)
   const ownerId = sender.id
-  const onNavigation = (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
-    if (details.isMainFrame && !details.isSameDocument) killTerminalsOwnedBy(ownerId)
-  }
-  sender.on('did-start-navigation', onNavigation)
+  // 'did-navigate': the new page has replaced the old one and has not run yet,
+  // so its own shells are safe. 'did-start-navigation' also fires for a
+  // navigation that is then cancelled (a link opened in the browser, a reload
+  // the user declines), which ended the shells of a page that stayed. Neither
+  // in-page navigation nor frames fire 'did-navigate'.
+  const onNavigation = () => killTerminalsOwnedBy(ownerId)
+  sender.on('did-navigate', onNavigation)
   sender.once('destroyed', () => {
     watchedSenders.delete(ownerId)
-    sender.off('did-start-navigation', onNavigation)
+    sender.off('did-navigate', onNavigation)
     killTerminalsOwnedBy(ownerId)
   })
 }

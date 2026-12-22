@@ -394,6 +394,40 @@ describe('split and compare requests that name a file (#89, #90)', () => {
   })
 })
 
+describe('Save As and Go to Line keys', () => {
+  // With Caps Lock on, Shift+S arrives as "s".
+  it('does not take Ctrl+Shift+S for Save and overwrite the original file', async () => {
+    openFiles([file('/w/a.ts', 'A', { isModified: true })])
+    await renderPanel()
+    let unhandled = false
+    await act(async () => {
+      unhandled = fireEvent.keyDown(window, { key: 's', ctrlKey: true, shiftKey: true })
+    })
+    expect(api.writeFile).not.toHaveBeenCalled()
+    // Left for the app's own handler, which runs Save As.
+    expect(unhandled).toBe(true)
+  })
+
+  it('leaves Ctrl+Shift+G to Source Control', async () => {
+    openFiles([file('/w/a.ts', 'A')])
+    await renderPanel()
+    let unhandled = false
+    await act(async () => {
+      unhandled = fireEvent.keyDown(window, { key: 'g', ctrlKey: true, shiftKey: true })
+    })
+    expect(unhandled).toBe(true)
+  })
+
+  it('saves with Ctrl+S while Caps Lock is on', async () => {
+    openFiles([file('/w/a.ts', 'A', { isModified: true })])
+    await renderPanel()
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'S', ctrlKey: true })
+    })
+    expect(api.writeFile).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('saving from the split pane (#40)', () => {
   beforeEach(() => {
     openFiles([file('/w/a.ts', 'A'), file('/w/b.ts', 'B')])

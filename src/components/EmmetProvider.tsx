@@ -1056,16 +1056,40 @@ export function isJsxModel(model: editor.ITextModel): boolean {
 }
 
 /**
- * Whether the abbreviation starting at `column` (0-based) sits in JavaScript
- * code, rather than in a string, a template literal or JSX text.
+ * How sure it is that `abbr` means tags, by its names alone: `nested` for
+ * known tags joined by `>` (`ul>li*3`), `tags` when every name is a known tag
+ * (`li*3`). One-letter tags do not count: `a+b` and `i*2` are arithmetic.
  */
-function isInScriptCode(model: editor.ITextModel, lineNumber: number, column: number): boolean {
+function namesTags(abbr: string): 'nested' | 'tags' | null {
+  const bare = abbr.replace(/\{[^{}]*\}|\[[^[\]]*\]/g, '').replace(/[.#][\w$-]*/g, '')
+  const isTag = (name: string) => name.length > 1 && HTML_TAGS.includes(name)
+  // `label(title)` is a call.
+  if (/\w\(/.test(bare)) return null
+  if ([...bare.matchAll(/([a-z][\w-]*)>\(*(?=([a-z][\w-]*))/gi)].some((m) => isTag(m[1]) && isTag(m[2]))) return 'nested'
+  const names = bare.match(/[a-z][\w-]*/gi) ?? []
+  return names.length > 0 && names.every(isTag) ? 'tags' : null
+}
+
+/**
+ * Whether `abbr`, starting at `column` (0-based), sits in JavaScript code,
+ * rather than in a string, a template literal or JSX.
+ */
+function isInScriptCode(model: editor.ITextModel, lineNumber: number, column: number, abbr: string): boolean {
   const line = model.getLineContent(lineNumber)
-  if (isJsxModel(model) && !line.slice(0, column).trim()) {
+  const lead = line.slice(0, column).trim()
+  // Text after a closed element.
+  if (isJsxModel(model) && /(?:<\/[\w.:-]*|\/)>$/.test(lead)) return false
+  if (isJsxModel(model) && !lead) {
+    let previousLine = lineNumber - 1
+    while (previousLine >= 1 && !model.getLineContent(previousLine).trim()) previousLine--
+    const previous = previousLine >= 1 ? model.getLineContent(previousLine).trim() : ''
     // A line of its own right after a tag is JSX text.
-    let previous = lineNumber - 1
-    while (previous >= 1 && !model.getLineContent(previous).trim()) previous--
-    if (previous >= 1 && /^(?:<.*[^=]|\/)?>$/.test(model.getLineContent(previous).trim())) return false
+    if (/^(?:<.*[^=]|\/)?>$/.test(previous)) return false
+    // Where JSX starts (`return (`, `=> (`, `&& (`) or goes on (`{items}`, `)}`)
+    // code can stand as well, so there the names decide. The parenthesis of a
+    // call (`sum(`) starts no JSX.
+    const names = namesTags(abbr)
+    if (names === 'nested' || (names === 'tags' && /(?:^|\breturn\s*|[=>&|?:(]\s*)\($|\}$/.test(previous))) return false
   }
   const state: Parameters<typeof lineSegments>[1] = { mode: 'code' }
   for (let n = 1; n < lineNumber; n++) lineSegments(model.getLineContent(n), state)
@@ -1770,7 +1794,7 @@ function createEmmetCompletionProvider(monaco: Monaco): languages.CompletionItem
         // on Enter destroyed what was typed.
         const isScript = langId !== 'html'
         const isExpression = isScript && readsAsExpression(abbr) &&
-          isInScriptCode(model, position.lineNumber, range.startColumn - 1)
+          isInScriptCode(model, position.lineNumber, range.startColumn - 1, abbr)
         const multiplyResult = isExpression ? null : expandMultiply(abbr, isJsx)
         if (multiplyResult) {
           suggestions.push({

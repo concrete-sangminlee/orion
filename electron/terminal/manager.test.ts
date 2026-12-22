@@ -55,6 +55,34 @@ beforeEach(() => {
   spawned.length = 0
 })
 
+describe('the default shell on macOS', () => {
+  it('is a login shell, so tools the profile puts on PATH are found', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const spawnOn = async (value: string, options?: { shellPath: string; shellArgs?: string[] }) => {
+      Object.defineProperty(process, 'platform', { ...platform, value })
+      try {
+        await manager.createTerminal('mac', callbacks(), options)
+      } finally {
+        Object.defineProperty(process, 'platform', platform)
+      }
+      return spawned.at(-1)!.args
+    }
+    expect(await spawnOn('darwin')).toEqual(['-l'])
+    expect(await spawnOn('linux')).toEqual([])
+    expect(await spawnOn('win32')).toEqual([])
+    // A chosen shell keeps the arguments it was chosen with.
+    expect(await spawnOn('darwin', { shellPath: '/bin/zsh', shellArgs: ['--login'] })).toEqual(['--login'])
+  })
+
+  it('gets a UTF-8 locale when the app was started without one', () => {
+    const has = (name: string) => name === 'ko_KR.UTF-8'
+    expect(manager.shellEnv({ HOME: '/u' }, 'darwin', 'ko-KR', has)).toEqual({ HOME: '/u', LANG: 'ko_KR.UTF-8' })
+    expect(manager.shellEnv({}, 'darwin', 'en-KR', has)).toEqual({ LANG: 'en_US.UTF-8' })
+    for (const env of [{ LANG: 'C' }, { LC_ALL: 'ja_JP.UTF-8' }, { LC_CTYPE: 'UTF-8' }]) expect(manager.shellEnv(env, 'darwin', 'ko-KR', has)).toBe(env)
+    expect(manager.shellEnv({}, 'linux', 'ko-KR', has)).toEqual({})
+  })
+})
+
 describe('terminal manager', () => {
   it('spawns the pty at the size of the view', async () => {
     await manager.createTerminal('t1', callbacks(), { shellPath: '/bin/bash' }, { cols: 140, rows: 12 })

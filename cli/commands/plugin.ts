@@ -21,6 +21,7 @@ import {
   colors,
   ensureConfigDir,
 } from '../utils.js';
+import { isDryRun } from '../pipeline.js';
 import { commandHeader, statusLine, palette, table as uiTable, truncate, timeAgo } from '../ui.js';
 
 // ─── Constants ──────────────────────────────────────────────────────────────
@@ -240,6 +241,8 @@ async function installPlugin(source: string): Promise<void> {
   const registry = loadRegistry();
   const existingIdx = registry.plugins.findIndex(p => p.name === manifest.name);
 
+  if (isDryRun(`${existingIdx >= 0 ? 'update' : 'install'} plugin "${manifest.name}"`)) return;
+
   if (existingIdx >= 0) {
     console.log(`  ${palette.yellow('!')} Plugin "${manifest.name}" is already installed. Updating...`);
     registry.plugins.splice(existingIdx, 1);
@@ -297,10 +300,12 @@ async function removePlugin(name: string): Promise<void> {
     console.log(`  ${colors.error('Plugin not found:')} "${name}"`);
     console.log(`  ${palette.dim('Run `orion plugin list` to see installed plugins.')}`);
     console.log();
+    process.exitCode = 1;
     return;
   }
 
   const plugin = registry.plugins[idx];
+  if (isDryRun(`remove plugin "${name}"`)) return;
 
   // Remove the plugin file
   const pluginPath = getPluginPath(name);
@@ -342,6 +347,7 @@ async function createPlugin(name: string): Promise<void> {
     console.log(`  ${colors.error('Invalid plugin name:')} "${name}"`);
     console.log(`  ${palette.dim('Use alphanumeric characters and hyphens.')}`);
     console.log();
+    process.exitCode = 1;
     return;
   }
 
@@ -352,8 +358,11 @@ async function createPlugin(name: string): Promise<void> {
     console.log(`  ${colors.error('Directory already exists:')} ${outputDir}`);
     console.log(`  ${palette.dim('Choose a different name or remove the existing directory.')}`);
     console.log();
+    process.exitCode = 1;
     return;
   }
+
+  if (isDryRun(`create ${outputDir}`)) return;
 
   // Create plugin directory and template
   fs.mkdirSync(outputDir, { recursive: true });
@@ -495,6 +504,7 @@ export async function executePluginCommand(fullCommand: string, args: string[]):
       console.log(`    ${colors.command(`orion ${pluginName}:${c.name}`)}  ${palette.dim(c.description)}`);
     }
     console.log();
+    process.exitCode = 1;
     return true;
   }
 

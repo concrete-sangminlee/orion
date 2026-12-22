@@ -28,6 +28,25 @@ describe('useCompletionStore', () => {
     useCompletionStore.getState().applySettings({ ...DEFAULT_COMPLETION_SETTINGS })
   })
 
+  it('remembers the status bar toggle across a restart, and keeps the other AI settings', () => {
+    localStorage.setItem('orion-ai-settings', JSON.stringify({ ghostTextEnabled: true, completionDelay: 800, completionProvider: 'anthropic' }))
+    useCompletionStore.getState().setEnabled(false)
+    expect(useCompletionStore.getState().enabled).toBe(false)
+    const stored = JSON.parse(localStorage.getItem('orion-ai-settings')!)
+    expect(stored).toEqual({ ghostTextEnabled: false, completionDelay: 800, completionProvider: 'anthropic' })
+    // What the store starts with at the next launch.
+    expect(completionSettingsFrom(stored).enabled).toBe(false)
+  })
+
+  it('stores the toggle over missing or unreadable settings', () => {
+    for (const broken of [null, '{broken', '[]']) {
+      localStorage.clear()
+      if (broken) localStorage.setItem('orion-ai-settings', broken)
+      useCompletionStore.getState().setEnabled(false)
+      expect(JSON.parse(localStorage.getItem('orion-ai-settings')!)).toEqual({ ghostTextEnabled: false })
+    }
+  })
+
   it('applies settings announced by the Settings modal', () => {
     window.dispatchEvent(
       new CustomEvent('orion:ai-config', { detail: { ghostTextEnabled: false, completionDelay: 1200, completionProvider: 'off' } }),

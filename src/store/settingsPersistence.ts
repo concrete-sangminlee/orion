@@ -6,6 +6,7 @@
  * completion and the main process's prompts never disagree.
  */
 import { DEFAULT_COMPLETION_SETTINGS, type CompletionProviderSetting } from './completion'
+import { setItemOverHistory } from './fileHistory'
 import { assertIpcSuccess } from '@/utils/ipcResult'
 
 export type AutoSaveMode = 'off' | 'afterDelay' | 'onFocusChange' | 'onWindowChange'
@@ -178,7 +179,7 @@ export async function applyUserSettings(values: Partial<UserSettings>): Promise<
   // applied, so "not applied" (and a profile switch that stays put) is true.
   if (values.prompts) assertIpcSuccess(await window.api.omoSetPrompts(values.prompts), 'Apply prompts')
   for (const group of GROUPS) {
-    if (values[group]) localStorage.setItem(SETTINGS_STORAGE_KEYS[group], JSON.stringify(values[group]))
+    if (values[group]) setItemOverHistory(SETTINGS_STORAGE_KEYS[group], JSON.stringify(values[group]))
   }
   for (const group of GROUPS) {
     const event = CONFIG_EVENTS[group]

@@ -5,7 +5,8 @@ import { fileURLToPath } from 'url'
 import { registerFilesystemHandlers } from './ipc/filesystem'
 import { registerTerminalHandlers } from './ipc/terminal'
 import { registerDialogHandlers } from './ipc/dialogs'
-import { killAllTerminals } from './terminal/manager'
+import { killAllTerminals, killTerminalsOwnedBy } from './terminal/manager'
+import { createRenderCrashHandler } from './render-crash'
 import { registerSettingsHandlers } from './ipc/settings'
 import { registerOmoHandlers } from './ipc/omo'
 import { registerInlineEditHandlers } from './ai/inline-edit'
@@ -653,6 +654,31 @@ function createWindow(filesToOpen?: string[]): BrowserWindow {
     if (choice === 1) event.preventDefault()
     // Save: the renderer saves, then closes or reloads again if all were saved.
     else if (choice === 0) emit(win, 'app:save-and-close', then)
+  })
+
+  const webContentsId = win.webContents.id
+  const onRenderCrash = createRenderCrashHandler({
+    isDestroyed: () => win.isDestroyed(),
+    log: (message) => logCrash('Renderer gone', message),
+    killTerminals: () => killTerminalsOwnedBy(webContentsId),
+    ask: async (message, detail) => {
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'error',
+        buttons: ['Reload', 'Close Window'],
+        defaultId: 0,
+        // Dismissing the box must not close the window; a page that crashes again asks again.
+        cancelId: 0,
+        noLink: true,
+        message,
+        detail,
+      })
+      return response === 0 ? 'reload' : 'close'
+    },
+    reload: () => win.webContents.reload(),
+    destroy: () => win.destroy(),
+  })
+  win.webContents.on('render-process-gone', (_event, details) => {
+    onRenderCrash(details).catch((err) => logCrash('Renderer crash dialog', err))
   })
 
   // --- Track window bounds for persistence ---

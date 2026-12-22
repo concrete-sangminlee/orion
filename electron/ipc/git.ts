@@ -24,7 +24,7 @@ import { appendGitSequencerOptions, GitSequencerOptions } from './git-sequencer-
 import { GIT_TAG_FORMAT, parseGitTagLine } from './git-tag-format'
 import { parseGitPorcelainStatusZ } from './git-status-parse'
 import { handle } from './typed-ipc'
-import type { GitBranch, GitSubmodule } from '../../shared/ipc-contract'
+import type { GitBranch, GitPickKind, GitSubmodule } from '../../shared/ipc-contract'
 
 const execFileAsync = promisify(execFile)
 
@@ -45,6 +45,8 @@ interface GitExecOptions {
    */
   raw?: boolean
   env?: NodeJS.ProcessEnv
+  /** Text for git's standard input. */
+  input?: string
 }
 
 /** Read-only queries (status, log, diff) should answer quickly. */
@@ -94,13 +96,19 @@ async function runGitExec(
   const safeCwd = await resolveGitCwd(cwd)
   const timeout = options?.timeout ?? QUERY_TIMEOUT_MS
   try {
-    const { stdout } = await execFileAsync('git', [...GIT_SAFETY_ARGS, ...args], {
+    const running = execFileAsync('git', [...GIT_SAFETY_ARGS, ...args], {
       cwd: safeCwd,
       timeout,
       maxBuffer: options?.maxBuffer ?? 1024 * 1024 * 5,
       env: options?.env ?? gitEnv(),
       windowsHide: true,
     })
+    if (options?.input !== undefined) {
+      // A git that exits without reading its input is reported by `running`.
+      running.child.stdin?.on('error', () => {})
+      running.child.stdin?.end(options.input)
+    }
+    const { stdout } = await running
     return options?.raw ? stdout : stdout.trim()
   } catch (err: any) {
     // execFile kills git at the timeout; the partial stderr it leaves (often
@@ -261,6 +269,15 @@ async function getGitLogPage(cwd: string, options?: GitLogPageOptions) {
  */
 const NETWORK_TIMEOUT_MS = MUTATION_TIMEOUT_MS
 
+/**
+ * `git diff` with git's own output format. A `diff.external` tool (difftastic),
+ * `color.ui=always` or `diff.noprefix` in the user's config changes it, and
+ * then neither the editor's gutter nor the diff view finds a hunk in it.
+ */
+const DIFF_ARGS = ['diff', '--no-ext-diff', '--no-color', '--src-prefix=a/', '--dst-prefix=b/'] as const
+/** For line numbers: a textconv filter numbers its converted text instead. */
+const LINE_DIFF_ARGS = [...DIFF_ARGS, '--no-textconv', '-U0'] as const
+
 /** An untracked folder is one status row; diffing every file in it could take long. */
 const MAX_UNTRACKED_DIFF_FILES = 20
 
@@ -275,7 +292,7 @@ async function diffUntracked(cwd: unknown, pathspec: string): Promise<string> {
   const diffs: string[] = []
   for (const file of files.slice(0, MAX_UNTRACKED_DIFF_FILES)) {
     try {
-      diffs.push(await runGitExec(cwd, ['diff', '--no-index', '--', '/dev/null', file]))
+      diffs.push(await runGitExec(cwd, [...DIFF_ARGS, '--no-index', '--', '/dev/null', file]))
     } catch (err: any) {
       // --no-index exits 1 when the inputs differ, which is always the case here.
       if (err?.code === 1 && typeof err.stdout === 'string') diffs.push(err.stdout.trim())
@@ -326,6 +343,73 @@ export function parseNumstatZ(raw: string): { file: string; changes: string; ins
   return out
 }
 
+/** Conflicted files that still hold git's conflict markers. */
+async function filesWithConflictMarkers(cwd: unknown): Promise<string[]> {
+  const raw = await runGitExec(cwd, ['--no-optional-locks', 'status', '--porcelain=v1', '-z'], { raw: true })
+  const { conflicted } = parseGitPorcelainStatusZ(raw, await repoPrefix(cwd))
+  if (conflicted.length === 0) return []
+  const base = await resolveGitCwd(cwd)
+  const marked: string[] = []
+  for (const { path: file } of conflicted) {
+    const full = path.resolve(base, file)
+    try {
+      if (!(await fs.promises.lstat(full)).isFile()) continue
+      if (/^(<{7}|>{7})( |\r?$)/m.test(await fs.promises.readFile(full, 'latin1'))) marked.push(file)
+    } catch (err: any) {
+      // Deleting the file is a way to resolve its conflict.
+      if (err?.code !== 'ENOENT') throw err
+    }
+  }
+  return marked
+}
+
+/**
+ * Stash indices shift when a stash is made or dropped elsewhere: make sure
+ * the index still names the stash the caller was shown.
+ */
+async function stashRef(cwd: unknown, rawIndex: unknown, hash?: unknown): Promise<string> {
+  const ref = `stash@{${resolveGitStashIndex(rawIndex)}}`
+  if (hash === undefined) return ref
+  const expected = normalizeGitCommitHash(hash, 'stash hash')
+  const actual = await runGitOrEmpty(cwd, ['rev-parse', '--verify', '-q', ref])
+  if (!actual.startsWith(expected)) {
+    throw new Error(`The stash list has changed: ${ref} is now a different stash. Check the list and try again.`)
+  }
+  return ref
+}
+
+const PICK_HEADS: Record<GitPickKind, string> = { 'cherry-pick': 'CHERRY_PICK_HEAD', revert: 'REVERT_HEAD' }
+
+function normalizePickKind(kind: unknown): GitPickKind {
+  if (kind !== 'cherry-pick' && kind !== 'revert') throw new Error(`Invalid operation: ${String(kind)}`)
+  return kind
+}
+
+async function pickInProgress(cwd: unknown, kind: GitPickKind): Promise<boolean> {
+  return (await runGitOrEmpty(cwd, ['rev-parse', '--verify', '-q', PICK_HEADS[kind]])) !== ''
+}
+
+/**
+ * End a cherry-pick or revert that has nothing to commit: its change is
+ * already in the branch, or its conflicts were resolved to the current
+ * version. Left in progress, git records the user's next, unrelated commit
+ * under the picked commit's author and date. True when there was one to end.
+ *
+ * Only with the index equal to HEAD, so nothing the user staged can be lost;
+ * `--skip` keeps unstaged changes and goes on with the rest of a sequence.
+ */
+async function endEmptyPick(cwd: unknown, kind: GitPickKind): Promise<boolean> {
+  if (!(await pickInProgress(cwd, kind))) return false
+  try {
+    // Exits 1 when anything is staged; an unmerged path counts as staged.
+    await runGitExec(cwd, [...DIFF_ARGS, '--cached', '--quiet'])
+  } catch {
+    return false
+  }
+  await runGitMutation(cwd, [kind, '--skip'])
+  return true
+}
+
 export function registerGitHandlers() {
   handle('git:status', async (_, cwd: string) => {
     const branch = await runGitOrEmpty(cwd, ['branch', '--show-current'])
@@ -370,9 +454,9 @@ export function registerGitHandlers() {
 
   handle('git:diff', async (_, cwd: string, rawFilePath?: unknown, staged?: unknown) => {
     const cached = staged === true ? ['--cached'] : []
-    if (rawFilePath === undefined || rawFilePath === '') return await runGitOrEmpty(cwd, ['diff', ...cached])
+    if (rawFilePath === undefined || rawFilePath === '') return await runGitOrEmpty(cwd, [...DIFF_ARGS, ...cached])
     const filePath = literalPath(rawFilePath)
-    const diff = await runGitOrEmpty(cwd, ['diff', ...cached, '--', filePath])
+    const diff = await runGitOrEmpty(cwd, [...DIFF_ARGS, ...cached, '--', filePath])
     if (diff || staged === true) return diff
     return await diffUntracked(cwd, filePath)
   })
@@ -410,7 +494,7 @@ export function registerGitHandlers() {
     const safeA = tryNormalizeGitCommitHash(commitA)
     const safeB = tryNormalizeGitCommitHash(commitB)
     if (!safeA || !safeB) return { diff: '', filesChanged: 0 }
-    const output = await runGitOrEmpty(cwd, ['diff', `${safeA}..${safeB}`])
+    const output = await runGitOrEmpty(cwd, [...DIFF_ARGS, `${safeA}..${safeB}`])
     return { diff: output, filesChanged: output ? output.split('\n').filter(Boolean).length : 0 }
   })
 
@@ -534,16 +618,22 @@ export function registerGitHandlers() {
 
   handle('git:discard', async (_, cwd: string, rawFilePath: unknown) => {
     const filePath = literalPath(rawFilePath)
-    const tracked = await runGitOrEmpty(cwd, ['ls-files', '--', filePath])
+    const tracked = await runGitOrEmpty(cwd, ['ls-files', '-s', '--', filePath])
+    // `checkout` leaves a submodule's files alone and exits 0.
+    if (tracked.startsWith('160000 ')) {
+      throw new Error(`${String(rawFilePath)} is a submodule: open its folder to discard changes made inside it.`)
+    }
     if (tracked) {
       await runGitMutation(cwd, ['checkout', '--', filePath])
     } else {
       await runGitMutation(cwd, ['clean', '-f', '--', filePath])
       // `clean -f` silently skips a nested repository (that takes -ff, which
       // deletes a whole repository) and exits 0: say so rather than report
-      // success while the folder is still there.
-      if (await runGitOrEmpty(cwd, ['ls-files', '--others', '--exclude-standard', '--directory', '--', filePath])) {
-        throw new Error(`${String(rawFilePath)} is a separate git repository; Orion does not delete repositories. Remove it in your file manager if you mean to.`)
+      // success while the folder is still there. Without --directory: with it,
+      // a folder kept for the ignored files in it was listed too.
+      const left = await runGitOrEmpty(cwd, ['ls-files', '-z', '--others', '--exclude-standard', '--', filePath], { raw: true })
+      if (left) {
+        throw new Error(`${left.split('\0')[0]} is a separate git repository; Orion does not delete repositories. Remove it in your file manager if you mean to.`)
       }
     }
     return true
@@ -574,7 +664,7 @@ export function registerGitHandlers() {
 
   // Return parsed diff hunks for a specific file (used for git gutter decorations)
   handle('git:file-diff', async (_, cwd: string, filePath: string) => {
-    const raw = await runGitOrEmpty(cwd, ['diff', '-U0', '--', literalPath(filePath)])
+    const raw = await runGitOrEmpty(cwd, [...LINE_DIFF_ARGS, '--', literalPath(filePath)])
     if (!raw) return []
 
     const hunks: { type: 'added' | 'modified' | 'deleted'; startLine: number; count: number }[] = []
@@ -610,7 +700,7 @@ export function registerGitHandlers() {
     const hasHead = (await runGitOrEmpty(cwd, ['rev-parse', '--verify', '-q', 'HEAD'])).trim() !== ''
     // Before the first commit, everything is new: compare with the empty tree.
     const base = hasHead ? 'HEAD' : EMPTY_TREE
-    const combined = await runGitOrEmpty(cwd, ['diff', '-U0', base, '--', literalPath(filePath)])
+    const combined = await runGitOrEmpty(cwd, [...LINE_DIFF_ARGS, base, '--', literalPath(filePath)])
     if (!combined) return []
 
     const hunks: { type: 'added' | 'modified' | 'deleted'; startLine: number; count: number }[] = []
@@ -672,9 +762,8 @@ export function registerGitHandlers() {
     return await runGitMutation(cwd, ['stash'])
   })
 
-  handle('git:stash-pop', async (_, cwd: string, rawIndex: unknown) => {
-    const safeIndex = resolveGitStashIndex(rawIndex)
-    return await runGitMutation(cwd, ['stash', 'pop', `stash@{${safeIndex}}`])
+  handle('git:stash-pop', async (_, cwd: string, rawIndex: unknown, hash?: unknown) => {
+    return await runGitMutation(cwd, ['stash', 'pop', await stashRef(cwd, rawIndex, hash)])
   })
 
   handle('git:create-branch', async (_, cwd: string, branchName: unknown) => {
@@ -682,6 +771,12 @@ export function registerGitHandlers() {
   })
 
   handle('git:stage-all', async (_, cwd: string) => {
+    // `add -A` marks every conflict resolved, whatever the file holds: the
+    // conflict list emptied and the markers went into the commit.
+    const marked = await filesWithConflictMarkers(cwd)
+    if (marked.length > 0) {
+      throw new Error(`Nothing was staged: resolve the conflict markers in ${marked.join(', ')} first`)
+    }
     await runGitMutation(cwd, ['add', '-A'])
     return true
   })
@@ -713,9 +808,8 @@ export function registerGitHandlers() {
     })
   })
 
-  handle('git:stash-drop', async (_, cwd: string, rawIndex: unknown) => {
-    const safeIndex = resolveGitStashIndex(rawIndex)
-    return await runGitMutation(cwd, ['stash', 'drop', `stash@{${safeIndex}}`])
+  handle('git:stash-drop', async (_, cwd: string, rawIndex: unknown, hash?: unknown) => {
+    return await runGitMutation(cwd, ['stash', 'drop', await stashRef(cwd, rawIndex, hash)])
   })
 
   handle(
@@ -732,9 +826,8 @@ export function registerGitHandlers() {
         ? (rawIndex as { index?: unknown }).index
         : rawIndex
 
-      const safeIndex = resolveGitStashIndex(safeIndexSource)
       const command = options.drop ? 'pop' : 'apply'
-      return await runGitMutation(cwd, ['stash', command, `stash@{${safeIndex}}`])
+      return await runGitMutation(cwd, ['stash', command, await stashRef(cwd, safeIndexSource, options.hash)])
   })
 
   handle('git:stash-save', async (_, cwd: string, rawMessageOrOptions?: string | GitStashCreateOptions) => {
@@ -753,7 +846,7 @@ export function registerGitHandlers() {
 
   handle('git:stash-show', async (_, cwd: string, rawIndex: unknown) => {
     const safeIndex = resolveGitStashIndex(rawIndex)
-    const raw = await runGitOrEmpty(cwd, ['stash', 'show', `stash@{${safeIndex}}`, '--name-only', '--patch', '--no-color'])
+    const raw = await runGitOrEmpty(cwd, ['stash', 'show', `stash@{${safeIndex}}`, '--name-only', '--patch', '--no-color', '--no-ext-diff'])
     if (!raw) return null
 
     const files: Array<{ path: string; status: 'modified' | 'added' | 'deleted' | 'renamed'; insertions: number; deletions: number }> = []
@@ -812,10 +905,28 @@ export function registerGitHandlers() {
       // rev-parse --verify MERGE_HEAD exits 0 and prints the hash when a merge
       // is in progress, non-zero (empty) otherwise — no gitDir path needed.
       const mergeHead = await runGitOrEmpty(cwd, ['rev-parse', '--verify', 'MERGE_HEAD'])
-      return { merging: mergeHead !== '' }
+      // A stopped rebase has its own banner; its commits are picks too.
+      const rebasing = (await runGitOrEmpty(cwd, ['rev-parse', '--verify', '-q', 'REBASE_HEAD'])) !== ''
+      const picking = rebasing ? null
+        : (await pickInProgress(cwd, 'cherry-pick')) ? 'cherry-pick'
+          : (await pickInProgress(cwd, 'revert')) ? 'revert' : null
+      return { merging: mergeHead !== '', picking }
     } catch {
-      return { merging: false }
+      return { merging: false, picking: null }
     }
+  })
+
+  handle('git:pick-continue', async (_, cwd: string, rawKind: unknown) => {
+    const kind = normalizePickKind(rawKind)
+    if (await endEmptyPick(cwd, kind)) return { committed: false }
+    // Keeps the picked commit's message; there is no terminal for an editor,
+    // and git starts no program at all for `:`.
+    await runGitMutation(cwd, [kind, '--continue'], { env: { ...gitEnv(), GIT_EDITOR: ':' } })
+    return { committed: true }
+  })
+
+  handle('git:pick-abort', async (_, cwd: string, rawKind: unknown) => {
+    return await runGitMutation(cwd, [normalizePickKind(rawKind), '--abort'])
   })
 
   handle('git:conflict-files', async (_, cwd: string) => {
@@ -832,8 +943,20 @@ export function registerGitHandlers() {
 
   // ── Cherry-pick ──────────────────────────────────────────────────────
 
-  handle('git:merge', async (_, cwd: string, branchName: string) => {
-    return await runGitMutation(cwd, ['merge', normalizeGitBranchName(branchName)])
+  handle('git:merge', async (_, cwd: string, rawRef: string) => {
+    // By full ref: a bare name that is also a tag's merges the tag. Git would
+    // then write "Merge branch 'refs/heads/x'", so it is given the message it
+    // writes for the short name (with its own "into <branch>" part).
+    const name = normalizeGitBranchName(rawRef)
+    const remote = name.startsWith('refs/remotes/')
+    const short = name.replace(/^refs\/(heads|remotes)\//, '')
+    const ref = remote ? name : `refs/heads/${short}`
+    const oid = await runGitOrEmpty(cwd, ['rev-parse', '--verify', '-q', `${ref}^{commit}`])
+    if (!oid) throw new Error(`Branch not found: ${short}`)
+    const message = await runGitMutation(cwd, ['fmt-merge-msg', '--no-log'], {
+      input: `${oid}\t\t${remote ? 'remote-tracking branch' : 'branch'} '${short}' of .\n`,
+    })
+    return await runGitMutation(cwd, ['merge', '-m', message, ref])
   })
 
   handle('git:delete-branch', async (_, cwd: string, branchName: string) => {
@@ -845,12 +968,21 @@ export function registerGitHandlers() {
     const args = ['cherry-pick']
     appendGitSequencerOptions(args, options)
     args.push(safeHash)
-    return await runGitMutation(cwd, args)
+    // One the user already has in progress makes git refuse; it is not ours to end.
+    const alreadyPicking = await pickInProgress(cwd, 'cherry-pick')
+    try {
+      await runGitMutation(cwd, args)
+      return { applied: true }
+    } catch (err) {
+      if (!alreadyPicking && (await endEmptyPick(cwd, 'cherry-pick'))) return { applied: false }
+      throw err
+    }
   })
 
   // ── Revert ───────────────────────────────────────────────────────────
 
   handle('git:revert', async (_, cwd: string, commitHash: string, options?: GitSequencerOptions) => {
+    const alreadyReverting = await pickInProgress(cwd, 'revert')
     try {
       const safeHash = normalizeGitCommitHash(commitHash)
       const args = ['revert']
@@ -862,6 +994,7 @@ export function registerGitHandlers() {
       const result = await runGitExec(cwd, args, { timeout: MUTATION_TIMEOUT_MS })
       return { success: true, output: result }
     } catch (err: any) {
+      if (!alreadyReverting) await endEmptyPick(cwd, 'revert').catch(() => false)
       return { success: false, error: gitErrorMessage(err) }
     }
   })
@@ -970,7 +1103,7 @@ export function registerGitHandlers() {
       if (!raw) return []
       const remotes = new Map<string, { name: string; fetchUrl: string; pushUrl: string }>()
       raw.split('\n').filter(Boolean).forEach((line) => {
-        const match = line.match(/^(\S+)\s+(\S+)\s+\((fetch|push)\)$/)
+        const match = line.match(/^([^\t]+)\t(.*) \((fetch|push)\)(?: \[.*\])?$/)
         if (match) {
           const [, name, url, type] = match
           if (!remotes.has(name)) {

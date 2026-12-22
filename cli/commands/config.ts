@@ -14,6 +14,7 @@ import {
   printWarning,
   readConfig,
   writeConfig,
+  type OrionConfig,
   getConfigPath,
   maskApiKey,
   validateModelName,
@@ -22,8 +23,21 @@ import { initProjectContext } from './context.js';
 import { resolveModelShortcut } from '../ai-client.js';
 import { commandHeader, keyValue, divider, palette } from '../ui.js';
 
+/**
+ * The saved config, or an empty one when the file cannot be used: this is the
+ * command that repairs it. writeConfig keeps a copy of such a file.
+ */
+function readConfigToEdit(): OrionConfig {
+  try {
+    return readConfig();
+  } catch (err: any) {
+    printWarning(err.message);
+    return {};
+  }
+}
+
 function showCurrentConfig(): void {
-  const config = readConfig();
+  const config = readConfigToEdit();
 
   console.log();
   console.log(divider('Current Configuration'));
@@ -78,7 +92,7 @@ export async function configCommand(): Promise<void> {
       return;
     }
 
-    const config = readConfig();
+    const config = readConfigToEdit();
 
     switch (action) {
       case 'provider': {
@@ -273,7 +287,7 @@ export async function initCommand(): Promise<void> {
   printInfo('Initializing Orion in current project...');
   console.log();
 
-  const config = readConfig();
+  const config = readConfigToEdit();
 
   const { provider } = await inquirer.prompt([
     {

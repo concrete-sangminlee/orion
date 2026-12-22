@@ -21,7 +21,7 @@ import {
   loadProjectContext,
 } from '../utils.js';
 import { createSilentStreamHandler } from '../shared.js';
-import { jsonOutput } from '../pipeline.js';
+import { getPipelineOptions, isDryRun, jsonOutput } from '../pipeline.js';
 import {
   commandHeader,
   table as uiTable,
@@ -396,8 +396,8 @@ export async function planCommand(task: string): Promise<void> {
     displayPlan(plan);
 
     // Save the plan to disk
-    const planPath = savePlan(plan);
-    printInfo(`Plan saved: ${colors.file(path.relative(process.cwd(), planPath))}`);
+    const planPath = isDryRun('save this plan to .orion/plans/') ? null : savePlan(plan);
+    if (planPath) printInfo(`Plan saved: ${colors.file(path.relative(process.cwd(), planPath))}`);
     console.log();
 
     // JSON output for pipeline mode
@@ -411,6 +411,7 @@ export async function planCommand(task: string): Promise<void> {
         complexity: s.complexity,
       })),
       savedTo: planPath,
+      ...(getPipelineOptions().dryRun ? { dryRun: true } : {}),
     });
   } catch (err: any) {
     stopSpinner(planSpinner, err.message, false);

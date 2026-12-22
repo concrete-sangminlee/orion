@@ -60,14 +60,14 @@ Provide a brief, helpful response about the file content.`,
 
 // ─── Pattern Matching ────────────────────────────────────────────────────────
 
-const WILDCARD = /[*?]/;
+// `{` counts only when a `,` and `}` follow: `{a,b}` is a choice, `{id}` a literal name.
+const WILDCARD = /[*?]|\{(?=.*,.*\})/;
 
 /** The leading segments of a `/`-separated glob that contain no wildcard. */
 export function globBase(pattern: string): string {
-  const segments = pattern.split('/');
-  const firstWild = segments.findIndex(s => WILDCARD.test(s));
+  const firstWild = pattern.search(WILDCARD);
   if (firstWild === -1) return pattern;
-  const base = segments.slice(0, firstWild).join('/');
+  const base = pattern.slice(0, Math.max(0, pattern.lastIndexOf('/', firstWild)));
   return base || (pattern.startsWith('/') ? '/' : '.');
 }
 

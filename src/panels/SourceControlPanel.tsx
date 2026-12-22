@@ -6,7 +6,7 @@ import { useScmStore } from '@/store/scm'
 import { pullCurrentBranch, pushCurrentBranch, stashChanges } from '@/hooks/useGitCommands'
 import { openFileInEditor } from '@/utils/openFileInEditor'
 import { ipcErrorMessage } from '@/utils/ipcResult'
-import type { GitBranch as GitBranchInfo } from '@shared/ipc-contract'
+import type { GitBranch as GitBranchInfo, GitPickKind } from '@shared/ipc-contract'
 import { GitBranch, Check, Plus, Minus, RotateCw, FileText, Trash2, ChevronRight, ChevronDown, X, Clock, GitCommit, ArrowUp, ArrowDown, Download, Archive, AlertTriangle, Package, Play, XCircle, Tag, GitMerge, Copy, Bookmark, BookmarkPlus, Square, CheckSquare, List } from 'lucide-react'
 import { checkoutTargetFor, type CheckoutTarget } from '@/commands/gitCheckout'
 import { startVisiblePoll } from '@/utils/visiblePoll'
@@ -200,6 +200,10 @@ export default function SourceControlPanel() {
   const [selectedCommit, setSelectedCommit] = useState<string | null>(null)
   const [commitDetail, setCommitDetail] = useState<CommitDetail | null>(null)
   const [isLoadingDetail, setIsLoadingDetail] = useState(false)
+  // Only the newest answer counts: a slower one for the commit (or folder)
+  // shown before must not appear under the current one.
+  const detailSeqRef = useRef(0)
+  const stashSeqRef = useRef(0)
 
   // Stash management state
   const [stashes, setStashes] = useState<StashEntry[]>([])
@@ -212,6 +216,9 @@ export default function SourceControlPanel() {
 
   // Merge conflict state
   const [isMerging, setIsMerging] = useState(false)
+  /** A cherry-pick or revert git stopped in the middle of. */
+  const [picking, setPicking] = useState<GitPickKind | null>(null)
+  const [pickBusy, setPickBusy] = useState(false)
   const [conflictFiles, setConflictFiles] = useState<string[]>([])
 
   // Conventional commits & templates state
@@ -245,6 +252,7 @@ export default function SourceControlPanel() {
   const scmRevision = useScmStore((s) => s.revision)
 
   const lastStatusSummaryRef = useRef('')
+  const mergeSeqRef = useRef(0)
   // Only the newest status request may update the lists: after a folder
   // switch, a slow answer for the old folder used to land last and show its
   // files, which stage and discard then sent to the new folder.
@@ -303,8 +311,18 @@ export default function SourceControlPanel() {
     }
   }, [rootPath, appendOutput])
 
-  // A new folder starts with nothing checked or expanded.
+  // A new folder starts with nothing checked, expanded or selected, and
+  // without the previous folder's stashes: Drop would hit this one's.
   useEffect(() => {
+    setStashes([])
+    setIsMerging(false)
+    setPicking(null)
+    stashSeqRef.current++
+    mergeSeqRef.current++
+    detailSeqRef.current++
+    setSelectedCommit(null)
+    setCommitDetail(null)
+    setIsLoadingDetail(false)
     setSelectedFileChecks(new Set())
     setExpandedFiles(new Set())
     setInlineDiffs({})
@@ -312,23 +330,29 @@ export default function SourceControlPanel() {
 
   const refreshStashes = useCallback(async () => {
     if (!rootPath) return
+    const seq = ++stashSeqRef.current
     try {
       const list = await window.api.gitStashList(rootPath)
-      setStashes(list || [])
+      if (seq === stashSeqRef.current) setStashes(list || [])
     } catch {
-      setStashes([])
+      if (seq === stashSeqRef.current) setStashes([])
     }
   }, [rootPath])
 
   const refreshMergeStatus = useCallback(async () => {
     if (!rootPath) return
+    const seq = ++mergeSeqRef.current
     try {
       // The conflicted files come with the status: conflicts from a stash
       // pop, rebase or cherry-pick have no MERGE_HEAD but must show too.
       const status = await window.api.gitMergeStatus(rootPath)
+      if (seq !== mergeSeqRef.current) return
       setIsMerging(status?.merging || false)
+      setPicking(status?.picking ?? null)
     } catch {
+      if (seq !== mergeSeqRef.current) return
       setIsMerging(false)
+      setPicking(null)
     }
   }, [rootPath])
 
@@ -384,7 +408,8 @@ export default function SourceControlPanel() {
     if (scmRevision === 0) return
     refreshStatus()
     refreshStashes()
-  }, [scmRevision, refreshStatus, refreshStashes])
+    refreshMergeStatus()
+  }, [scmRevision, refreshStatus, refreshStashes, refreshMergeStatus])
 
   // Click outside handler for branch picker
   useEffect(() => {
@@ -471,25 +496,29 @@ export default function SourceControlPanel() {
     } catch (err) {
       appendOutput('Git', `[discard] Failed to discard ${filePath}: ${ipcErrorMessage(err)}`, 'error')
       addToast({ type: 'error', message: ipcErrorMessage(err) || 'Failed to discard changes' })
+      // Some of an untracked folder may be gone all the same.
+      refreshStatus()
     }
   }
 
   const handleCommitClick = async (fullHash: string, shortHash: string) => {
     if (!rootPath) return
+    const seq = ++detailSeqRef.current
     if (selectedCommit === shortHash) {
       setSelectedCommit(null)
       setCommitDetail(null)
+      setIsLoadingDetail(false)
       return
     }
     setSelectedCommit(shortHash)
     setIsLoadingDetail(true)
     try {
       const detail = await window.api.gitShow(rootPath, fullHash)
-      setCommitDetail(detail || null)
+      if (seq === detailSeqRef.current) setCommitDetail(detail || null)
     } catch {
-      setCommitDetail(null)
+      if (seq === detailSeqRef.current) setCommitDetail(null)
     } finally {
-      setIsLoadingDetail(false)
+      if (seq === detailSeqRef.current) setIsLoadingDetail(false)
     }
   }
 
@@ -595,7 +624,7 @@ export default function SourceControlPanel() {
       appendOutput('Git', '[stage] Staged all changes', 'info')
       refreshStatus()
     } catch (err: any) {
-      addToast({ type: 'error', message: err?.message || 'Failed to stage all' })
+      addToast({ type: 'error', message: ipcErrorMessage(err) || 'Failed to stage all' })
     }
   }
 
@@ -642,32 +671,32 @@ export default function SourceControlPanel() {
     }
   }
 
-  const handleStashApply = (index: number) => runStashAction(async () => {
+  const handleStashApply = ({ index, hash }: StashEntry) => runStashAction(async () => {
     if (!rootPath) return
     try {
-      await window.api.gitStashApply(rootPath, index)
+      await window.api.gitStashApply(rootPath, index, { hash })
       appendOutput('Git', `[stash] Applied stash@{${index}}`, 'info')
       addToast({ type: 'success', message: `Applied stash@{${index}}` })
       refreshStatus()
       refreshMergeStatus()
     } catch (err: any) {
       appendOutput('Git', `[stash] Apply failed: ${err?.message || 'Unknown error'}`, 'error')
-      addToast({ type: 'error', message: err?.message || 'Stash apply failed' })
+      addToast({ type: 'error', message: ipcErrorMessage(err) || 'Stash apply failed' })
     }
   })
 
-  const handleStashPop = (index: number) => runStashAction(async () => {
+  const handleStashPop = ({ index, hash }: StashEntry) => runStashAction(async () => {
     if (!rootPath) return
     try {
       // Pop can be done by applying and dropping in one command.
-      await window.api.gitStashApply(rootPath, index, { drop: true })
+      await window.api.gitStashApply(rootPath, index, { drop: true, hash })
       appendOutput('Git', `[stash] Popped stash@{${index}}`, 'info')
       addToast({ type: 'success', message: `Popped stash@{${index}}` })
       refreshStatus()
       refreshMergeStatus()
     } catch (err: any) {
       appendOutput('Git', `[stash] Pop failed: ${err?.message || 'Unknown error'}`, 'error')
-      addToast({ type: 'error', message: err?.message || 'Stash pop failed' })
+      addToast({ type: 'error', message: ipcErrorMessage(err) || 'Stash pop failed' })
     }
   })
 
@@ -676,7 +705,7 @@ export default function SourceControlPanel() {
     const { index } = stash
     if (!window.confirm(`Drop stash@{${index}} "${stash.message}"? Its changes are deleted and cannot be restored.`)) return
     try {
-      await window.api.gitStashDrop(rootPath, index)
+      await window.api.gitStashDrop(rootPath, index, stash.hash)
       appendOutput('Git', `[stash] Dropped stash@{${index}}`, 'warn')
       addToast({ type: 'info', message: `Dropped stash@{${index}}` })
     } catch (err) {
@@ -697,6 +726,37 @@ export default function SourceControlPanel() {
       appendOutput('Git', `[merge] Abort failed: ${err?.message || 'Unknown error'}`, 'error')
       addToast({ type: 'error', message: err?.message || 'Merge abort failed' })
     }
+  }
+
+  const runPickAction = async (kind: GitPickKind, action: (root: string) => Promise<string>) => {
+    if (!rootPath || pickBusy) return
+    setPickBusy(true)
+    try {
+      const message = await action(rootPath)
+      appendOutput('Git', `[${kind}] ${message}`, 'info')
+      addToast({ type: 'info', message })
+    } catch (err) {
+      appendOutput('Git', `[${kind}] Failed: ${ipcErrorMessage(err)}`, 'error')
+      addToast({ type: 'error', message: ipcErrorMessage(err) || `${kind} failed` })
+    } finally {
+      setPickBusy(false)
+      if (activeTab === 'history') fetchLog()
+      // Also refreshes this panel, and tells the editor's gutter HEAD may have moved.
+      useScmStore.getState().notifyChanged()
+    }
+  }
+
+  const handlePickContinue = (kind: GitPickKind) => runPickAction(kind, async (root) => {
+    const { committed } = await window.api.gitPickContinue(root, kind)
+    return committed ? `Finished the ${kind}` : `Nothing was left to commit: ended the ${kind}`
+  })
+
+  const handlePickAbort = (kind: GitPickKind) => {
+    if (!window.confirm(`Abort the ${kind}? Its changes, and anything staged since it stopped, are discarded.`)) return
+    void runPickAction(kind, async (root) => {
+      await window.api.gitPickAbort(root, kind)
+      return `Aborted the ${kind}`
+    })
   }
 
   const handleConflictFileClick = (filePath: string) => {
@@ -852,10 +912,10 @@ export default function SourceControlPanel() {
   }
 
   // Branch management: merge
-  const handleMergeBranch = async (branchName: string) => {
+  const handleMergeBranch = async ({ name: branchName, remote }: GitBranchInfo) => {
     if (!rootPath) return
     try {
-      await window.api.gitMerge(rootPath, branchName)
+      await window.api.gitMerge(rootPath, `${remote ? 'refs/remotes/' : 'refs/heads/'}${branchName}`)
       addToast({ type: 'success', message: `Merged branch: ${branchName}` })
       appendOutput('Git', `[merge] Merged: ${branchName} into ${branch}`, 'success')
       setShowMergePicker(false)
@@ -894,14 +954,23 @@ export default function SourceControlPanel() {
   const handleCherryPick = async (hash: string) => {
     if (!rootPath) return
     try {
-      await window.api.gitCherryPick(rootPath, hash)
+      const { applied } = await window.api.gitCherryPick(rootPath, hash)
+      if (!applied) {
+        const message = `Nothing to cherry-pick: this branch already has the changes of ${hash.substring(0, 7)}`
+        addToast({ type: 'info', message })
+        appendOutput('Git', `[cherry-pick] ${message}`, 'info')
+        return
+      }
       addToast({ type: 'success', message: `Cherry-picked commit ${hash.substring(0, 7)}` })
       appendOutput('Git', `[cherry-pick] Applied: ${hash.substring(0, 7)}`, 'success')
       refreshStatus()
       fetchLog()
     } catch (err: any) {
       appendOutput('Git', `[cherry-pick] Failed: ${err?.message || 'Unknown error'}`, 'error')
-      addToast({ type: 'error', message: err?.message || 'Cherry-pick failed' })
+      addToast({ type: 'error', message: ipcErrorMessage(err) || 'Cherry-pick failed' })
+      // Stopped on a conflict: show it and the Continue / Abort buttons.
+      refreshStatus()
+      refreshMergeStatus()
     }
   }
 
@@ -1283,7 +1352,7 @@ export default function SourceControlPanel() {
   ) : (
     <>
       {/* Merge conflict banner */}
-      {(isMerging || conflictFiles.length > 0) && (
+      {(isMerging || picking || conflictFiles.length > 0) && (
         <div
           style={{
             padding: '8px 12px',
@@ -1295,7 +1364,7 @@ export default function SourceControlPanel() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
             <AlertTriangle size={14} style={{ color: '#d29922', flexShrink: 0 }} />
             <span style={{ fontSize: 12, fontWeight: 600, color: '#d29922' }}>
-              {isMerging ? 'Merge in progress' : 'Unresolved conflicts'} {conflictFiles.length > 0 ? `\u2014 ${conflictFiles.length} conflict${conflictFiles.length !== 1 ? 's' : ''} to resolve` : ''}
+              {isMerging ? 'Merge in progress' : picking === 'cherry-pick' ? 'Cherry-pick in progress' : picking === 'revert' ? 'Revert in progress' : 'Unresolved conflicts'} {conflictFiles.length > 0 ? `\u2014 ${conflictFiles.length} conflict${conflictFiles.length !== 1 ? 's' : ''} to resolve` : ''}
             </span>
           </div>
 
@@ -1335,6 +1404,34 @@ export default function SourceControlPanel() {
                 </div>
               ))}
             </div>
+          )}
+
+          {picking && !isMerging && (
+            <>
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                {picking === 'cherry-pick'
+                  ? 'Resolve and stage, then Continue. Until then a commit is recorded under the picked commit\'s author.'
+                  : 'Resolve and stage, then Continue.'}
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  onClick={() => handlePickContinue(picking)}
+                  disabled={pickBusy || conflictFiles.length > 0}
+                  style={{ flex: 1, padding: '4px 8px', fontSize: 11, fontWeight: 600, background: 'transparent', border: '1px solid var(--border)', borderRadius: 4, color: 'var(--text-primary)', cursor: 'pointer', opacity: pickBusy || conflictFiles.length > 0 ? 0.5 : 1 }}
+                  className="source-control-action-btn"
+                >
+                  Continue
+                </button>
+                <button
+                  onClick={() => handlePickAbort(picking)}
+                  disabled={pickBusy}
+                  style={{ flex: 1, padding: '4px 8px', fontSize: 11, fontWeight: 600, background: 'rgba(248, 81, 73, 0.15)', border: '1px solid rgba(248, 81, 73, 0.3)', borderRadius: 4, color: '#f85149', cursor: 'pointer', opacity: pickBusy ? 0.5 : 1 }}
+                  className="source-control-action-btn"
+                >
+                  Abort
+                </button>
+              </div>
+            </>
           )}
 
           {/* Abort merge button */}
@@ -1955,7 +2052,7 @@ export default function SourceControlPanel() {
               {/* Stash action buttons */}
               <div style={{ display: 'flex', gap: 2, flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
                 <button
-                  onClick={() => handleStashApply(stash.index)}
+                  onClick={() => handleStashApply(stash)}
                   disabled={stashBusy}
                   title="Apply (keep stash)"
                   style={{
@@ -1974,7 +2071,7 @@ export default function SourceControlPanel() {
                   <Play size={12} />
                 </button>
                 <button
-                  onClick={() => handleStashPop(stash.index)}
+                  onClick={() => handleStashPop(stash)}
                   disabled={stashBusy}
                   title="Pop (apply & remove)"
                   style={{
@@ -2701,7 +2798,7 @@ export default function SourceControlPanel() {
               {branches.filter(b => !b.current).map(b => (
                 <div
                   key={b.name}
-                  onClick={() => handleMergeBranch(b.name)}
+                  onClick={() => handleMergeBranch(b)}
                   className="source-control-file-item"
                   style={{
                     padding: '4px 8px',

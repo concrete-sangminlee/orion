@@ -54,6 +54,19 @@ describe('applyUserSettings', () => {
     expect(omoSetPrompts).toHaveBeenCalledWith(prompts)
   })
 
+  it('stores the settings when local history has filled the storage', async () => {
+    // Full as long as the local history is stored.
+    const realSetItem = Storage.prototype.setItem
+    localStorage.setItem('orion-file-history', '{"/w/a.ts":[]}')
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key !== 'orion-file-history' && this.getItem('orion-file-history')) throw new DOMException('full', 'QuotaExceededError')
+      realSetItem.call(this, key, value)
+    })
+    const editor = { ...DEFAULT_USER_SETTINGS.editor, fontSize: 21 }
+    await applyUserSettings({ editor })
+    expect(readStoredSettings().editor.fontSize).toBe(21)
+  })
+
   it('rejects when storage refuses the write', async () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError') })
     await expect(applyUserSettings({ editor: DEFAULT_USER_SETTINGS.editor })).rejects.toThrow('QuotaExceededError')

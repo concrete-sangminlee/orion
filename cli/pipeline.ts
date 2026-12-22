@@ -47,6 +47,16 @@ export function getPipelineOptions(): PipelineOptions {
   return pipelineOpts;
 }
 
+/**
+ * True under --dry-run, after saying what `change` ("delete snippet x") would
+ * have done: `if (isDryRun('…')) return;` goes right before the first write.
+ */
+export function isDryRun(change: string): boolean {
+  if (!pipelineOpts.dryRun) return false;
+  console.log(`  Dry run: would ${change}. Nothing was changed.`);
+  return true;
+}
+
 export function jsonOutput(type: string, data: any) {
   if (pipelineOpts.json) {
     writeJson({ type, data, timestamp: new Date().toISOString() });

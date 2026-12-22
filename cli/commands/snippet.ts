@@ -25,6 +25,7 @@ import {
   ensureConfigDir,
 } from '../utils.js';
 import { printCommandError } from '../shared.js';
+import { isDryRun } from '../pipeline.js';
 import { commandHeader, statusLine, palette, table as uiTable, truncate, timeAgo } from '../ui.js';
 import { renderMarkdown } from '../markdown.js';
 
@@ -204,6 +205,7 @@ async function saveAction(name: string, options: SnippetOptions): Promise<void> 
     console.log();
     console.log(`  ${colors.error('File not found:')} ${resolvedFile}`);
     console.log();
+    process.exitCode = 1;
     return;
   }
 
@@ -214,6 +216,7 @@ async function saveAction(name: string, options: SnippetOptions): Promise<void> 
     console.log();
     console.log(`  ${colors.error('Cannot read file:')} ${err.message}`);
     console.log();
+    process.exitCode = 1;
     return;
   }
 
@@ -228,6 +231,7 @@ async function saveAction(name: string, options: SnippetOptions): Promise<void> 
       console.log(`  ${colors.error('Invalid line range:')} ${options.lines}`);
       console.log(`  ${palette.dim('Use format: 10-25 or 42')}`);
       console.log();
+      process.exitCode = 1;
       return;
     }
     code = extractLines(content, range);
@@ -256,6 +260,7 @@ async function saveAction(name: string, options: SnippetOptions): Promise<void> 
     updatedAt: now,
   };
 
+  if (isDryRun(`save snippet "${name}" to ${getSnippetPath(id)}`)) return;
   saveSnippet(snippet);
 
   console.log(commandHeader('Orion Snippet Manager', [
@@ -435,6 +440,7 @@ Output ONLY the code, wrapped in a markdown code block with the language specifi
           updatedAt: now,
         };
 
+        if (isDryRun(`save the snippet as "${description}"`)) return;
         saveSnippet(snippet);
 
         console.log(statusLine('\u2713', palette.green(`Snippet auto-saved as "${description}"`)));
@@ -449,6 +455,7 @@ Output ONLY the code, wrapped in a markdown code block with the language specifi
   } catch (err: any) {
     stopSpinner(aiSpinner, err.message, false);
     printCommandError(err, 'snippet generate', 'Run `orion config` to check your AI provider settings.');
+    process.exitCode = 1;
   }
 }
 
@@ -459,14 +466,11 @@ async function deleteAction(name: string): Promise<void> {
   if (!found) {
     const all = loadAllSnippets();
     found = all.find(s => s.name.toLowerCase() === name.toLowerCase()) || null;
-    if (found) {
-      deleteSnippet(found.id);
-    }
-  } else {
-    deleteSnippet(id);
   }
 
   if (found) {
+    if (isDryRun(`delete snippet "${found.name}"`)) return;
+    deleteSnippet(found.id);
     console.log();
     console.log(statusLine('\u2713', palette.green(`Deleted snippet: "${found.name}"`)));
     console.log();

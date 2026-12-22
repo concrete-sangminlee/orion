@@ -17,6 +17,7 @@ import {
   readConfig,
 } from '../utils.js';
 import { renderMarkdown } from '../markdown.js';
+import { isDryRun } from '../pipeline.js';
 import { commandHeader, table as uiTable, divider, palette } from '../ui.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -393,7 +394,7 @@ export async function agentCommand(taskDescriptions: string[], options: AgentOpt
   }
 
   // Save results
-  if (shouldSave) {
+  if (shouldSave && !isDryRun('save the results to .orion/agents/')) {
     try {
       const jsonPath = saveAgentResults(tasks);
       const mdPath = saveAgentMarkdownReport(tasks);

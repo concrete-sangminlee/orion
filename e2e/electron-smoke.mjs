@@ -75,8 +75,8 @@ function koreanCidPdf(hexText) {
 const pageErrors = []
 const mainLog = []
 // A stand-in for a local Ollama server, so inline completion can be checked
-// without a model: it lists one code model and answers fill-in-the-middle
-// requests with a fixed completion.
+// without a model: it lists one code model and answers the request made at the
+// end of a file with a fixed completion of two lines.
 const ollamaRequests = []
 const fakeOllama = http.createServer((request, response) => {
   let body = ''
@@ -85,7 +85,7 @@ const fakeOllama = http.createServer((request, response) => {
     ollamaRequests.push({ url: request.url, body: body ? JSON.parse(body) : null })
     response.setHeader('Content-Type', 'application/json')
     if (request.url === '/api/tags') response.end(JSON.stringify({ models: [{ name: 'qwen2.5-coder:1.5b' }] }))
-    else if (request.url === '/api/generate') response.end(JSON.stringify({ response: '6 * 7' }))
+    else if (request.url === '/api/chat') response.end(JSON.stringify({ message: { content: '6 *\n  7' } }))
     else {
       response.statusCode = 404
       response.end('{}')
@@ -294,15 +294,23 @@ try {
   await openFile(completionFile)
   await win.waitForFunction(() => window.monaco.editor.getEditors()[0].getValue().includes('one = 1'), null, { timeout: 15_000 })
   await typeAtEnd('export const answer = ')
-  await win.waitForFunction(() => document.querySelector('.monaco-editor .view-lines')?.textContent?.includes('6 * 7'), null, { timeout: 10_000 }).catch(() => {})
+  // Its first line is drawn in the caret's line, the others below; each in several colored spans.
+  const shownSuggestion = () => win.evaluate(() => ['.ghost-text-decoration', '.ghost-text']
+    .map((part) => [...document.querySelectorAll(`.monaco-editor ${part}`)].map((el) => el.textContent).join('').replace(/\s/g, '')).join('|'))
+  for (let i = 0; i < 100 && (await shownSuggestion()) !== '6*|7'; i++) await win.waitForTimeout(100)
+  const shown = await shownSuggestion()
+  check(shown === '6*|7', `the inline suggestion is shown at the caret, all its lines (${JSON.stringify(shown)})`)
   // Earlier typing in this test asked for completions too; count this line's.
-  const generateRequests = ollamaRequests.filter(
-    (request) => request.url === '/api/generate' && request.body.prompt.endsWith('export const answer = '),
+  const completionRequests = ollamaRequests.filter(
+    (request) => request.url === '/api/chat' && request.body.messages.at(-1).content.endsWith('export const answer = <CURSOR/>'),
   )
-  check(generateRequests.length === 1, `typing a line requests one inline completion after a pause (${generateRequests.length} request(s))`)
+  check(completionRequests.length === 1, `typing a line requests one inline completion after a pause (${completionRequests.length} request(s))`)
+  // Accepted within 50 ms of being drawn, faster than anyone reads it, Monaco
+  // cancels its own screen reader cue and logs an unhandled "Canceled".
+  await win.waitForTimeout(200)
   await win.keyboard.press('Tab')
   await win.waitForTimeout(300)
-  check((await modelValue()).includes('export const answer = 6 * 7'), 'Tab accepts the inline suggestion')
+  check((await modelValue()).includes('export const answer = 6 *\n  7'), 'Tab accepts the inline suggestion')
   const requestsBeforeCaretMoves = ollamaRequests.length
   await win.keyboard.press('ArrowUp')
   await win.keyboard.press('ArrowDown')

@@ -92,24 +92,22 @@ export interface PrCommandOptions {
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
+/**
+ * The branch to compare with, as a ref that resolves: the local main or
+ * master, else the remote's (a clone of a feature branch has no local main),
+ * else the remote's default branch.
+ */
 function detectBaseBranch(): string {
-  // Try main first, then master
-  try {
-    runGitCommand('rev-parse', '--verify', 'main');
-    return 'main';
-  } catch {
+  for (const ref of ['main', 'master', 'origin/main', 'origin/master']) {
     try {
-      runGitCommand('rev-parse', '--verify', 'master');
-      return 'master';
-    } catch {
-      // Fallback: try to find the default branch from remote
-      try {
-        const remoteBranch = runGitCommand('symbolic-ref', 'refs/remotes/origin/HEAD');
-        return remoteBranch.replace('refs/remotes/origin/', '');
-      } catch {
-        return 'main'; // ultimate fallback
-      }
-    }
+      runGitCommand('rev-parse', '--verify', '--quiet', ref.startsWith('origin/') ? `refs/remotes/${ref}` : `refs/heads/${ref}`);
+      return ref;
+    } catch { /* try the next one */ }
+  }
+  try {
+    return runGitCommand('symbolic-ref', 'refs/remotes/origin/HEAD').replace('refs/remotes/', '');
+  } catch (err) {
+    throw new Error('No base branch found: there is no main or master branch, locally or on origin. Run `git fetch origin`, or `git remote set-head origin --auto` if the default branch has another name.', { cause: err });
   }
 }
 
@@ -118,30 +116,18 @@ function getCurrentBranch(): string {
 }
 
 function getBranchLog(baseBranch: string): string {
-  try {
-    return runGitCommand('log', `${baseBranch}..HEAD`, '--oneline');
-  } catch {
-    return '';
-  }
+  return runGitCommand('log', `${baseBranch}..HEAD`, '--oneline');
 }
 
 // Three dots: the changes since the branch left `baseBranch` (its merge
 // base), not the difference between the two tips, which shows the base's
 // newer commits as if this branch reverted them.
 export function getBranchDiff(baseBranch: string): string {
-  try {
-    return runGitCommand('diff', `${baseBranch}...HEAD`);
-  } catch {
-    return '';
-  }
+  return runGitCommand('diff', `${baseBranch}...HEAD`);
 }
 
 export function getBranchDiffStat(baseBranch: string): string {
-  try {
-    return runGitCommand('diff', `${baseBranch}...HEAD`, '--stat');
-  } catch {
-    return '';
-  }
+  return runGitCommand('diff', `${baseBranch}...HEAD`, '--stat');
 }
 
 // ─── Severity Renderer ──────────────────────────────────────────────────────
@@ -216,7 +202,7 @@ export async function prCommand(options: PrCommandOptions = {}): Promise<void> {
     return;
   }
 
-  if (currentBranch === baseBranch) {
+  if (currentBranch === baseBranch.replace(/^origin\//, '')) {
     spinner.fail(palette.red(`Already on ${baseBranch}`));
     console.log();
     printWarning(`You are on the base branch (${baseBranch}). Switch to a feature branch first.`);
@@ -226,9 +212,21 @@ export async function prCommand(options: PrCommandOptions = {}): Promise<void> {
   }
 
   // Get commit log and diff
-  const commitLog = getBranchLog(baseBranch);
-  const diff = getBranchDiff(baseBranch);
-  const diffStat = getBranchDiffStat(baseBranch);
+  let commitLog: string;
+  let diff: string;
+  let diffStat: string;
+  try {
+    commitLog = getBranchLog(baseBranch);
+    diff = getBranchDiff(baseBranch);
+    diffStat = getBranchDiffStat(baseBranch);
+  } catch (err: any) {
+    // Not "no changes found": a shallow clone has no merge base, for example.
+    spinner.fail(palette.red(`Could not compare ${currentBranch} with ${baseBranch}`));
+    console.log(`  ${palette.dim(err.message)}`);
+    console.log();
+    process.exit(1);
+    return;
+  }
 
   if (!commitLog && !diff) {
     spinner.fail(palette.red('No changes found'));
@@ -310,12 +308,14 @@ export async function prCommand(options: PrCommandOptions = {}): Promise<void> {
       : `Review all changes on branch "${currentBranch}" (vs ${baseBranch}).\n\nCommit log:\n${commitLog}\n\nDiff:\n\`\`\`diff\n${diffForAI}\n\`\`\``;
 
     try {
+      let review = '';
 
       await askAI(fullSystemPrompt, userMessage, {
         onToken() {
           reviewSpinner.stop();
         },
         onComplete(text: string) {
+          review = text;
           console.log();
           renderReviewOutput(text);
           console.log();
@@ -325,7 +325,7 @@ export async function prCommand(options: PrCommandOptions = {}): Promise<void> {
         },
       });
 
-      jsonOutput('pr-review', { branch: currentBranch, baseBranch, commitCount });
+      jsonOutput('pr-review', { branch: currentBranch, baseBranch, commitCount, review });
     } catch (err: any) {
       printCommandError(err, 'pr', 'Run `orion config` to check your AI provider settings.');
       process.exit(1);

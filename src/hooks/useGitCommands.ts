@@ -40,7 +40,8 @@ export async function pushCurrentBranch(rootPath: string): Promise<string> {
     return `Pushed ${status.branch} to ${status.upstream}`
   }
   const remote = await remoteForNewUpstream(rootPath)
-  await window.api.gitPush(rootPath, remote, status.branch, false, true)
+  // The full ref: git refuses or picks the tag when a tag has the branch's name.
+  await window.api.gitPush(rootPath, remote, `refs/heads/${status.branch}`, false, true)
   return `Published ${status.branch} to ${remote}`
 }
 
@@ -52,7 +53,7 @@ export async function pullCurrentBranch(rootPath: string): Promise<string> {
     return `Pulled ${status.upstream} into ${status.branch}`
   }
   const remote = await remoteForNewUpstream(rootPath)
-  await window.api.gitPull(rootPath, remote, status.branch)
+  await window.api.gitPull(rootPath, remote, `refs/heads/${status.branch}`)
   return `Pulled ${remote}/${status.branch} into ${status.branch}`
 }
 

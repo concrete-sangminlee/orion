@@ -56,7 +56,7 @@ export async function takeUnseenChange(filePath: string, next: Buffer): Promise<
   if (!ownWrites.has(filePath)) return false
   let bytes: Buffer
   try {
-    bytes = await fs.readFile(filePath)
+    bytes = await readSettled(filePath, () => fs.readFile(filePath))
   } catch {
     return false
   }
@@ -65,13 +65,42 @@ export async function takeUnseenChange(filePath: string, next: Buffer): Promise<
   return !bytes.equals(next)
 }
 
-/** Files being saved right now: whatever they hold meanwhile is the app's own doing. */
-const savesInFlight = new Set<string>()
+/**
+ * Files being saved right now, with the end of that save. Whatever they hold
+ * meanwhile, half-written text included, is the app's own doing.
+ */
+const savesInFlight = new Map<string, Promise<void>>()
+
+/** How many saves of each file have begun, so a read can tell that one ran while it was reading. */
+const savesBegun = new Map<string, number>()
+
+/**
+ * `read`, which reads `filePath`, on a moment when the app is not writing that
+ * file: a save writes in place, so a read during it gets a mix of old and new.
+ */
+export async function readSettled<T>(filePath: string, read: () => Promise<T>): Promise<T> {
+  const key = path.resolve(filePath)
+  for (;;) {
+    while (savesInFlight.has(key)) await savesInFlight.get(key)
+    const begun = savesBegun.get(key)
+    try {
+      const result = await read()
+      if (savesBegun.get(key) === begun) return result
+    } catch (err) {
+      // Half of a UTF-16 save, say, may not even decode.
+      if (savesBegun.get(key) === begun) throw err
+    }
+  }
+}
 
 /** Run `write`, which saves `bytes` to `filePath`, keeping what the editor knows of the file right. */
 export async function trackSave(filePath: string, bytes: Buffer, write: () => Promise<void>): Promise<void> {
   const key = path.resolve(filePath)
-  savesInFlight.add(key)
+  // One at a time: two saves writing into the same file would mix their texts.
+  while (savesInFlight.has(key)) await savesInFlight.get(key)
+  let ended = () => {}
+  savesInFlight.set(key, new Promise((resolve) => { ended = resolve }))
+  savesBegun.set(key, (savesBegun.get(key) ?? 0) + 1)
   try {
     await write()
     recordKnownContent(filePath, bytes)
@@ -84,6 +113,7 @@ export async function trackSave(filePath: string, bytes: Buffer, write: () => Pr
     throw err
   } finally {
     savesInFlight.delete(key)
+    ended()
   }
 }
 
@@ -131,8 +161,9 @@ function sendDebouncedChange(
     pendingChanges.delete(normalized)
     if (changeType !== 'delete') {
       try {
-        // The file now holds exactly what the app saved, or is being saved: our own write.
-        if (savesInFlight.has(path.resolve(filePath)) || ownWrites.isOwnWrite(filePath, await fs.readFile(filePath))) return
+        // The file now holds exactly what the app saved: our own write.
+        const bytes = await readSettled(filePath, () => fs.readFile(filePath))
+        if (savesInFlight.has(path.resolve(filePath)) || ownWrites.isOwnWrite(filePath, bytes)) return
       } catch {
         // Unreadable (e.g. removed meanwhile): report the change.
       }

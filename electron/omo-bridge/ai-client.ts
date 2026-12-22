@@ -3,6 +3,7 @@ import type { OmoEvent } from './protocol'
 import type { AiFeature } from '../../shared/privacy'
 import { INTERRUPTED_NOTICE, TRUNCATED_NOTICE } from '../../shared/markdown-fences'
 import { ollamaRoot } from '../ai/ollama-host'
+import { localOllamaModels } from '../ai/ollama-models'
 import { getPrivacyGate } from '../privacy/gate'
 
 type EventHandler = ((event: OmoEvent) => void) | null
@@ -232,7 +233,8 @@ export async function checkOllama(): Promise<{ available: boolean; models: strin
         res.on('end', () => {
           try {
             const json = JSON.parse(data)
-            const models = (json.models || []).map((m: any) => m.name || m.model)
+            // Cloud models are left out: picked here, they would send the chat to ollama.com unasked.
+            const models = localOllamaModels(json)
             ollamaAvailable = true
             ollamaModels = models
             console.log('[AI Client] Ollama available, models:', models)
@@ -259,8 +261,14 @@ export async function checkOllama(): Promise<{ available: boolean; models: strin
   }
 }
 
-/** The installed model the selector shows (`Ollama (<first model>)`). */
-function ollamaConfig(): AIConfig {
+/** Ollama runs, but has no model that answers on this machine (none at all, or only cloud ones). */
+export function ollamaLacksLocalModel(): boolean {
+  return ollamaAvailable === true && ollamaModels.length === 0
+}
+
+/** The installed local model the selector shows (`Ollama (<first model>)`), or null when there is none. */
+function ollamaConfig(): AIConfig | null {
+  if (ollamaLacksLocalModel()) return null
   return { provider: 'ollama', apiKey: 'ollama', model: ollamaModels[0] || 'llama3.2', baseURL: `${ollamaRoot()}/v1` }
 }
 
@@ -353,7 +361,7 @@ function prepareCall(
   // Fallback to Ollama if no API key
   if (!config && ollamaAvailable) {
     config = ollamaConfig()
-    log(handler, `No API key for ${selectedModel}, using Ollama (${config.model})`, 'info')
+    if (config) log(handler, `No API key for ${selectedModel}, using Ollama (${config.model})`, 'info')
   }
 
   if (!config) return null
@@ -486,15 +494,19 @@ export async function completeAI(
   handler: EventHandler,
   options?: CallOptions,
 ): Promise<AICompletion | null> {
+  // The chat probes Ollama before it answers; an edit may be the first request, or come after Ollama started.
+  if (!canRespond(selectedModel, apiKeys)) await checkOllama()
+  options?.signal?.throwIfAborted()
+  if (!canRespond(selectedModel, apiKeys)) return null
   const result = await runCall(selectedModel, message, apiKeys, handler, undefined, options)
   return result && { content: result.reply.text, truncated: result.reply.cutOff !== null }
 }
 
 export function hasApiKey(selectedModel: string, apiKeys: Record<string, string>): boolean {
-  if (selectedModel === 'Ollama') return ollamaAvailable === true
+  if (selectedModel === 'Ollama') return ollamaAvailable === true && !ollamaLacksLocalModel()
   return resolveModel(selectedModel, apiKeys) !== null
 }
 
 export function canRespond(selectedModel: string, apiKeys: Record<string, string>): boolean {
-  return hasApiKey(selectedModel, apiKeys) || ollamaAvailable === true
+  return hasApiKey(selectedModel, apiKeys) || hasApiKey('Ollama', apiKeys)
 }

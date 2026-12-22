@@ -18,6 +18,7 @@ import {
   printSuccess,
   printInfo,
 } from '../utils.js';
+import { isDryRun } from '../pipeline.js';
 import {
   commandHeader,
   statusLine,
@@ -204,6 +205,7 @@ function clearHistory(): void {
   }
 
   const count = entries.length;
+  if (isDryRun(`clear ${count} history entries`)) return;
   saveHistory([]);
   printSuccess(`Cleared ${count} history entries.`);
   console.log();

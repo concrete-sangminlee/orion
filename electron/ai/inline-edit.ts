@@ -7,7 +7,7 @@
  */
 import type { InlineEditRequest, InlineEditResult } from '../../shared/ipc-contract'
 import { findPii, headAtBoundary, PII_LABELS, tailAtBoundary } from '../../shared/pii'
-import { completeAI, type AICompletion } from '../omo-bridge/ai-client'
+import { completeAI, ollamaLacksLocalModel, type AICompletion } from '../omo-bridge/ai-client'
 import { PrivacyBlockedError } from '../privacy/gate'
 import { handle } from '../ipc/typed-ipc'
 import { getApiKeyStore } from '../secrets'
@@ -150,6 +150,10 @@ export function createInlineEditor(deps: InlineEditorDeps): InlineEditor {
         })
         controller.signal.throwIfAborted()
         if (!reply) {
+          if (ollamaLacksLocalModel()) {
+            return { error: 'Ollama has no local model installed. Run "ollama pull llama3.2", or add an API key in Settings.' }
+          }
+          if (request.model === 'Ollama') return { error: 'Ollama is not running. Start it, or add an API key in Settings.' }
           return { error: `No API key for ${request.model}. Add one in Settings, or run Ollama for a free local model.` }
         }
         // Accepted, a cut-off reply would delete the rest of the selection.

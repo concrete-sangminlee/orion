@@ -37,6 +37,26 @@ function commandPath(command: Command): string {
   return names.join(' ') || command.name();
 }
 
+/**
+ * Commands that change files but only work interactively, so there is nothing
+ * to preview: refused under --dry-run instead of quietly ignoring it. `true`
+ * is the whole command, a list the actions of it. (Commands that ask or print
+ * only, and those that implement --dry-run, are not listed.)
+ */
+const NO_DRY_RUN: Record<string, true | string[]> = {
+  config: true,
+  init: true,
+  gui: true,
+  shell: true,
+  session: ['new', 'create', 'resume', 'continue', 'open'],
+  profile: ['create', 'new', 'add'],
+};
+
+function refuseDryRun(command: string): never {
+  printError(`${colors.command(`orion ${command}`)} does not support --dry-run and changes files, so it was not run.`);
+  process.exit(1);
+}
+
 let usageRecorded = false;
 
 /**
@@ -98,7 +118,18 @@ program
       quiet: opts.quiet || false,
       dryRun: opts.dryRun || false,
     });
-    if (opts.json) sendHumanOutputToStderr();
+    if (opts.json) {
+      sendHumanOutputToStderr();
+      // Prompts draw on stdout by default, which would end up in the JSON.
+      const { default: inquirer } = await import('inquirer');
+      inquirer.prompt = inquirer.createPromptModule({ output: process.stderr }) as typeof inquirer.prompt;
+    }
+    if (opts.dryRun) {
+      const unsupported = NO_DRY_RUN[actionCommand.name()];
+      const action = actionCommand.args[0];
+      if (unsupported === true) refuseDryRun(actionCommand.name());
+      if (unsupported?.includes(action)) refuseDryRun(`${actionCommand.name()} ${action}`);
+    }
     if (opts.systemPrompt) {
       // Loaded only when needed: the AI client pulls in both provider SDKs.
       const { setSystemPromptOverride } = await import('./ai-client.js');
@@ -1553,22 +1584,22 @@ program.on('command:*', async (operands: string[]) => {
   }
 
   try {
-    const { resolveAlias } = await import('./commands/alias.js');
+    const { resolveAlias, splitAliasExpansion } = await import('./commands/alias.js');
     const expansion = resolveAlias(unknownCmd);
 
     if (expansion) {
       // Rebuild argv: replace the alias with the expanded command tokens
       // Replace the alias where it stands, so global flags before it
       // (`orion --quiet r a.txt`) are kept and not passed to the command.
-      const expandedTokens = expansion.split(/\s+/).filter(Boolean);
+      const expandedTokens = splitAliasExpansion(expansion);
       const at = aliasArgv.indexOf(unknownCmd, 2);
       if (at < 0) return;
       const newArgv = [...aliasArgv.slice(0, at), ...expandedTokens, ...aliasArgv.slice(at + 1)];
       aliasArgv = newArgv;
       expandedAliases.add(unknownCmd);
 
-      console.log(chalk.dim(`  Alias: ${unknownCmd} => ${expansion}`));
-      console.log();
+      // On stderr: --json is not in effect yet, and stdout may be piped on.
+      console.error(chalk.dim(`  Alias: ${unknownCmd} => ${expansion}\n`));
 
       await program.parseAsync(newArgv);
       return;
@@ -1581,7 +1612,13 @@ program.on('command:*', async (operands: string[]) => {
   if (unknownCmd.includes(':')) {
     try {
       const { executePluginCommand } = await import('./commands/plugin.js');
-      const remainingArgs = process.argv.slice(3);
+      // What follows the command, wherever it stands: global flags may come
+      // before it, and an alias may have expanded to it.
+      const at = aliasArgv.indexOf(unknownCmd, 2);
+      const remainingArgs = aliasArgv.slice(at + 1);
+      // A plugin cannot see a flag given before its name. (After the name it
+      // gets the flag as an argument, as before.)
+      if (aliasArgv.slice(2, at).includes('--dry-run')) refuseDryRun(unknownCmd);
       const handled = await executePluginCommand(unknownCmd, remainingArgs);
       if (handled) return;
     } catch {

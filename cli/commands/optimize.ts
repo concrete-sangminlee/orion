@@ -499,6 +499,7 @@ export async function optimizeCommand(target: string, options: OptimizeOptions =
       const validated = readAndValidateFile(target);
       if (!validated) {
         stopSpinner(spinner, 'File validation failed', false);
+        process.exitCode = 1;
         return;
       }
       files = [{
@@ -514,6 +515,7 @@ export async function optimizeCommand(target: string, options: OptimizeOptions =
     console.log(`  ${palette.red('Cannot access:')} ${resolvedPath}`);
     console.log(`  ${palette.dim(err.message)}`);
     console.log();
+    process.exitCode = 1;
     return;
   }
 
@@ -523,6 +525,7 @@ export async function optimizeCommand(target: string, options: OptimizeOptions =
     console.log(`  ${palette.dim('No source files found in the target path.')}`);
     console.log(`  ${palette.dim('Supported extensions: ' + Array.from(SCANNABLE_EXTENSIONS).join(', '))}`);
     console.log();
+    process.exitCode = 1;
     return;
   }
 
@@ -580,5 +583,6 @@ export async function optimizeCommand(target: string, options: OptimizeOptions =
     });
   } catch (err: any) {
     printCommandError(err, 'optimize', 'Run `orion config` to check your AI provider settings.');
+    process.exitCode = 1;
   }
 }

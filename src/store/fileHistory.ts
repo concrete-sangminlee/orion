@@ -48,8 +48,13 @@ interface FileHistoryStore {
 
 const STORAGE_KEY = 'orion-file-history'
 const MAX_SNAPSHOTS_PER_FILE = 50
-const MAX_TOTAL_STORAGE_BYTES = 5 * 1024 * 1024 // ~5MB
-const PRUNE_TARGET_BYTES = Math.floor(MAX_TOTAL_STORAGE_BYTES * 0.8)
+/**
+ * In characters, like the quota: localStorage holds about 5 Mi characters for
+ * all of the app's keys. History used to be allowed that much for itself, so
+ * it filled the storage and chats, settings and crash recovery had no room.
+ */
+const MAX_STORED_CHARS = 2 * 1024 * 1024
+const PRUNE_TARGET_CHARS = Math.floor(MAX_STORED_CHARS * 0.8)
 const AUTO_SAVE_MIN_INTERVAL_MS = 5 * 60 * 1000 // 5 minutes
 
 // ── Helpers ────────────────────────────────────────────
@@ -140,23 +145,65 @@ function saveToStorage(snapshots: Map<string, FileSnapshot[]>) {
     const serialized = JSON.stringify(serializeSnapshots(snapshots))
 
     // Check total size and prune oldest entries if over limit
-    if (serialized.length > MAX_TOTAL_STORAGE_BYTES) {
+    if (serialized.length > MAX_STORED_CHARS) {
       // Down to 80%, not just under the cap: otherwise once the history is
       // full every later save goes over again and pays for another prune.
-      pruneOldest(snapshots, PRUNE_TARGET_BYTES)
+      pruneOldest(snapshots, PRUNE_TARGET_CHARS)
       const pruned = JSON.stringify(serializeSnapshots(snapshots))
       localStorage.setItem(STORAGE_KEY, pruned)
     } else {
       localStorage.setItem(STORAGE_KEY, serialized)
     }
-  } catch {
-    // localStorage full - try pruning aggressively
-    pruneOldest(snapshots)
+  } catch (err) {
+    if (isQuotaError(err)) storeNewestThatFit(snapshots)
+  }
+}
+
+export function isQuotaError(err: unknown): boolean {
+  if (!(err instanceof Error) && !(typeof DOMException !== 'undefined' && err instanceof DOMException)) return false
+  const e = err as { name?: string; code?: number }
+  return e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED' || e.code === 22 || e.code === 1014
+}
+
+/**
+ * Store the newest part of the history that fits next to the other keys,
+ * halving it until it does. The snapshots in memory stay for this session.
+ */
+function storeNewestThatFit(snapshots: Map<string, FileSnapshot[]>) {
+  const kept = new Map(snapshots)
+  let limit = JSON.stringify(serializeSnapshots(kept)).length
+  while (kept.size > 0) {
+    limit = Math.floor(limit / 2)
+    pruneOldest(kept, limit)
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeSnapshots(snapshots)))
-    } catch {
-      // Give up silently
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeSnapshots(kept)))
+      return
+    } catch (err) {
+      if (!isQuotaError(err)) return
     }
+  }
+}
+
+/**
+ * `localStorage.setItem` for data that matters more than local history
+ * (settings, chats, crash recovery): when the storage is full, the oldest
+ * snapshots make room. Throws like setItem when it does not fit even then,
+ * and leaves the history as it was.
+ */
+export function setItemOverHistory(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value)
+  } catch (err) {
+    const history = isQuotaError(err) ? localStorage.getItem(STORAGE_KEY) : null
+    if (!history) throw err
+    localStorage.removeItem(STORAGE_KEY)
+    try {
+      localStorage.setItem(key, value)
+    } catch (stillFull) {
+      localStorage.setItem(STORAGE_KEY, history)
+      throw stillFull
+    }
+    storeNewestThatFit(useFileHistoryStore.getState().snapshots)
   }
 }
 
@@ -166,7 +213,7 @@ function saveToStorage(snapshots: Map<string, FileSnapshot[]>) {
  * snapshot's share of the JSON; arrays are replaced, never spliced, because
  * the previous store state may still hold them.
  */
-export function pruneOldest(snapshots: Map<string, FileSnapshot[]>, limit = MAX_TOTAL_STORAGE_BYTES) {
+export function pruneOldest(snapshots: Map<string, FileSnapshot[]>, limit = MAX_STORED_CHARS) {
   let total = JSON.stringify(serializeSnapshots(snapshots)).length
   if (total <= limit) return
 

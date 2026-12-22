@@ -46,10 +46,22 @@ describe('readConfig', () => {
     expect(config.model).toBeUndefined();
   });
 
-  it('returns the defaults for corrupted JSON', () => {
+  // The defaults have no provider, so code went to whichever cloud key was set.
+  it.each([
+    ['a syntax error', '{"provider":"ollama","openaiApiKey":"sk-SECRET",}'],
+    ['a value that is not an object', '["sk-SECRET"]'],
+    ['an empty file', ''],
+  ])('refuses a config file with %s, without quoting its contents', (_name, content) => {
     fs.mkdirSync(configDir, { recursive: true });
-    fs.writeFileSync(configFile, '{broken json!!!');
-    expect(utils.readConfig()).toMatchObject({ maxTokens: 4096 });
+    fs.writeFileSync(configFile, content);
+    expect(() => utils.readConfig()).toThrow(/config\.json is not valid JSON/);
+    try { utils.readConfig(); } catch (err) { expect(String(err)).not.toContain('SECRET'); }
+  });
+
+  it('accepts a file saved with a byte order mark (Windows Notepad)', () => {
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(configFile, '\uFEFF{"provider":"openai"}');
+    expect(utils.readConfig()).toMatchObject({ provider: 'openai' });
   });
 
   it('merges a partial config over the defaults', () => {
@@ -72,6 +84,23 @@ describe('writeConfig', () => {
       provider: 'anthropic', model: 'claude-sonnet-5-5', anthropicApiKey: 'sk-ant-test', maxTokens: 8192, temperature: 0.5,
     });
     expect(utils.readConfig()).toMatchObject({ provider: 'anthropic', model: 'claude-sonnet-5-5' });
+  });
+
+  it('keeps a private copy of an invalid file before replacing it', () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const broken = '{"openaiApiKey":"sk-MINE",}';
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(configFile, broken);
+
+    utils.writeConfig({ provider: 'ollama' });
+
+    vi.restoreAllMocks();
+    const [backup] = fs.readdirSync(configDir).filter(f => f.endsWith('.bak'));
+    expect(fs.readFileSync(path.join(configDir, backup), 'utf-8')).toBe(broken);
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(path.join(configDir, backup)).mode & 0o777).toBe(0o600);
+    }
+    expect(utils.readConfig()).toMatchObject({ provider: 'ollama' });
   });
 
   it('leaves no temporary file behind', () => {

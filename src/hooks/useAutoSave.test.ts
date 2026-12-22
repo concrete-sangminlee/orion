@@ -1,10 +1,10 @@
 /** @vitest-environment jsdom */
 import { act, renderHook } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
-import { getRecoveryEntries, restoreRecoveryEntries, useAutoSave } from './useAutoSave'
+import { getPreviousSessionEntries, getRecoveryEntries, restoreRecoveryEntries, setPreviousSessionAside, useAutoSave, useRecoveryCheck } from './useAutoSave'
 import { useEditorStore } from '@/store/editor'
 import { useToastStore } from '@/store/toast'
-import { canAutoSave } from '@/utils/saveGuards'
+import { canAutoSave, needsSaveLocation } from '@/utils/saveGuards'
 import { useFileStore } from '@/store/files'
 import { setWorkspaceOpener } from '@/workspace/opener'
 
@@ -299,11 +299,12 @@ describe('recovery copies of discarded edits', () => {
     const leftBehind = { ...localStorage }
     useEditorStore.setState({ openFiles: [] })
     for (const [key, value] of Object.entries(leftBehind)) localStorage.setItem(key, value)
+    setPreviousSessionAside()
     // ...and the file is opened from disk (clean) and closed again.
     useEditorStore.getState().openFile({ path: '/workspace/a.ts', name: 'a.ts', content: 'disk', language: 'typescript', isModified: false, aiModified: false })
     useEditorStore.getState().closeFile('/workspace/a.ts')
     expect(useEditorStore.getState().openFiles).toEqual([])
-    expect(getRecoveryEntries().map((e) => e.content)).toEqual(['unsaved last session'])
+    expect(getPreviousSessionEntries().map((e) => e.content)).toEqual(['unsaved last session'])
   })
 
   it('forgets the copy of a buffer reloaded from disk', () => {
@@ -334,6 +335,7 @@ describe('restoreRecoveryEntries', () => {
     const leftBehind = { ...localStorage }
     useEditorStore.setState({ openFiles: [], activeFilePath: null })
     for (const [key, value] of Object.entries(leftBehind)) localStorage.setItem(key, value)
+    setPreviousSessionAside()
     // A file read here would mark the disk text as seen by the editor.
     expect(readFile).not.toHaveBeenCalled()
   }
@@ -359,7 +361,7 @@ describe('restoreRecoveryEntries', () => {
   it('restores edits to a file that is unchanged since they began, ready for auto-save', async () => {
     crashWithUnsavedEdit('original', 'my edit')
     readFile.mockResolvedValue({ content: 'original', language: 'typescript' })
-    await restoreRecoveryEntries(getRecoveryEntries())
+    await restoreRecoveryEntries(getPreviousSessionEntries())
     expect(restored()).toMatchObject({ content: 'my edit', isModified: true })
     expect(restored()?.hasExternalChange).toBeFalsy()
   })
@@ -367,7 +369,7 @@ describe('restoreRecoveryEntries', () => {
   it('flags a file that changed on disk since, so auto-save does not write over it', async () => {
     crashWithUnsavedEdit('original', 'my edit')
     readFile.mockResolvedValue({ content: 'changed by git pull', language: 'typescript' })
-    await restoreRecoveryEntries(getRecoveryEntries())
+    await restoreRecoveryEntries(getPreviousSessionEntries())
     expect(restored()).toMatchObject({ content: 'my edit', isModified: true, hasExternalChange: true })
     expect(canAutoSave(restored())).toBe(false)
   })
@@ -375,20 +377,104 @@ describe('restoreRecoveryEntries', () => {
   it('drops a copy the file already holds', async () => {
     crashWithUnsavedEdit('original', 'saved elsewhere')
     readFile.mockResolvedValue({ content: 'saved elsewhere', language: 'typescript' })
-    await restoreRecoveryEntries(getRecoveryEntries())
+    await restoreRecoveryEntries(getPreviousSessionEntries())
     expect(restored()).toBeUndefined()
-    expect(getRecoveryEntries()).toEqual([])
+    expect(getPreviousSessionEntries()).toEqual([])
   })
 
-  it('says which files could not be read instead of opening them', async () => {
+  it('opens the text of a file that cannot be read in a new tab, and says so', async () => {
     crashWithUnsavedEdit('original', 'my edit')
     readFile.mockRejectedValue(new Error('Refused file path: outside workspace root'))
-    await restoreRecoveryEntries(getRecoveryEntries())
+    await restoreRecoveryEntries(getPreviousSessionEntries())
     expect(restored()).toBeUndefined()
+    const [tab] = useEditorStore.getState().openFiles
+    expect(tab).toMatchObject({ name: 'a.ts (recovered)', content: 'my edit', isModified: true })
+    // Saved only where the user says, never over the file that could not be read.
+    expect(needsSaveLocation(tab.path)).toBe(true)
     expect(useToastStore.getState().toasts.map((t) => t.message)).toEqual([
-      'Could not restore a.ts (Refused file path: outside workspace root)',
+      'Opened the recovered text of a.ts in a new tab: it could not be read (Refused file path: outside workspace root)',
     ])
-    expect(getRecoveryEntries()).toHaveLength(1)
+    // The new tab has a copy of its own now.
+    expect(getPreviousSessionEntries()).toEqual([])
+    expect(getRecoveryEntries()).toMatchObject([{ path: tab.path, content: 'my edit' }])
+  })
+
+  it('restores a file that was deleted since, marked as deleted so auto-save does not write it', async () => {
+    crashWithUnsavedEdit('original', 'my edit')
+    readFile.mockRejectedValue(new Error("Error invoking remote method 'fs:read-file': Error: ENOENT: no such file or directory, stat '/workspace/a.ts'"))
+    await restoreRecoveryEntries(getPreviousSessionEntries())
+    expect(restored()).toMatchObject({ content: 'my edit', isModified: true, isDeletedOnDisk: true })
+    expect(canAutoSave(restored())).toBe(false)
+    expect(useToastStore.getState().toasts[0].message).toContain('a.ts no longer exists on disk')
+  })
+
+  it('keeps what the last session left when the file is edited, saved or closed before the user answers', async () => {
+    crashWithUnsavedEdit('original', 'my edit')
+    const { result } = renderHook(() => useAutoSave())
+    const type = (text: string) => act(() => {
+      useEditorStore.getState().updateFileContent('/workspace/a.ts', text)
+      result.current.scheduleAutoSave('/workspace/a.ts', text)
+    })
+    useEditorStore.getState().openFile({ path: '/workspace/a.ts', name: 'a.ts', content: 'original', language: 'typescript', isModified: false, aiModified: false })
+    type('typed at once')
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+    expect(restored()?.isModified).toBe(false) // auto-saved
+    expect(getPreviousSessionEntries()).toMatchObject([{ content: 'my edit' }])
+
+    // The tab has edits of its own when the user says Restore: both texts stay.
+    type('typed later')
+    readFile.mockResolvedValue({ content: 'typed at once', language: 'typescript' })
+    await restoreRecoveryEntries(getPreviousSessionEntries())
+    expect(useEditorStore.getState().openFiles.map((f) => f.content)).toEqual(['typed later', 'my edit'])
+    expect(useToastStore.getState().toasts.at(-1)?.message).toBe('Opened the recovered text of a.ts in a new tab: it has newer edits')
+  })
+
+  it('offers copies nobody answered about again at the next launch, with the newer ones', () => {
+    crashWithUnsavedEdit('original', 'first crash')
+    vi.advanceTimersByTime(1000)
+    crashWithUnsavedEdit('original', 'second crash')
+    expect(getPreviousSessionEntries().map((e) => e.content)).toEqual(['second crash', 'first crash'])
+  })
+
+  it('still knows the file changed since after a second crash', async () => {
+    crashWithUnsavedEdit('original', 'my edit')
+    readFile.mockResolvedValue({ content: 'changed by git pull', language: 'typescript' })
+    useEditorStore.getState().openFile({ path: '/workspace/a.ts', name: 'a.ts', content: 'changed by git pull', language: 'typescript', isModified: false, aiModified: false })
+    await restoreRecoveryEntries(getPreviousSessionEntries())
+    setPreviousSessionAside()
+    useEditorStore.setState({ openFiles: [] })
+    await restoreRecoveryEntries(getPreviousSessionEntries())
+    expect(restored()).toMatchObject({ content: 'my edit', hasExternalChange: true })
+  })
+
+  it('keeps the last session\'s copy when storage has no room for the restored buffer\'s own', async () => {
+    crashWithUnsavedEdit('original', 'my edit')
+    readFile.mockResolvedValue({ content: 'original', language: 'typescript' })
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError') })
+    try {
+      await restoreRecoveryEntries(getPreviousSessionEntries())
+    } finally {
+      setItem.mockRestore()
+    }
+    expect(restored()?.content).toBe('my edit')
+    expect(getPreviousSessionEntries()).toMatchObject([{ content: 'my edit' }])
+  })
+
+  it('asks after launch: Discard drops only the old copies, and answering twice does nothing more', async () => {
+    crashWithUnsavedEdit('original', 'my edit')
+    readFile.mockResolvedValue({ content: 'original', language: 'typescript' })
+    const autoSave = renderHook(() => useAutoSave())
+    renderHook(() => useRecoveryCheck())
+    act(() => {
+      autoSave.result.current.scheduleAutoSave('/workspace/b.ts', 'this session')
+      vi.advanceTimersByTime(2000)
+    })
+    const question = useToastStore.getState().toasts.find((t) => t.message.startsWith('Found unsaved changes to 1 file'))!
+    question.secondaryAction!.onClick()
+    expect(getPreviousSessionEntries()).toEqual([])
+    expect(getRecoveryEntries()).toMatchObject([{ path: '/workspace/b.ts' }])
+    await act(async () => { question.action!.onClick() })
+    expect(restored()).toBeUndefined()
   })
 
   it('reopens the folder the edits were made in when no folder is open yet', async () => {
@@ -406,7 +492,7 @@ describe('restoreRecoveryEntries', () => {
       return { content: 'original', language: 'typescript' }
     })
     try {
-      await restoreRecoveryEntries(getRecoveryEntries())
+      await restoreRecoveryEntries(getPreviousSessionEntries())
     } finally {
       setWorkspaceOpener(null)
       useFileStore.setState({ rootPath: null })
@@ -423,7 +509,7 @@ describe('restoreRecoveryEntries', () => {
     setWorkspaceOpener(opener)
     readFile.mockResolvedValue({ content: 'original', language: 'typescript' })
     try {
-      await restoreRecoveryEntries(getRecoveryEntries())
+      await restoreRecoveryEntries(getPreviousSessionEntries())
     } finally {
       setWorkspaceOpener(null)
       useFileStore.setState({ rootPath: null })
@@ -464,6 +550,27 @@ describe('auto-save while typing', () => {
     expect(copies()).toEqual(['a', 'abcd'])
     expect(getRecoveryEntries().map((e) => e.content)).toEqual(['abcd'])
     setItem.mockRestore()
+  })
+
+  it('keeps a recovery copy when local history has filled the storage', () => {
+    // Full as long as the local history is stored.
+    const realSetItem = Storage.prototype.setItem
+    localStorage.setItem('orion-file-history', '{"/w/a.ts":[]}')
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key !== 'orion-file-history' && this.getItem('orion-file-history')) throw new DOMException('full', 'QuotaExceededError')
+      realSetItem.call(this, key, value)
+    })
+    try {
+      const { result } = renderHook(() => useAutoSave())
+      act(() => {
+        useEditorStore.getState().updateFileContent('/workspace/a.ts', 'unsaved')
+        result.current.scheduleAutoSave('/workspace/a.ts', 'unsaved')
+        vi.advanceTimersByTime(100)
+      })
+      expect(getRecoveryEntries().map((e) => e.content)).toEqual(['unsaved'])
+    } finally {
+      vi.restoreAllMocks()
+    }
   })
 
   it('reports a file it cannot write once, instead of failing silently', async () => {

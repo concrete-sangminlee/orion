@@ -233,6 +233,8 @@ export const IPC_INVOKE_CHANNELS = channelList({
   'git:merge-abort': true,
   'git:delete-branch': true,
   'git:cherry-pick': true,
+  'git:pick-continue': true,
+  'git:pick-abort': true,
   'git:revert': true,
   'git:commit-amend': true,
   'git:reset': true,

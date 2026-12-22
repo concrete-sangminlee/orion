@@ -106,64 +106,140 @@ export function encodeFileContent(filePath: string, content: string, encodingFro
   return encodeText(content, encoding)
 }
 
+/** The disk cannot take the new bytes, or not reliably. */
+const DISK_WRITE_ERRORS = new Set(['ENOSPC', 'EDQUOT', 'EIO', 'EFBIG'])
+
+function isDiskWriteError(err: unknown): boolean {
+  return DISK_WRITE_ERRORS.has((err as NodeJS.ErrnoException).code ?? '')
+}
+
 /**
- * Save `bytes` to `filePath`. An existing file is replaced in one step: writing
- * in place empties it first, so a crash, power loss or full disk during a save
- * lost the old text along with the new.
+ * Save `bytes` to `filePath`.
+ *
+ * An existing file is written in place, so it stays the same file: a rename
+ * over it lost its access list, extended attributes (macOS tags) and Windows
+ * streams, and a Docker single-file mount kept showing the old one. Writing in
+ * place can be cut short, though, so the new bytes are first stored in full in
+ * a temporary file beside it. A full disk is noticed there, before the file is
+ * touched, and after a crash or power loss the text is still whole in one of the two.
  */
 export async function writeFileBytes(filePath: string, bytes: Buffer): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true })
-  if (await replaceFile(filePath, bytes)) return
-  await fs.writeFile(filePath, bytes)
+  const target = await writableFile(filePath)
+  // Not there yet, or not writable: this creates it or reports why.
+  if (!target) return fs.writeFile(filePath, bytes)
+  // To put back if the write fails halfway. Not for a huge file: Save As may replace any.
+  const original = target.size <= MAX_EDITABLE_FILE_BYTES ? await fs.readFile(target.path).catch(() => null) : null
+  const spare = await writeSpare(target.path, bytes)
+  let intact = false
+  try {
+    await overwriteFile(target.path, bytes, original)
+    intact = true
+  } catch (err) {
+    intact = !(err instanceof DamagedFileError)
+    if (err instanceof DamagedFileError && spare) {
+      throw Object.assign(new Error(`${err.message}. All of the new text is in ${spare}`), { code: err.code })
+    }
+    throw err
+  } finally {
+    // The only whole copy on disk when the file itself is not.
+    if (spare && intact) await fs.rm(spare, { force: true }).catch(() => {})
+  }
 }
 
-/** The disk cannot take the new bytes: writing in place would then lose the old ones too. */
-const DISK_WRITE_ERRORS = new Set(['ENOSPC', 'EDQUOT', 'EIO', 'EFBIG'])
+/** The existing file behind `filePath` when it can be written to, else null. */
+async function writableFile(filePath: string): Promise<{ path: string; size: number } | null> {
+  try {
+    // Through a symlink: the temporary file belongs beside the real file.
+    const target = await fs.realpath(filePath)
+    const stat = await fs.stat(target)
+    await fs.access(target, constants.W_OK)
+    return stat.isFile() ? { path: target, size: stat.size } : null
+  } catch {
+    return null
+  }
+}
 
 /**
- * Write `bytes` to a temporary file beside `filePath` and rename it over the
- * file. False, with the file untouched, when that is not possible or would
- * change more than the content, so the caller writes in place.
+ * Store `bytes` safely on disk in a temporary file beside `target`. Null when
+ * the folder takes no new file (no rights there): the save then goes on without it.
  */
-async function replaceFile(filePath: string, bytes: Buffer): Promise<boolean> {
-  let target: string
-  let original: Awaited<ReturnType<typeof fs.stat>>
-  try {
-    // Through a symlink: the rename must replace the file, not the link.
-    target = await fs.realpath(filePath)
-    original = await fs.stat(target)
-    // A rename would also replace a read-only file, which a save must refuse.
-    await fs.access(target, constants.W_OK)
-  } catch {
-    return false // Not there yet, or not writable: the in-place write creates it or reports why.
-  }
-  // Other names of a hard-linked file would keep the old content.
-  if (!original.isFile() || original.nlink > 1) return false
-
-  const temp = path.join(path.dirname(target), `${SAVE_TEMP_PREFIX}${randomBytes(6).toString('hex')}${SAVE_TEMP_SUFFIX}`)
+async function writeSpare(target: string, bytes: Buffer): Promise<string | null> {
+  const spare = path.join(path.dirname(target), `${SAVE_TEMP_PREFIX}${randomBytes(6).toString('hex')}${SAVE_TEMP_SUFFIX}`)
   let created = false
   try {
-    // Private until it has the original's mode.
-    const file = await fs.open(temp, 'wx', 0o600)
+    // Readable by its owner only: never by anyone the file itself is closed to.
+    const file = await fs.open(spare, 'wx', 0o600)
     created = true
     try {
-      const own = await file.stat()
-      if (own.uid !== original.uid || own.gid !== original.gid) await file.chown(original.uid, original.gid)
-      await file.chmod(original.mode & 0o7777)
-      await file.writeFile(bytes)
-      // On disk before the rename, or a power loss could leave the new name empty.
-      await file.sync()
+      await writeAt(file, bytes, 0)
+      await flush(file)
     } finally {
       await file.close()
     }
-    await fs.rename(temp, target)
-    return true
+    return spare
   } catch (err) {
-    if (created) await fs.rm(temp, { force: true }).catch(() => {})
-    if (DISK_WRITE_ERRORS.has((err as NodeJS.ErrnoException).code ?? '')) throw err
-    // No rights in the folder, the owner cannot be kept, another program holds
-    // the file open (Windows), a bind mount, ...
-    return false
+    if (created) await fs.rm(spare, { force: true }).catch(() => {})
+    if (isDiskWriteError(err)) throw err
+    return null
+  }
+}
+
+/** A write into the file failed halfway and its old content could not be put back. */
+class DamagedFileError extends Error {
+  readonly code: string | undefined
+  constructor(target: string, cause: unknown) {
+    super(`${(cause as Error).message}. "${path.basename(target)}" was only partly written`)
+    this.name = 'DamagedFileError'
+    this.code = (cause as NodeJS.ErrnoException).code
+  }
+}
+
+/** Replace what the existing file `target` holds, putting `original` back if that fails. */
+async function overwriteFile(target: string, bytes: Buffer, original: Buffer | null): Promise<void> {
+  // Without O_TRUNC, which empties the file before anything is written.
+  const file = await fs.open(target, constants.O_WRONLY)
+  try {
+    const { size } = await file.stat()
+    try {
+      // What lies past the old end first: only that needs new disk space, so
+      // running out of it leaves the old text whole.
+      if (bytes.length > size) await writeAt(file, bytes.subarray(size), size)
+      await writeAt(file, bytes.subarray(0, size), 0)
+      // Cut off last: stopped before this, the file still holds all of the new text.
+      if (bytes.length < size) await file.truncate(bytes.length)
+      await flush(file)
+    } catch (err) {
+      // Of another length, it is no longer what was read: putting that back would damage it too.
+      if (original?.length !== size) throw new DamagedFileError(target, err)
+      try {
+        await writeAt(file, original, 0)
+        await file.truncate(size)
+        await flush(file)
+      } catch {
+        throw new DamagedFileError(target, err)
+      }
+      throw err
+    }
+  } finally {
+    // Everything is flushed by now, so there is nothing left for this to lose.
+    await file.close().catch(() => {})
+  }
+}
+
+/** Write all of `bytes` at `position`; a single write may take only a part. */
+async function writeAt(file: fs.FileHandle, bytes: Buffer, position: number): Promise<void> {
+  for (let done = 0; done < bytes.length;) {
+    done += (await file.write(bytes, done, bytes.length - done, position + done)).bytesWritten
+  }
+}
+
+/** Onto the disk itself. Some network drives do not support that, which is no failed save. */
+async function flush(file: fs.FileHandle): Promise<void> {
+  try {
+    await file.sync()
+  } catch (err) {
+    if (isDiskWriteError(err)) throw err
   }
 }
 
