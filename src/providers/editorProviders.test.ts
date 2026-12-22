@@ -168,6 +168,28 @@ describe('linked editing', () => {
     ])
     expect(provider.provideLinkedEditingRanges(fakeModel('/w/a.ts', text), at)).toBeNull()
   })
+
+  it('never pairs a self-closing tag, and looks past one between a pair', () => {
+    const fake = createFakeMonaco()
+    registerEditorProviders(fake.monaco as never)
+    const provider = fake.providersOf('linkedEditing').find((p) => p.language === 'typescript')!.provider
+    const model = fakeModel('/w/a.tsx', '<div>\n  <div onClick={() => a > b} title="/>"\n    className="s" />\n</div>')
+    const linesAt = (lineNumber: number, column: number) =>
+      provider.provideLinkedEditingRanges(model, { lineNumber, column })?.ranges.map((r: { startLineNumber: number }) => r.startLineNumber) ?? null
+
+    // Renaming the inner tag used to rename the outer `</div>` too.
+    expect(linesAt(2, 5)).toBeNull()
+    expect(linesAt(1, 3)).toEqual([1, 4])
+    expect(linesAt(4, 4)).toEqual([1, 4])
+  })
+
+  it('still pairs a tag whose attributes only look self-closing', () => {
+    const fake = createFakeMonaco()
+    registerEditorProviders(fake.monaco as never)
+    const provider = fake.providersOf('linkedEditing').find((p) => p.language === 'typescript')!.provider
+    const model = fakeModel('/w/a.tsx', '<Foo icon={<X />} path="/a/">x</Foo>')
+    expect(provider.provideLinkedEditingRanges(model, { lineNumber: 1, column: 3 })?.ranges).toHaveLength(2)
+  })
 })
 
 describe('folding', () => {

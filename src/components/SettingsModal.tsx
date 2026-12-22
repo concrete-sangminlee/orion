@@ -131,6 +131,42 @@ const SectionHeader = ({ title }: { title: string }) => (
 )
 
 /* ---- Number Stepper Component ---- */
+/**
+ * A typed number. What is being typed is shown as it is: on the way to 500 the
+ * field holds 5, which is out of range and must not be thrown away. In-range
+ * values apply as typed; leaving the field (or Enter) clamps the rest.
+ */
+const NumberField = ({ label, value, onChange, min, max, width }: { label: string; value: number; onChange: (v: number) => void; min: number; max: number; width: number }) => {
+  const [draft, setDraft] = useState<string | null>(null)
+  const commit = () => {
+    const typed = draft === null ? NaN : parseInt(draft, 10)
+    if (!isNaN(typed)) onChange(Math.min(max, Math.max(min, typed)))
+    setDraft(null)
+  }
+  return (
+    <input
+      type="number"
+      aria-label={label}
+      min={min}
+      max={max}
+      value={draft ?? value}
+      onChange={(e) => {
+        setDraft(e.target.value)
+        const typed = parseInt(e.target.value, 10)
+        if (typed >= min && typed <= max) onChange(typed)
+      }}
+      onBlur={commit}
+      onKeyDown={(e) => { if (e.key === 'Enter') commit() }}
+      style={{
+        width, padding: '4px 8px',
+        background: 'var(--bg-primary)', border: '1px solid var(--border)',
+        borderRadius: 6, outline: 'none', fontSize: 12, color: 'var(--text-primary)',
+        textAlign: 'center',
+      }}
+    />
+  )
+}
+
 const NumberStepper = ({ value, onChange, min, max, step = 1 }: { value: number; onChange: (v: number) => void; min: number; max: number; step?: number }) => (
   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
     <button
@@ -964,20 +1000,8 @@ if (a === b && c >= d) {
                 {aiSettings.ghostTextEnabled && (
                   <SettingRow label="Completion Delay" description="Delay in ms before showing inline suggestions">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <input
-                        type="number"
-                        value={aiSettings.completionDelay}
-                        onChange={(e) => {
-                          const v = parseInt(e.target.value, 10)
-                          if (!isNaN(v) && v >= 50 && v <= 3000) setAiSettings(s => ({ ...s, completionDelay: v }))
-                        }}
-                        style={{
-                          width: 70, padding: '4px 8px',
-                          background: 'var(--bg-primary)', border: '1px solid var(--border)',
-                          borderRadius: 6, outline: 'none', fontSize: 12, color: 'var(--text-primary)',
-                          textAlign: 'center',
-                        }}
-                      />
+                      <NumberField label="Completion Delay" value={aiSettings.completionDelay} min={50} max={3000} width={70}
+                        onChange={(v) => setAiSettings(s => ({ ...s, completionDelay: v }))} />
                       <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>ms</span>
                     </div>
                   </SettingRow>
@@ -1126,21 +1150,8 @@ if (a === b && c >= d) {
 
                 <SettingRow label="Scrollback" description="Number of lines retained in the terminal buffer">
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <input
-                      type="number"
-                      value={terminalSettings.scrollback}
-                      onChange={(e) => {
-                        const v = parseInt(e.target.value, 10)
-                        if (!isNaN(v) && v >= 100 && v <= 100000) setTerminalSettings(s => ({ ...s, scrollback: v }))
-                      }}
-                      style={{
-                        width: 80, padding: '4px 8px',
-                        background: 'var(--bg-primary)', border: '1px solid var(--border)',
-                        borderRadius: 6, outline: 'none',
-                        fontSize: 12, color: 'var(--text-primary)',
-                        textAlign: 'center',
-                      }}
-                    />
+                    <NumberField label="Scrollback" value={terminalSettings.scrollback} min={100} max={100000} width={80}
+                      onChange={(v) => setTerminalSettings(s => ({ ...s, scrollback: v }))} />
                     <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>lines</span>
                   </div>
                 </SettingRow>
@@ -1805,6 +1816,16 @@ export default function App() {
   return <div onClick={() => setCount(c => c + 1)}>{msg}</div>
 }`
 
+/** The token kinds the preview colours, one group each; a comment or string is matched whole. */
+const PREVIEW_TOKENS = new RegExp([
+  /(\/\/.*)/,
+  /("[^"]*"|'[^']*'|`[^`]*`)/,
+  /\b(import|from|export|default|const|let|var|function|return|async|await|interface|type|new|if|else|typeof)\b/,
+  /\b(string|number|boolean|Promise|void|null|undefined|true|false)\b/,
+  /\b(useState|fetch|setCount|getUser)\b/,
+  /\b(\d+)\b/,
+].map((token) => token.source).join('|'), 'g')
+
 function ThemePreviewPanel({ theme }: { theme: { colors: Record<string, string> } }) {
   const lines = PREVIEW_CODE.split('\n')
   const kw = theme.colors['--accent-purple'] || '#c678dd'
@@ -1815,16 +1836,21 @@ function ThemePreviewPanel({ theme }: { theme: { colors: Record<string, string> 
   const fg = theme.colors['--text-primary'] || '#abb2bf'
   const num = theme.colors['--accent-orange'] || '#d19a66'
 
+  const tokenStyles = [{ color: cm, fontStyle: 'italic' }, { color: str }, { color: kw }, { color: tp }, { color: fn }, { color: num }]
+
+  // One pass over the line: replacing kind by kind matched inside the markup
+  // of the kinds before it, and the preview showed pieces of HTML.
   const colorize = (line: string) => {
-    return line
-      .replace(/(\/\/.*)/g, `<span style="color:${cm};font-style:italic">$1</span>`)
-      .replace(/\b(import|from|export|default|const|let|var|function|return|async|await|interface|type|new|if|else|typeof)\b/g, `<span style="color:${kw}">$1</span>`)
-      .replace(/\b(string|number|boolean|Promise|void|null|undefined|true|false)\b/g, `<span style="color:${tp}">$1</span>`)
-      .replace(/\b(useState|fetch|setCount|getUser)\b/g, `<span style="color:${fn}">$1</span>`)
-      .replace(/"([^"]*)"/g, `<span style="color:${str}">"$1"</span>`)
-      .replace(/'([^']*)'/g, `<span style="color:${str}">'$1'</span>`)
-      .replace(/`([^`]*)`/g, `<span style="color:${str}">\`$1\`</span>`)
-      .replace(/\b(\d+)\b/g, `<span style="color:${num}">$1</span>`)
+    const parts: React.ReactNode[] = []
+    let end = 0
+    for (const match of line.matchAll(PREVIEW_TOKENS)) {
+      parts.push(line.slice(end, match.index))
+      const kind = match.slice(1).findIndex((group) => group !== undefined)
+      parts.push(<span key={match.index} style={tokenStyles[kind]}>{match[0]}</span>)
+      end = match.index + match[0].length
+    }
+    parts.push(line.slice(end))
+    return parts
   }
 
   return (
@@ -1854,7 +1880,7 @@ function ThemePreviewPanel({ theme }: { theme: { colors: Record<string, string> 
         {lines.map((line, i) => (
           <div key={i} style={{ display: 'flex', gap: 12, whiteSpace: 'pre' }}>
             <span style={{ color: theme.colors['--text-muted'] || '#555', userSelect: 'none', minWidth: 20, textAlign: 'right' }}>{i + 1}</span>
-            <span style={{ color: fg }} dangerouslySetInnerHTML={{ __html: colorize(line) }} />
+            <span style={{ color: fg }}>{colorize(line)}</span>
           </div>
         ))}
       </div>

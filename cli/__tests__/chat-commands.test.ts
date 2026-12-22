@@ -375,8 +375,7 @@ describe('chat slash command parsing', () => {
     });
 
     it('creates backup of existing file before writing', () => {
-      expect(chatSource).toContain("resolvedWrite + '.bak'");
-      expect(chatSource).toContain('fs.copyFileSync');
+      expect(chatSource).toContain('createBackup(resolvedWrite)');
     });
 
     it('warns when no code block found', () => {

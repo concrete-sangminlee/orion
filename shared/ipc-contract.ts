@@ -483,13 +483,20 @@ export interface OmoPrompts {
 export interface IpcInvokeContract {
   // Filesystem
   'fs:read-file': (filePath: string) => ReadFileResult
-  /** `encodingFrom`: Save As writes a new file in the encoding of the buffer's original file. */
-  'fs:write-file': (filePath: string, content: string, encodingFrom?: string) => OperationResult
+  /**
+   * `encodingFrom`: Save As writes a new file in the encoding of the buffer's original file.
+   * `conflict` in the result: nothing was written, because the file changed on disk since the
+   * editor last read or saved it. `force` (the user agreed) writes over that version.
+   */
+  'fs:write-file': (filePath: string, content: string, encodingFrom?: string, force?: boolean) => OperationResult & { conflict?: boolean }
   'fs:delete': (itemPath: string) => OperationResult
   /** `language`: the Monaco language of the renamed item's new name. */
   'fs:rename': (oldPath: string, newPath: string) => OperationResult & { language?: string }
-  /** Rejects when `rootPath` is not a folder that can be listed. */
-  'fs:open-workspace': (rootPath: string) => FileNode[]
+  /**
+   * Rejects when `rootPath` is not a folder that can be listed. Null when a folder opened after
+   * this one is already the workspace: the caller then leaves everything as it is.
+   */
+  'fs:open-workspace': (rootPath: string) => FileNode[] | null
   /** Rejects when `dirPath` is not a listable folder inside the workspace. */
   'fs:read-dir': (dirPath: string) => FileNode[]
   'fs:open-folder': () => string | null
@@ -500,7 +507,8 @@ export interface IpcInvokeContract {
   'fs:create-file': (filePath: string, content?: string) => OperationResult
   'fs:create-dir': (dirPath: string) => OperationResult
   'fs:search': (rootPath: string, query: string, options?: FileSearchOptions) => FileSearchResult
-  'fs:trash': (itemPath: string) => OperationResult
+  /** `trashFailed`: the item is still there; only `fs:delete` (for good) could remove it. */
+  'fs:trash': (itemPath: string) => OperationResult & { trashFailed?: boolean }
   'fs:copy-path': (itemPath: string) => OperationResult
   'fs:duplicate': (srcPath: string) => OperationResultWithPath
   'fs:show-item': (itemPath: string) => OperationResult

@@ -202,12 +202,17 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-/** Every identifier in `text`, in order, with overlaps resolved (earlier detector wins). */
-export function findPii(text: string, customTerms: readonly string[] = []): PiiMatch[] {
-  const found: PiiMatch[] = []
-  const taken = (start: number, end: number) => found.some((m) => start < m.end && end > m.start)
+/**
+ * Every identifier in `text`, in order, with overlaps resolved: the earlier
+ * detector wins, and an identifier that holds or overlaps a custom term takes
+ * in the whole term. With `kinds`, only those kinds are looked for, so a kind
+ * that is off cannot claim the text of one that is on.
+ */
+export function findPii(text: string, customTerms: readonly string[] = [], kinds?: ReadonlySet<PiiKind>): PiiMatch[] {
+  let found: PiiMatch[] = []
+  const wanted = (kind: PiiKind) => !kinds || kinds.has(kind)
   const terms = [...new Set(customTerms.map((term) => term.trim()).filter((term) => term.length >= 2))].sort((a, b) => b.length - a.length)
-  if (terms.length) {
+  if (terms.length && wanted('custom')) {
     const pattern = new RegExp(terms.map(escapeRegExp).join('|'), 'g')
     for (const match of text.matchAll(pattern)) {
       found.push({ kind: 'custom', start: match.index, end: match.index + match[0].length, value: match[0] })
@@ -218,11 +223,19 @@ export function findPii(text: string, customTerms: readonly string[] = []): PiiM
       const value = match[0]
       const start = match.index
       const end = start + value.length
-      if (taken(start, end)) continue
+      const overlapping = found.filter((m) => start < m.end && end > m.start)
+      // Taken by another identifier, or wholly inside a custom term.
+      if (overlapping.some((m) => m.kind !== 'custom' || (m.start <= start && m.end >= end))) continue
       const before = text.slice(Math.max(0, start - CONTEXT_WINDOW), start)
       if (detector.accept && !detector.accept(value, before)) continue
       const kind = typeof detector.kind === 'function' ? detector.kind(value) : detector.kind
-      if (kind) found.push({ kind, start, end, value })
+      if (!kind || !wanted(kind)) continue
+      // Masking only the client's name in `hong@acme.co.kr` would send the rest
+      // of the address, so the identifier replaces the terms it overlaps.
+      const from = Math.min(start, ...overlapping.map((m) => m.start))
+      const to = Math.max(end, ...overlapping.map((m) => m.end))
+      found = found.filter((m) => !overlapping.includes(m))
+      found.push({ kind, start: from, end: to, value: text.slice(from, to) })
     }
   }
   return found.sort((a, b) => a.start - b.start)
@@ -302,8 +315,7 @@ export function maskPii(text: string, vault: PiiVault, options: MaskOptions = {}
   const counts: PiiCounts = {}
   let out = ''
   let last = 0
-  for (const match of findPii(text, options.customTerms)) {
-    if (options.kinds && !options.kinds.has(match.kind)) continue
+  for (const match of findPii(text, options.customTerms, options.kinds)) {
     out += text.slice(last, match.start) + vault.placeholderFor(match.kind, match.value)
     last = match.end
     counts[match.kind] = (counts[match.kind] ?? 0) + 1
@@ -345,8 +357,7 @@ export function maskAroundCaret(prefix: string, suffix: string, vault: PiiVault,
     before += text.slice(start, Math.max(start, Math.min(end, caret)))
     after += text.slice(Math.max(start, caret), end)
   }
-  for (const match of findPii(text, options.customTerms)) {
-    if (options.kinds && !options.kinds.has(match.kind)) continue
+  for (const match of findPii(text, options.customTerms, options.kinds)) {
     plain(last, match.start)
     // A match that starts before the caret (spanning it or not) goes before it whole.
     const placeholder = vault.placeholderFor(match.kind, match.value)

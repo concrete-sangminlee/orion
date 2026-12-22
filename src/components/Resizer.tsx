@@ -21,7 +21,10 @@ const KEYBOARD_STEP_LARGE = 50
 
 interface Props {
   direction: 'horizontal' | 'vertical'
+  /** Called with the pointer's movement: positive is right/down, `invert` or not. */
   onResize: (delta: number) => void
+  /** The panel is right of/below the handle, so moving the handle left/up grows it */
+  invert?: boolean
   /** Current size of the panel being resized (needed for tooltip + snap + collapse) */
   currentSize?: number
   /** Constraints for min/max/default/snap behavior */
@@ -41,6 +44,7 @@ interface Props {
 export default function Resizer({
   direction,
   onResize,
+  invert = false,
   currentSize,
   constraints,
   onCollapse,
@@ -49,7 +53,6 @@ export default function Resizer({
   onExpand,
   containerSize,
 }: Props) {
-  const startPos = useRef(0)
   const [dragging, setDragging] = useState(false)
   const [hovering, setHovering] = useState(false)
   const [focused, setFocused] = useState(false)
@@ -60,8 +63,6 @@ export default function Resizer({
   const snappedTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
   const overlayRef = useRef<HTMLDivElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
-  const accumulatedDelta = useRef(0)
-  const lastSnappedValue = useRef<number | null>(null)
 
   const isH = direction === 'horizontal'
 
@@ -168,47 +169,46 @@ export default function Resizer({
   const onMouseDown = useCallback(
     (e: React.MouseEvent) => {
       e.preventDefault()
-      startPos.current = isH ? e.clientX : e.clientY
+      const startPos = isH ? e.clientX : e.clientY
+      const startSize = currentSize ?? 0
+      const sign = invert ? -1 : 1
+      // The size the panel has been resized to so far in this drag.
+      let size = startSize
+      let snappedTo: number | null = null
+      const resizeTo = (next: number) => {
+        if (next !== size) onResize(sign * (next - size))
+        size = next
+      }
       setDragging(true)
       setDisplaySize(currentSize ?? null)
-      accumulatedDelta.current = 0
-      lastSnappedValue.current = null
 
       const overlay = createOverlay()
 
       const onMouseMove = (ev: MouseEvent) => {
         const current = isH ? ev.clientX : ev.clientY
-        const rawDelta = current - startPos.current
-        startPos.current = current
-
-        // Accumulate delta for snap detent logic
-        accumulatedDelta.current += rawDelta
-        const projectedSize = (currentSize ?? 0) + accumulatedDelta.current
+        // Where the pointer asks the edge to be, from the whole movement since
+        // mousedown. Judging each event by itself let a slow drag, a few px per
+        // event, snap straight back and never leave a snap point.
+        const projectedSize = startSize + sign * (current - startPos)
 
         // Check collapse threshold
         if (constraints && onCollapse && projectedSize < constraints.min - COLLAPSE_THRESHOLD) {
+          // Reopened, the panel is as wide as before the drag that closed it.
+          resizeTo(startSize)
           onCollapse()
           // End the drag
           cleanup()
           return
         }
 
-        // Check snap points with detent
-        const { snappedSize, didSnap, label } = trySnap(projectedSize)
-
-        if (didSnap && lastSnappedValue.current !== snappedSize) {
-          // Snap: compute adjusted delta to reach snap point
-          const adjustedDelta = snappedSize - (currentSize ?? 0)
-          accumulatedDelta.current = 0
-          lastSnappedValue.current = snappedSize
-          onResize(adjustedDelta)
-          triggerSnapFeedback(label)
-        } else if (!didSnap) {
-          lastSnappedValue.current = null
-          onResize(rawDelta)
-          accumulatedDelta.current = 0
-        }
-        // If snapped and same value, absorb the delta (detent effect)
+        // Within the threshold the edge rests on the snap point (detent effect)
+        const clampedSize = constraints
+          ? Math.min(constraints.max, Math.max(constraints.min, projectedSize))
+          : projectedSize
+        const { snappedSize, didSnap, label } = trySnap(clampedSize)
+        resizeTo(snappedSize)
+        if (didSnap && snappedTo !== snappedSize) triggerSnapFeedback(label)
+        snappedTo = didSnap ? snappedSize : null
 
         setTooltipPos({ x: ev.clientX, y: ev.clientY })
       }
@@ -224,8 +224,6 @@ export default function Resizer({
         setDragging(false)
         setTooltipPos(null)
         setDisplaySize(null)
-        accumulatedDelta.current = 0
-        lastSnappedValue.current = null
       }
 
       const onMouseUp = () => {
@@ -239,7 +237,7 @@ export default function Resizer({
       document.body.style.cursor = isH ? 'col-resize' : 'row-resize'
       document.body.style.userSelect = 'none'
     },
-    [isH, onResize, currentSize, constraints, onCollapse, createOverlay, removeOverlay, trySnap, triggerSnapFeedback]
+    [isH, invert, onResize, currentSize, constraints, onCollapse, createOverlay, removeOverlay, trySnap, triggerSnapFeedback]
   )
 
   const handleDoubleClick = useCallback(
@@ -251,10 +249,10 @@ export default function Resizer({
       } else if (constraints?.defaultSize != null && currentSize != null) {
         // Fallback: compute delta to reach default size
         const delta = constraints.defaultSize - currentSize
-        if (delta !== 0) onResize(delta)
+        if (delta !== 0) onResize(invert ? -delta : delta)
       }
     },
-    [onReset, constraints, currentSize, onResize]
+    [onReset, constraints, currentSize, onResize, invert]
   )
 
   // Keyboard support: arrow keys to resize, Home to reset
@@ -277,7 +275,7 @@ export default function Resizer({
           onReset()
         } else if (constraints?.defaultSize != null && currentSize != null) {
           const delta = constraints.defaultSize - currentSize
-          if (delta !== 0) onResize(delta)
+          if (delta !== 0) onResize(invert ? -delta : delta)
         }
         return
       }
@@ -301,7 +299,7 @@ export default function Resizer({
         else if (e.key === 'ArrowUp') onResize(-step)
       }
     },
-    [isH, onResize, onReset, onCollapse, onExpand, collapsed, constraints, currentSize]
+    [isH, invert, onResize, onReset, onCollapse, onExpand, collapsed, constraints, currentSize]
   )
 
   const active = dragging || hovering || focused

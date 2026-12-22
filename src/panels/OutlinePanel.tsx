@@ -1,5 +1,6 @@
 import { useState, useMemo, useCallback, useEffect, useRef } from 'react'
 import { useEditorStore } from '@/store/editor'
+import { isMethodDefinition } from '@/utils/breadcrumbSymbols'
 import { ListTree, ChevronRight, Hash, Braces, Type, Box, Variable, ArrowDownAZ, ArrowDown01, Search, Layers, Package, Shield, Navigation, Eye, Copy, PenLine, FileText, Files, Diamond, Parentheses, SquareFunction, Minus } from 'lucide-react'
 
 interface DocSymbol {
@@ -107,7 +108,7 @@ function extractSymbols(content: string, language: string): DocSymbol[] {
 
           // static/async/private methods
           match = trimmed.match(/^(?:static\s+)?(?:async\s+)?(?:readonly\s+)?(?:private\s+|protected\s+|public\s+)?(?:static\s+)?(?:async\s+)?(\w+)\s*[(<]/)
-          if (match && match[1] !== 'new' && match[1] !== 'function' && match[1] !== 'class') {
+          if (match && match[1] !== 'new' && match[1] !== 'function' && match[1] !== 'class' && isMethodDefinition(lines, i, indent + match[0].length - 1)) {
             symbols.push({ name: match[1], kind: 'method', line: i + 1, indent, params: extractParams(trimmed), returnType: extractReturnType(trimmed) })
             continue
           }

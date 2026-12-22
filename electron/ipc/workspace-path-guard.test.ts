@@ -74,6 +74,11 @@ describe('resolveWorkspacePath', () => {
     await expect(resolveWorkspacePath(workspaceRoot, filePath)).resolves.toBe(path.resolve(filePath))
   })
 
+  it('keeps a trailing space, which names a different file', async () => {
+    const filePath = path.join(workspaceRoot, 'notes ')
+    await expect(resolveWorkspacePath(workspaceRoot, filePath)).resolves.toBe(filePath)
+  })
+
   it('allows future files when the nearest existing parent stays inside the workspace', async () => {
     const dirPath = path.join(workspaceRoot, 'src')
     await fs.mkdir(dirPath)

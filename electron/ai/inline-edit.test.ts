@@ -160,7 +160,7 @@ describe('createInlineEditor', () => {
   it('refuses a reply cut off at the output limit instead of offering it as the edit', async () => {
     // Accepting it would replace the whole selection with its first half.
     await expect(createInlineEditor({ callModel: replying('let count = 1\nfunction half(', true) }).edit(request())).resolves.toEqual({
-      error: expect.stringMatching(/cut off at the model's output limit/),
+      error: expect.stringMatching(/cut off before its end/),
     })
   })
 

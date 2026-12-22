@@ -2,7 +2,7 @@ import type { OpenFile } from '@shared/types'
 import { useEditorStore } from '@/store/editor'
 import { useToastStore } from '@/store/toast'
 import { clearRecovery } from '@/hooks/useAutoSave'
-import { ipcErrorMessage, writeFileChecked } from '@/utils/ipcResult'
+import { FileChangedOnDiskError, ipcErrorMessage, writeFileChecked } from '@/utils/ipcResult'
 import { confirmOverwriteIfChangedOnDisk, needsSaveLocation } from '@/utils/saveGuards'
 
 /** A new, empty buffer with no file yet; saving it asks where to write it. */
@@ -33,9 +33,10 @@ export async function saveAllFiles(): Promise<void> {
     const file = bufferOf(path)
     if (!file?.isModified || !confirmOverwriteIfChangedOnDisk(file)) continue
     try {
-      await writeFileChecked(file.path, file.content, `Save ${file.name}`)
-    } catch {
-      failedCount++
+      await writeFileChecked(file.path, file.content, `Save ${file.name}`, { force: file.hasExternalChange })
+    } catch (err) {
+      // Declined in the overwrite question: no failure to report.
+      if (!(err instanceof FileChangedOnDiskError)) failedCount++
       continue
     }
     savedCount++

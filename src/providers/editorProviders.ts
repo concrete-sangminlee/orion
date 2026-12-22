@@ -304,6 +304,27 @@ function registerCodeLens(monaco: Monaco): void {
 
 /* ── Linked editing of HTML / JSX tag pairs ────────────── */
 
+/**
+ * Whether the tag whose name ends at `from` closes itself (`<Foo a={() => b} />`).
+ * A `>` or `/` in a quoted value or, in JSX, inside `{...}` is not the tag's end.
+ */
+function isSelfClosingTag(text: string, from: number, jsx: boolean): boolean {
+  let depth = 0
+  let quote = ''
+  for (let i = from; i < text.length; i++) {
+    const ch = text[i]
+    if (quote) {
+      // Inside {...} a '...' or "..." string cannot span lines: there it was an apostrophe in a comment.
+      if (ch === quote || (depth > 0 && quote !== '`' && ch === '\n')) quote = ''
+      else if (depth > 0 && ch === '\\') i++
+    } else if (ch === '"' || ch === "'" || (depth > 0 && ch === '`')) quote = ch
+    else if (jsx && ch === '{') depth++
+    else if (jsx && ch === '}') depth--
+    else if (ch === '>' && depth === 0) return text[i - 1] === '/'
+  }
+  return false
+}
+
 function registerJsxLinkedEditing(monaco: Monaco): void {
   for (const lang of ['html', ...JS_TS_LANGUAGES]) {
     monaco.languages.registerLinkedEditingRangeProvider(lang, {
@@ -323,6 +344,10 @@ function registerJsxLinkedEditing(monaco: Monaco): void {
 
           const tagName = match[1]
           const fullText = model.getValue()
+          const jsx = lang !== 'html'
+          // `<div />` has no closer: pairing it with its parent's `</div>`
+          // renamed that one along with it.
+          if (!match[0].startsWith('</') && isSelfClosingTag(fullText, model.getOffsetAt({ lineNumber: position.lineNumber, column: tagEnd + 1 }), jsx)) return null
           const sameTag = () => new RegExp(`</?${escapeRegExp(tagName)}(?=[\\s>/])`, 'g')
           const cursorRange = {
             startLineNumber: position.lineNumber,
@@ -343,7 +368,10 @@ function registerJsxLinkedEditing(monaco: Monaco): void {
             const tags: { index: number; isClose: boolean }[] = []
             const pattern = sameTag()
             let m2: RegExpExecArray | null
-            while ((m2 = pattern.exec(beforeClosing)) !== null) tags.push({ index: m2.index, isClose: m2[0].startsWith('</') })
+            while ((m2 = pattern.exec(beforeClosing)) !== null) {
+              const isClose = m2[0].startsWith('</')
+              if (isClose || !isSelfClosingTag(fullText, pattern.lastIndex, jsx)) tags.push({ index: m2.index, isClose })
+            }
             let depth = 0
             for (let i = tags.length - 1; i >= 0; i--) {
               if (tags[i].isClose) depth++
@@ -358,7 +386,9 @@ function registerJsxLinkedEditing(monaco: Monaco): void {
             let depth = 0
             let m2: RegExpExecArray | null
             while ((m2 = pattern.exec(afterOpen)) !== null) {
-              if (!m2[0].startsWith('</')) depth++
+              if (!m2[0].startsWith('</')) {
+                if (!isSelfClosingTag(afterOpen, pattern.lastIndex, jsx)) depth++
+              }
               else if (depth === 0) return { ranges: [cursorRange, rangeAt(openOffset + m2.index + 2)], wordPattern }
               else depth--
             }

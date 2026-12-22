@@ -3,6 +3,7 @@ import { useFileStore } from '@/store/files'
 import { useEditorStore } from '@/store/editor'
 import { useToastStore } from '@/store/toast'
 import { useWorkspaceStore } from '@/store/workspace'
+import { isImeComposing } from '@/utils/ime'
 import { ipcErrorMessage } from '@/utils/ipcResult'
 import { useRevealStore } from '@/utils/revealInExplorer'
 import {
@@ -671,6 +672,8 @@ function InlineInput({
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={(e) => {
+          // These keys finish or cancel the syllable, not the name.
+          if (isImeComposing(e)) return
           if (e.key === 'Enter') {
             const trimmed = value.trim()
             if (trimmed) onSubmit(trimmed)
@@ -1434,6 +1437,7 @@ export default function FileExplorer() {
     if (path) {
       try {
         const tree = await window.api.openWorkspace(path)
+        if (!tree) return // A folder opened after this one is already shown.
         setRootPath(path)
         // Load workspace settings for the opened folder
         await useWorkspaceStore.getState().loadWorkspaceSettings(path)
@@ -1550,7 +1554,11 @@ export default function FileExplorer() {
     if (!deleteTarget) return
     const name = leafName(deleteTarget.path)
     try {
-      const result = await window.api.trashItem(deleteTarget.path)
+      let result: Awaited<ReturnType<typeof window.api.trashItem>> = await window.api.trashItem(deleteTarget.path)
+      if (result.trashFailed) {
+        if (!window.confirm(`"${name}" could not be moved to the trash.\n\nDelete it permanently? This cannot be undone.`)) return
+        result = await window.api.deleteFile(deleteTarget.path)
+      }
       if (!result.success) throw new Error(result.error || 'the item could not be deleted')
       addToast({ type: 'success', message: `Deleted ${name}` })
       await handleRefresh()

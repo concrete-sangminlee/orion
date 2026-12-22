@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { Monaco } from '@monaco-editor/react'
 import type { languages, IDisposable, editor } from 'monaco-editor'
+import { lineSegments } from '@/providers/codeActions'
 
 interface EmmetProviderProps {
   monaco: Monaco | null
@@ -1050,8 +1051,39 @@ const HTML_SNIPPETS: Record<string, { label: string; snippet: string; detail: st
 // ── Emmet Pattern Parsers ───────────────────────────────────────────────────
 
 /** Monaco has no '*react' language ids: .tsx/.jsx models are 'typescript'/'javascript', so the file name decides. */
-function isJsxModel(model: editor.ITextModel): boolean {
+export function isJsxModel(model: editor.ITextModel): boolean {
   return /\.[jt]sx$/i.test(model.uri.path)
+}
+
+/**
+ * Whether the abbreviation starting at `column` (0-based) sits in JavaScript
+ * code, rather than in a string, a template literal or JSX text.
+ */
+function isInScriptCode(model: editor.ITextModel, lineNumber: number, column: number): boolean {
+  const line = model.getLineContent(lineNumber)
+  if (isJsxModel(model) && !line.slice(0, column).trim()) {
+    // A line of its own right after a tag is JSX text.
+    let previous = lineNumber - 1
+    while (previous >= 1 && !model.getLineContent(previous).trim()) previous--
+    if (previous >= 1 && /^(?:<.*[^=]|\/)?>$/.test(model.getLineContent(previous).trim())) return false
+  }
+  const state: Parameters<typeof lineSegments>[1] = { mode: 'code' }
+  for (let n = 1; n < lineNumber; n++) lineSegments(model.getLineContent(n), state)
+  const segment = lineSegments(line, state).find((s) => s.start <= column && column < s.end)
+  if (segment?.kind === 'string') return false
+  if (segment?.kind !== 'template') return true
+  // `${a+b}` inside a template literal is code again.
+  const before = line.slice(segment.start, column)
+  return before.lastIndexOf('${') > before.lastIndexOf('}')
+}
+
+/**
+ * Text that is an expression when it stands in code: `i*2`, `a+b`, `a^b`,
+ * `a(b)`, `data[i]`, and a comparison of one-letter names (`a>b`).
+ */
+function readsAsExpression(abbr: string): boolean {
+  return /[+*^()]|\[[^\]=]*(?:\]|$)/.test(abbr) ||
+    (abbr.includes('>') && abbr.split('>').every((part) => /^[a-z](?![a-z0-9-])/i.test(part)))
 }
 
 function expandTag(tag: string, selfClosing: boolean, isJsx: boolean): string {
@@ -1069,6 +1101,8 @@ interface EmmetNode {
   classes: string[]
   attrs: Record<string, string>
   text: string
+  /** The text is the user's own (a wrapped selection): `$` in it is not numbering. */
+  verbatim?: boolean
   multiply: number
   children: EmmetNode[]
   siblings: EmmetNode[]
@@ -1114,8 +1148,8 @@ function parseElementToken(token: string): EmmetNode | null {
     rest = rest.slice(0, -attrMatch[0].length)
   }
 
-  // Parse tag, id, classes
-  const elemMatch = rest.match(/^([a-zA-Z][a-zA-Z0-9-]*)?((?:[.#][a-zA-Z_-][a-zA-Z0-9_-]*)*)$/)
+  // Parse tag, id, classes ($ in a class or id is numbering: li.item$*3)
+  const elemMatch = rest.match(/^([a-zA-Z][a-zA-Z0-9-]*)?((?:[.#][a-zA-Z_-][a-zA-Z0-9_$-]*)*)$/)
   if (!elemMatch) return null
 
   const tagPart = elemMatch[1]
@@ -1132,7 +1166,7 @@ function parseElementToken(token: string): EmmetNode | null {
 
   // Parse classes and id from modifiers
   if (modPart) {
-    const modRegex = /([.#])([a-zA-Z_-][a-zA-Z0-9_-]*)/g
+    const modRegex = /([.#])([a-zA-Z_-][a-zA-Z0-9_$-]*)/g
     let mm: RegExpExecArray | null
     while ((mm = modRegex.exec(modPart)) !== null) {
       if (mm[1] === '.') node.classes.push(mm[2])
@@ -1151,6 +1185,7 @@ interface TokenizedExpr {
   type: 'element' | 'group'
   value: string       // raw text for element, inner for group
   operator: string    // the operator before this token ('' for first, '>', '+', '^')
+  climb: number       // how many '^' stand before this token: each climbs one level
   multiply: number
 }
 
@@ -1158,12 +1193,14 @@ function tokenizeEmmet(abbr: string): TokenizedExpr[] | null {
   const tokens: TokenizedExpr[] = []
   let i = 0
   let currentOp = ''
+  let climb = 0
 
   while (i < abbr.length) {
     // Skip leading operator
     if (i > 0 || abbr[i] === '+' || abbr[i] === '>' || abbr[i] === '^') {
       if (abbr[i] === '+' || abbr[i] === '>' || abbr[i] === '^') {
         currentOp = abbr[i]
+        climb = currentOp === '^' ? climb + 1 : 0
         i++
         continue
       }
@@ -1190,8 +1227,9 @@ function tokenizeEmmet(abbr: string): TokenizedExpr[] | null {
         j += mulM[0].length
       }
 
-      tokens.push({ type: 'group', value: inner, operator: currentOp || '>', multiply: mul })
+      tokens.push({ type: 'group', value: inner, operator: currentOp || '>', climb, multiply: mul })
       currentOp = ''
+      climb = 0
       i = j
     } else {
       // Element token - read until next top-level operator or group
@@ -1212,8 +1250,9 @@ function tokenizeEmmet(abbr: string): TokenizedExpr[] | null {
 
       const elemStr = abbr.slice(i, j)
       if (elemStr) {
-        tokens.push({ type: 'element', value: elemStr, operator: currentOp || '>', multiply: 1 })
+        tokens.push({ type: 'element', value: elemStr, operator: currentOp || '>', climb, multiply: 1 })
         currentOp = ''
+        climb = 0
       }
       i = j
     }
@@ -1223,16 +1262,17 @@ function tokenizeEmmet(abbr: string): TokenizedExpr[] | null {
 }
 
 /**
- * Render an EmmetNode to an HTML snippet string.
+ * Render an EmmetNode to an HTML snippet string, or to plain text without tab
+ * stops when there is no `tabStopCounter`.
  */
-function renderNode(node: EmmetNode, isJsx: boolean, indent: string, tabStopCounter: { n: number }): string {
+function renderNode(node: EmmetNode, isJsx: boolean, indent: string, tabStopCounter: { n: number } | null): string {
   const classAttr = isJsx ? 'className' : 'class'
   const lines: string[] = []
 
   for (let rep = 0; rep < node.multiply; rep++) {
-    // Replace $ numbering with current iteration (1-based)
+    // Replace $ numbering with current iteration (1-based); $$ pads to two digits
     const idx = rep + 1
-    const resolveNumbering = (s: string) => s.replace(/\$/g, String(idx))
+    const resolveNumbering = (s: string) => s.replace(/\$+/g, (run) => String(idx).padStart(run.length, '0'))
 
     let attrs = ''
     if (node.id) attrs += ` id="${resolveNumbering(node.id)}"`
@@ -1253,7 +1293,7 @@ function renderNode(node: EmmetNode, isJsx: boolean, indent: string, tabStopCoun
       lines.push(line)
     } else {
       const hasChildren = node.children.length > 0
-      const text = node.text ? resolveNumbering(node.text) : ''
+      const text = node.verbatim ? node.text : resolveNumbering(node.text)
 
       if (hasChildren) {
         lines.push(`${indent}<${resolvedTag}${attrs}>`)
@@ -1268,7 +1308,7 @@ function renderNode(node: EmmetNode, isJsx: boolean, indent: string, tabStopCoun
       } else if (text) {
         lines.push(`${indent}<${resolvedTag}${attrs}>${text}</${resolvedTag}>`)
       } else {
-        const stop = `$${tabStopCounter.n++}`
+        const stop = tabStopCounter ? `$${tabStopCounter.n++}` : ''
         lines.push(`${indent}<${resolvedTag}${attrs}>${stop}</${resolvedTag}>`)
       }
     }
@@ -1277,29 +1317,33 @@ function renderNode(node: EmmetNode, isJsx: boolean, indent: string, tabStopCoun
   return lines.join('\n')
 }
 
+/** Render the top-level nodes of a tree, each followed by its siblings. */
+function renderTree(tree: EmmetNode[], isJsx: boolean, tabStopCounter: { n: number } | null): string {
+  return tree
+    .flatMap((node) => [node, ...node.siblings])
+    .map((node) => renderNode(node, isJsx, '', tabStopCounter))
+    .join('\n')
+}
+
 /**
  * Full Emmet abbreviation expansion supporting:
  * - Nesting (>), sibling (+), climb-up (^), grouping (())
  * - Multiplication (*N), numbering ($), class/id, attributes, text
+ *
+ * `knownTagsOnly` refuses unknown tags even with a class or id: in a script
+ * `user.name` is a property, not a <user> element.
  */
-function expandFullAbbreviation(abbr: string, isJsx: boolean): { snippet: string; detail: string } | null {
+function expandFullAbbreviation(abbr: string, isJsx: boolean, knownTagsOnly: boolean): { snippet: string; detail: string } | null {
   // Must contain at least one Emmet operator or modifier to trigger full parse
   if (!/[>+^()*#.[\]{}]/.test(abbr)) return null
   // Quick sanity: must start with valid char
   if (!/^[a-zA-Z.#(]/.test(abbr)) return null
 
   try {
-    const tree = buildTree(abbr, isJsx)
+    const tree = buildTree(abbr, knownTagsOnly)
     if (!tree || tree.length === 0) return null
 
-    const counter = { n: 1 }
-    const rendered = tree.map(n => {
-      let result = renderNode(n, isJsx, '', counter)
-      for (const sib of n.siblings) {
-        result += '\n' + renderNode(sib, isJsx, '', counter)
-      }
-      return result
-    }).join('\n')
+    const rendered = renderTree(tree, isJsx, { n: 1 })
 
     if (!rendered.trim()) return null
 
@@ -1311,7 +1355,7 @@ function expandFullAbbreviation(abbr: string, isJsx: boolean): { snippet: string
   }
 }
 
-function buildTree(abbr: string, isJsx: boolean): EmmetNode[] | null {
+function buildTree(abbr: string, knownTagsOnly: boolean): EmmetNode[] | null {
   const tokens = tokenizeEmmet(abbr)
   if (!tokens) return null
 
@@ -1326,7 +1370,7 @@ function buildTree(abbr: string, isJsx: boolean): EmmetNode[] | null {
 
     if (token.type === 'group') {
       // Recursively build the group
-      const groupTree = buildTree(token.value, isJsx)
+      const groupTree = buildTree(token.value, knownTagsOnly)
       if (!groupTree || groupTree.length === 0) return null
 
       // Apply multiplication to the group
@@ -1346,7 +1390,7 @@ function buildTree(abbr: string, isJsx: boolean): EmmetNode[] | null {
       if (!parsed) return null
       // Validate tag is known or is a custom element or has modifiers
       if (!HTML_TAGS.includes(parsed.tag) && !parsed.tag.includes('-') &&
-          parsed.classes.length === 0 && !parsed.id && Object.keys(parsed.attrs).length === 0) {
+          (knownTagsOnly || (parsed.classes.length === 0 && !parsed.id && Object.keys(parsed.attrs).length === 0))) {
         return null
       }
       newNodes = [parsed]
@@ -1386,12 +1430,9 @@ function buildTree(abbr: string, isJsx: boolean): EmmetNode[] | null {
         break
 
       case '^': // climb up
-        if (parentStack.length > 0) {
-          parentStack.pop()
-          currentParent = parentStack.length > 0 ? parentStack[parentStack.length - 1] : null
-        } else {
-          currentParent = null
-        }
+        // Climbing past the top stays at the top.
+        parentStack.length = Math.max(0, parentStack.length - token.climb)
+        currentParent = parentStack.length > 0 ? parentStack[parentStack.length - 1] : null
         if (currentParent) {
           for (const nn of newNodes) {
             currentParent.children.push(nn)
@@ -1586,23 +1627,29 @@ function expandNumericCSS(abbr: string): { snippet: string; detail: string } | n
  * The selected text lines are placed inside the innermost element.
  */
 function findDeepestNode(nodes: EmmetNode[]): EmmetNode {
-  const last = nodes[nodes.length - 1]
+  const lastNode = nodes[nodes.length - 1]
+  // The rest of a group hangs off its first node.
+  const last = lastNode.siblings[lastNode.siblings.length - 1] ?? lastNode
   if (last.children.length > 0) return findDeepestNode(last.children)
   return last
 }
 
-function wrapWithAbbreviation(abbr: string, selectedText: string, isJsx: boolean): string | null {
+/** The wrapped text, or null when the abbreviation is not one or its innermost element cannot hold text. */
+export function wrapWithAbbreviation(abbr: string, selectedText: string, isJsx: boolean): string | null {
   // Parse the abbreviation into a tree
   try {
-    const tree = buildTree(abbr, isJsx)
+    const tree = buildTree(abbr, false)
     if (!tree || tree.length === 0) return null
 
     const deepest = findDeepestNode(tree)
+    // <img> and the like have no content: wrapping with one deleted the selection.
+    if (SELF_CLOSING_TAGS.has(deepest.tag)) return null
     // Set the text of the deepest node to the selected text
     deepest.text = selectedText
+    deepest.verbatim = true
 
-    const counter = { n: 1 }
-    return tree.map(n => renderNode(n, isJsx, '', counter)).join('\n')
+    // Inserted as plain text, where a tab stop would show up as "$1".
+    return renderTree(tree, isJsx, null)
   } catch {
     return null
   }
@@ -1719,7 +1766,12 @@ function createEmmetCompletionProvider(monaco: Monaco): languages.CompletionItem
         }
 
         // ── Simple Multiply (li*3) ──────────────────────────────────
-        const multiplyResult = expandMultiply(abbr, isJsx)
+        // In code `i*2` or `a+b` is arithmetic: accepting <i></i><i></i> for it
+        // on Enter destroyed what was typed.
+        const isScript = langId !== 'html'
+        const isExpression = isScript && readsAsExpression(abbr) &&
+          isInScriptCode(model, position.lineNumber, range.startColumn - 1)
+        const multiplyResult = isExpression ? null : expandMultiply(abbr, isJsx)
         if (multiplyResult) {
           suggestions.push({
             label: `\u26A1 ${abbr}`,
@@ -1734,7 +1786,7 @@ function createEmmetCompletionProvider(monaco: Monaco): languages.CompletionItem
         }
 
         // ── Full abbreviation expansion (nesting, siblings, grouping, climb-up) ──
-        const fullResult = expandFullAbbreviation(abbr, isJsx)
+        const fullResult = isExpression ? null : expandFullAbbreviation(abbr, isJsx, isScript)
         if (fullResult) {
           suggestions.push({
             label: `\u26A1 ${abbr}`,
@@ -1789,88 +1841,6 @@ function createEmmetCompletionProvider(monaco: Monaco): languages.CompletionItem
   }
 }
 
-// ── Wrap With Abbreviation Action ───────────────────────────────────────────
-
-function registerWrapWithAbbreviation(monaco: Monaco): IDisposable[] {
-  const disposables: IDisposable[] = []
-
-  // Register the wrap action for each editor that gets created
-  const disposable = monaco.editor.onDidCreateEditor((editorInstance: editor.ICodeEditor) => {
-    const actionDisposable = (editorInstance as any).addAction({
-      id: 'emmet.wrapWithAbbreviation',
-      label: 'Emmet: Wrap with Abbreviation',
-      keybindings: [
-        monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyA,
-      ],
-      precondition: 'editorHasSelection',
-      run: (ed: editor.ICodeEditor) => {
-        const selection = ed.getSelection()
-        if (!selection) return
-
-        const model = ed.getModel()
-        const selectedText = model?.getValueInRange(selection)
-        if (!model || !selectedText) return
-
-        const isJsx = isJsxModel(model)
-
-        // Use a quick input to ask for the abbreviation
-        const inputEl = document.createElement('div')
-        inputEl.style.cssText = 'position:fixed;top:30%;left:50%;transform:translate(-50%,-50%);z-index:100000;background:#1e1e1e;border:1px solid #454545;border-radius:6px;padding:12px;box-shadow:0 4px 16px rgba(0,0,0,0.4);'
-        const labelEl = document.createElement('div')
-        labelEl.textContent = 'Enter Emmet abbreviation to wrap with:'
-        labelEl.style.cssText = 'color:#cccccc;font-size:13px;margin-bottom:8px;font-family:system-ui,sans-serif;'
-        const input = document.createElement('input')
-        input.type = 'text'
-        input.placeholder = 'e.g. div.wrapper, ul>li'
-        input.style.cssText = 'width:300px;padding:6px 10px;background:#2d2d2d;border:1px solid #555;border-radius:4px;color:#fff;font-size:14px;font-family:monospace;outline:none;'
-        inputEl.appendChild(labelEl)
-        inputEl.appendChild(input)
-        document.body.appendChild(inputEl)
-        input.focus()
-
-        const cleanup = () => {
-          if (inputEl.parentNode) inputEl.parentNode.removeChild(inputEl)
-        }
-
-        input.addEventListener('keydown', (e: KeyboardEvent) => {
-          if (e.key === 'Escape') {
-            cleanup()
-            ed.focus()
-            return
-          }
-          if (e.key === 'Enter') {
-            const abbrValue = input.value.trim()
-            cleanup()
-            if (!abbrValue) {
-              ed.focus()
-              return
-            }
-
-            const wrapped = wrapWithAbbreviation(abbrValue, selectedText, isJsx)
-            if (wrapped) {
-              ed.executeEdits('emmet-wrap', [{
-                range: selection,
-                text: wrapped,
-                forceMoveMarkers: true,
-              }])
-            }
-            ed.focus()
-          }
-        })
-
-        input.addEventListener('blur', () => {
-          // Small delay to allow Enter keydown to fire first
-          setTimeout(cleanup, 200)
-        })
-      },
-    })
-    disposables.push(actionDisposable)
-  })
-
-  disposables.push(disposable)
-  return disposables
-}
-
 // ── React Component ─────────────────────────────────────────────────────────
 
 export default function EmmetProvider({ monaco }: EmmetProviderProps) {
@@ -1889,10 +1859,6 @@ export default function EmmetProvider({ monaco }: EmmetProviderProps) {
       const disposable = monaco.languages.registerCompletionItemProvider(langId, provider)
       disposablesRef.current.push(disposable)
     }
-
-    // Register wrap-with-abbreviation action
-    const wrapDisposables = registerWrapWithAbbreviation(monaco)
-    disposablesRef.current.push(...wrapDisposables)
 
     return () => {
       disposablesRef.current.forEach(d => d.dispose())

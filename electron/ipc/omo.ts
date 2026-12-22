@@ -1,6 +1,6 @@
-import type { BrowserWindow } from 'electron'
+import type { BrowserWindow, WebContents } from 'electron'
 import { IPC } from '../../shared/ipc-channels'
-import { startOmo, sendToOmo, stopOmo, setApiKeys, setPrompts } from '../omo-bridge/bridge'
+import { abortAllTurns, startOmo, sendToOmo, stopOmo, setApiKeys, setPrompts } from '../omo-bridge/bridge'
 import { handle, listen, emit } from './typed-ipc'
 import { getApiKeyStore } from '../secrets'
 import { normalizeApiKeyPatch } from '../secrets/api-key-store'
@@ -11,12 +11,24 @@ import { ollamaHostFromEnv } from '../ai/ollama-host'
 /** Ollama's own OLLAMA_HOST variable: "host:port" or a full URL. */
 export { ollamaHostFromEnv }
 
+const watchedSenders = new WeakSet<WebContents>()
+
+/** Stop the chat turns of a page that reloads or closes: nothing is left to show or cancel them. */
+function abortTurnsWithPage(sender: WebContents) {
+  if (watchedSenders.has(sender)) return
+  watchedSenders.add(sender)
+  // Fires once the new page replaces the old one, before the new page can ask for anything.
+  sender.on('did-navigate', abortAllTurns)
+  sender.once('destroyed', abortAllTurns)
+}
+
 export function registerOmoHandlers(getWindow: () => BrowserWindow | null) {
   // The window opens while the stored keys are still being decrypted, so every
   // handler that reads them waits for the store first.
   const keysReady = () => getApiKeyStore().ready()
 
-  handle(IPC.OMO_START, async () => {
+  handle(IPC.OMO_START, async (event) => {
+    abortTurnsWithPage(event.sender)
     await keysReady()
     await startOmo((event) => {
       emit(getWindow(), IPC.OMO_MESSAGE, event)

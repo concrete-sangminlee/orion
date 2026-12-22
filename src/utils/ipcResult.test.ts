@@ -1,5 +1,6 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { assertIpcSuccess, normalizeQueueKey, writeFileChecked } from './ipcResult'
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
+import { useEditorStore } from '@/store/editor'
+import { FileChangedOnDiskError, assertIpcSuccess, normalizeQueueKey, writeFileChecked } from './ipcResult'
 
 describe('ipcResult helpers', () => {
   beforeEach(() => {
@@ -146,3 +147,39 @@ describe('normalizeQueueKey', () => {
   })
 })
 
+
+describe('writeFileChecked when the file changed on disk', () => {
+  const conflict = { success: false, conflict: true, error: 'changed' }
+  const open = () => useEditorStore.setState({
+    openFiles: [{ path: '/w/a.ts', name: 'a.ts', content: 'mine', language: 'typescript', isModified: true, aiModified: false }],
+  })
+  const use = (writeFile: ReturnType<typeof vi.fn>, answer = false) => {
+    const confirm = vi.fn(() => answer)
+    vi.stubGlobal('window', { confirm })
+    vi.stubGlobal('api', { writeFile })
+    open()
+    return confirm
+  }
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('flags the tab and fails without asking for an auto-save', async () => {
+    const confirm = use(vi.fn().mockResolvedValue(conflict))
+    await expect(writeFileChecked('/w/a.ts', 'mine', 'Auto-save', { onConflict: 'fail' })).rejects.toBeInstanceOf(FileChangedOnDiskError)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(useEditorStore.getState().openFiles[0].hasExternalChange).toBe(true)
+  })
+
+  it('asks, then overwrites once agreed', async () => {
+    const writeFile = vi.fn().mockResolvedValueOnce(conflict).mockResolvedValue({ success: true })
+    use(writeFile, true)
+    await writeFileChecked('/w/a.ts', 'mine', 'Apply code')
+    expect(writeFile.mock.calls).toEqual([['/w/a.ts', 'mine'], ['/w/a.ts', 'mine', undefined, true]])
+  })
+
+  it('writes nothing more when declined', async () => {
+    const writeFile = vi.fn().mockResolvedValue(conflict)
+    use(writeFile, false)
+    await expect(writeFileChecked('/w/a.ts', 'mine')).rejects.toBeInstanceOf(FileChangedOnDiskError)
+    expect(writeFile).toHaveBeenCalledTimes(1)
+  })
+})

@@ -23,6 +23,7 @@ import {
   trackInlineEditRange,
   type TrackedInlineEditRange,
 } from '@/utils/inlineEdit'
+import { registerEmmetWrapAction } from '@/utils/emmetWrap'
 import GhostTextProvider from '@/components/GhostTextProvider'
 import EmmetProvider from '@/components/EmmetProvider'
 import MarkdownPreview, { markdownPreviewStyles } from '@/components/MarkdownPreview'
@@ -41,7 +42,7 @@ import { useFileStore } from '@/store/files'
 import { useWorkspaceStore } from '@/store/workspace'
 import { useFileHistoryStore } from '@/store/fileHistory'
 import type { OpenFile } from '@shared/types'
-import { ipcErrorMessage, writeFileChecked } from '@/utils/ipcResult'
+import { FileChangedOnDiskError, ipcErrorMessage, writeFileChecked } from '@/utils/ipcResult'
 import { confirmOverwriteIfChangedOnDisk, needsSaveLocation } from '@/utils/saveGuards'
 import { resolveMarkdownLink } from '@/utils/markdownLinks'
 import { filePathToFileUrl, parentPath, pathFromSegments } from '@/utils/pathSegments'
@@ -149,6 +150,16 @@ export default function EditorPanel() {
   useEffect(() => {
     if (lastRename) setSplitFilePath((current) => (current ? retargetPath(current, lastRename.oldPath, lastRename.newPath) : current))
   }, [lastRename])
+  // Closing the split pane's file ends the split; it stayed on with no second
+  // pane, the first one still at half width.
+  useEffect(() => {
+    if (splitMode === 'single' || !splitFilePath) return
+    // Just renamed: the effect above is moving the pane to the new path.
+    const moved = lastRename ? retargetPath(splitFilePath, lastRename.oldPath, lastRename.newPath) : splitFilePath
+    if (openFiles.some((f) => f.path === splitFilePath || f.path === moved)) return
+    setSplitMode('single')
+    setSplitFilePath(null)
+  }, [splitMode, splitFilePath, openFiles, lastRename])
 
   // Release the Monaco models of files that are no longer open.
   const openFilePathsKey = openFiles.map((f) => f.path).join('\0')
@@ -238,6 +249,7 @@ export default function EditorPanel() {
         try {
           // Rejects unless the dropped item is a folder.
           const tree = await window.api.openWorkspace(filePath)
+          if (!tree) return // A folder opened after this one is already shown.
           setRootPath(filePath)
           await useWorkspaceStore.getState().loadWorkspaceSettings(filePath)
           setFileTree(tree)
@@ -510,6 +522,7 @@ export default function EditorPanel() {
       open: openInlineEdit,
       submit: (instruction) => void handleInlineEditSubmit(instruction),
     })
+    registerEmmetWrapAction(editor, monaco)
 
     // Register Ctrl+H for find and replace (Monaco built-in)
     editor.addAction({
@@ -1203,7 +1216,9 @@ export default function EditorPanel() {
       // Save As writes the new file in the encoding of the buffer's own file
       // (UTF-16, BOM): unknown to the main process under the new name.
       const encodingFrom = targetPath !== file.path && !needsSaveLocation(file.path) ? file.path : undefined
-      await writeFileChecked(targetPath, content, `Save ${name}`, encodingFrom)
+      // Agreed to above, or in the Save As dialog's own "replace?" question.
+      const force = targetPath !== file.path || file.hasExternalChange
+      await writeFileChecked(targetPath, content, `Save ${name}`, { encodingFrom, force })
       if (targetPath !== file.path) {
         renamePath(file.path, targetPath, language)
         setSplitFilePath((current) => (current === file.path ? targetPath : current))
@@ -1215,6 +1230,8 @@ export default function EditorPanel() {
       }
       addToast({ type: 'success', message: `Saved ${name}`, duration: 1500 })
     } catch (err: unknown) {
+      // Declined in the overwrite question: no failure to report.
+      if (err instanceof FileChangedOnDiskError) return
       addToast({ type: 'error', message: `Failed to save ${name}: ${ipcErrorMessage(err)}` })
     } finally {
       setTimeout(() => setSaving(false), 800)
@@ -1548,7 +1565,8 @@ export default function EditorPanel() {
       'orion:toggle-wordwrap': () => setEditorConfig(prev => ({ ...prev, wordWrap: !prev.wordWrap })),
       'orion:font-increase': () => setEditorConfig(prev => ({ ...prev, fontSize: prev.fontSize + 1 })),
       'orion:font-decrease': () => setEditorConfig(prev => ({ ...prev, fontSize: Math.max(10, prev.fontSize - 1) })),
-      'orion:font-reset': () => setEditorConfig(prev => ({ ...prev, fontSize: 13 })),
+      // Back to the size chosen in Settings (or its default), not a fixed one.
+      'orion:font-reset': () => setEditorConfig(prev => ({ ...prev, fontSize: loadEditorConfig().fontSize })),
       'orion:format-document': () => {
         editorRef.current?.getAction('editor.action.formatDocument')?.run()
       },
@@ -2592,9 +2610,10 @@ export default function EditorPanel() {
                               scheduleAutoSave(splitFilePath, val)
                             }
                           }}
-                          onMount={(editor) => {
+                          onMount={(editor, monaco) => {
                             syncModelWithBuffer(editor)
                             splitEditorRef.current = editor
+                            registerEmmetWrapAction(editor, monaco)
                           }}
                           options={{
                             ...editorOptions,

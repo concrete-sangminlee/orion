@@ -11,7 +11,6 @@ vi.mock('./typed-ipc', () => ({
   handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler),
   listen: (channel: string, handler: (...args: unknown[]) => unknown) => listeners.set(channel, handler),
 }))
-vi.mock('../filesystem/watcher', () => ({ startWatching: () => {}, stopWatching: () => {}, recordKnownContent: () => {} }))
 
 const { registerFilesystemHandlers } = await import('./filesystem')
 const { setProjectPath } = await import('../workspace/project-path')

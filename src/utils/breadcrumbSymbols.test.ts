@@ -32,7 +32,6 @@ describe('extractBreadcrumbSymbols', () => {
       ['constructor', 'method', 5],
       ['render', 'method', 6],
       ['inner', 'function', 7],
-      ['helper', 'method', 8],
       ['save', 'method', 10],
       ['Props', 'interface', 12],
       ['Id', 'type', 13],
@@ -48,9 +47,34 @@ describe('extractBreadcrumbSymbols', () => {
     const syms = extractBreadcrumbSymbols(SAMPLE, 'typescript')
     const widget = syms.find(s => s.name === 'Widget')!
     expect(widget.children.map(s => s.name)).toEqual(['constructor', 'render', 'save'])
-    expect(syms.find(s => s.name === 'render')!.children.map(s => s.name)).toEqual(['inner', 'helper'])
+    expect(syms.find(s => s.name === 'render')!.children.map(s => s.name)).toEqual(['inner'])
     expect(syms.find(s => s.name === 'Props')!.parent).toBeNull()
     for (const s of syms) for (const c of s.children) expect(c.parent).toBe(s)
+  })
+
+  it('tells method definitions from calls', () => {
+    const syms = extractBreadcrumbSymbols([
+      'class Store {',
+      '  load(',
+      '    path: string,',
+      '    ...rest: string[]',
+      '  ): void {',
+      '    setCount(1)',
+      '    useEffect(() => {',
+      '      run()',
+      '    }, [])',
+      '    const after = 1',
+      '  }',
+      "  save(sep = ')') {}",
+      '  abstract size(): number',
+      '  allman()',
+      '  {',
+      '  }',
+      '}',
+    ].join('\n'), 'typescript')
+    expect(syms.map(s => s.name)).toEqual(['Store', 'load', 'save', 'size', 'allman'])
+    // Was "Store > load > useEffect".
+    expect(findSymbolChainAtLine(syms, 10).map(s => s.name)).toEqual(['Store', 'load'])
   })
 
   it('picks up python defs and classes', () => {
@@ -75,7 +99,7 @@ describe('findSymbolChainAtLine', () => {
   it('returns the symbol whose range covers the line', () => {
     const syms = extractBreadcrumbSymbols(SAMPLE, 'typescript')
     expect(findSymbolChainAtLine(syms, 2).map(s => s.name)).toEqual(['top'])
-    expect(findSymbolChainAtLine(syms, 8).map(s => s.name)).toEqual(['Widget', 'render', 'helper'])
+    expect(findSymbolChainAtLine(syms, 8).map(s => s.name)).toEqual(['Widget', 'render', 'inner'])
     expect(findSymbolChainAtLine(syms, 10).map(s => s.name)).toEqual(['Widget', 'save'])
     expect(findSymbolChainAtLine([], 1)).toEqual([])
   })

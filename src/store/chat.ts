@@ -32,6 +32,8 @@ export interface TurnRequest {
   text: string
   /** What the model receives for this turn when it differs from `text` (attached file contents). */
   prompt?: string
+  /** Files sent ahead of the question. Asking the question again (regenerate, edit) sends them again. */
+  attachments?: string
   /** Extra system instructions for this turn only (active-file context, custom instructions). */
   systemPrompt?: string
   /** Regenerate / edit: drop this message and everything after it before asking again. */
@@ -79,6 +81,9 @@ function syncToHistory(messages: ChatMessage[], conversationId?: string) {
 /** How often a streaming reply is copied into the saved history. */
 export const STREAM_SYNC_INTERVAL_MS = 1000
 
+/** How many questions keep their attached files for asking again. */
+const MAX_SENT_INPUTS = 20
+
 const MODEL_KEY = 'orion-chat-model'
 
 function loadModel(): string {
@@ -102,6 +107,15 @@ export const useChatStore = create<ChatStore>((set, get) => {
     const pending = deferred
     deferred = null
     if (pending?.conversationId) syncToHistory(pending.messages, pending.conversationId)
+  }
+
+  // What the model received for a question beyond its visible text, by message
+  // id. Kept in memory only: file contents would fill the saved history's quota.
+  const sentInputs = new Map<string, Pick<TurnRequest, 'text' | 'prompt' | 'attachments'>>()
+  const rememberInput = (id: string, input: Pick<TurnRequest, 'text' | 'prompt' | 'attachments'>) => {
+    if (input.prompt === undefined && !input.attachments) return
+    sentInputs.set(id, input)
+    if (sentInputs.size > MAX_SENT_INPUTS) sentInputs.delete(sentInputs.keys().next().value!)
   }
 
   const setMessages = (messages: ChatMessage[], { deferSync = false } = {}) => {
@@ -154,7 +168,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
       set({ messages })
     },
 
-    sendTurn: ({ text, prompt, systemPrompt, replaceFrom }) => {
+    sendTurn: ({ text, prompt, attachments, systemPrompt, replaceFrom }) => {
       const { pendingTurn, messages, selectedModel } = get()
       if (pendingTurn || !text.trim() || !window.api) return false
 
@@ -163,10 +177,16 @@ export const useChatStore = create<ChatStore>((set, get) => {
         const index = messages.findIndex((m) => m.id === replaceFrom)
         if (index === -1) return false
         earlier = messages.slice(0, index)
+        const original = sentInputs.get(replaceFrom)
+        attachments ??= original?.attachments
+        // The original prompt words the original question, so only that question reuses it.
+        if (original?.text === text) prompt ??= original.prompt
       }
 
       const requestId = crypto.randomUUID()
-      const updated: ChatMessage[] = [...earlier, { id: crypto.randomUUID(), role: 'user', content: text, timestamp: Date.now() }]
+      const questionId = crypto.randomUUID()
+      rememberInput(questionId, { text, prompt, attachments })
+      const updated: ChatMessage[] = [...earlier, { id: questionId, role: 'user', content: text, timestamp: Date.now() }]
       set({ pendingTurn: { requestId, replyId: null } })
       // Saving through setMessages settles an earlier reply's pending save first,
       // so that save cannot later overwrite this question in the history.
@@ -174,7 +194,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
       window.api.omoSend({
         type: 'chat',
         payload: {
-          message: prompt ?? text,
+          message: attachments ? `${attachments}\n\nUser question: ${prompt ?? text}` : prompt ?? text,
           model: selectedModel,
           requestId,
           history: toProviderHistory(earlier),

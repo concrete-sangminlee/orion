@@ -21,6 +21,15 @@ const IGNORED_SEGMENTS = new Set([
   '__pycache__',
 ])
 
+/** Names of the temporary files a save writes beside the file it replaces (see writeFileBytes). */
+export const SAVE_TEMP_PREFIX = '.orion-save-'
+export const SAVE_TEMP_SUFFIX = '.tmp'
+
+/** Such a file lives for a moment only: it is neither watched nor listed. */
+export function isSaveTempFile(name: string): boolean {
+  return name.startsWith(SAVE_TEMP_PREFIX) && name.endsWith(SAVE_TEMP_SUFFIX)
+}
+
 /**
  * Whether the workspace watcher should skip `candidate`.
  *
@@ -32,7 +41,7 @@ const IGNORED_SEGMENTS = new Set([
 export function isIgnoredWatchPath(root: string, candidate: string): boolean {
   const relative = path.relative(root, candidate)
   if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return false
-  return relative.split(/[\\/]+/).some((segment) => IGNORED_SEGMENTS.has(segment))
+  return relative.split(/[\\/]+/).some((segment) => IGNORED_SEGMENTS.has(segment) || isSaveTempFile(segment))
 }
 
 function digest(content: string | Buffer): string {
@@ -74,6 +83,11 @@ export class OwnWriteTracker {
     if (expected === digest(currentContent)) return true
     this.written.delete(key)
     return false
+  }
+
+  /** Whether the app has read or written this file and nothing else was seen in it since. */
+  has(filePath: string): boolean {
+    return this.written.has(this.key(filePath))
   }
 
   forget(filePath: string): void {

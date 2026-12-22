@@ -38,7 +38,7 @@ function ollamaServes(models: string[] | null) {
   })
 }
 
-import { sendToOmo, setApiKeys, startOmo, stopOmo } from './bridge'
+import { abortAllTurns, sendToOmo, setApiKeys, startOmo, stopOmo } from './bridge'
 import { DEFAULT_PRIVACY_SETTINGS, createPrivacyGate, setPrivacyGate } from '../privacy/gate'
 
 const MODEL = 'Claude Opus 5.5'
@@ -154,6 +154,23 @@ describe('sendToOmo', () => {
     expect(first.aborted).toBe(true)
   })
 
+  it('aborts every turn silently when its page is gone', async () => {
+    const signals: AbortSignal[] = []
+    sdk.anthropicStream.mockImplementation((req: unknown, opts: { signal: AbortSignal }) => {
+      signals.push(opts.signal)
+      return hangingStream(req, opts)
+    })
+    chat('one', { requestId: 'a' })
+    chat('two', { requestId: 'b' })
+    await vi.waitFor(() => expect(signals).toHaveLength(2))
+    abortAllTurns()
+    await sleep(10)
+    expect(signals.every((signal) => signal.aborted)).toBe(true)
+    expect(sdk.anthropicCreate).not.toHaveBeenCalled()
+    expect(of('chat-response')).toEqual([])
+    expect((of('agent-status').at(-1)!.payload as { agents: Array<{ status: string }> }).agents[0].status).toBe('idle')
+  })
+
   it('falls back to non-streaming after a stream error', async () => {
     sdk.anthropicStream.mockReturnValue({
       on() { return this },
@@ -242,7 +259,7 @@ describe('sendToOmo', () => {
     setApiKeys({})
     ollamaServes(['qwen2.5-coder:7b'])
     sdk.openaiCreate.mockResolvedValue((async function* () {
-      yield { choices: [{ delta: { content: '로컬 답변' } }] }
+      yield { choices: [{ delta: { content: '로컬 답변' }, finish_reason: 'stop' }] }
     })())
 
     sendToOmo({ type: 'chat', payload: { message: 'hi', model: 'Ollama', requestId: 'o' } })

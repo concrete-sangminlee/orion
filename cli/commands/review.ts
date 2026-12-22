@@ -9,6 +9,7 @@ import { askAI } from '../ai-client.js';
 import {
   colors,
   printDivider,
+  printError,
   printInfo,
   printWarning,
   startSpinner,
@@ -21,7 +22,7 @@ import {
   printFileInfo,
   printCommandError,
 } from '../shared.js';
-import { readStdin } from '../stdin.js';
+import { readStdinResult } from '../stdin.js';
 import { commandHeader, severityBadge, palette } from '../ui.js';
 
 const REVIEW_SYSTEM_PROMPT = `You are Orion, an expert code reviewer. Analyze the provided code and give a thorough review.
@@ -205,8 +206,8 @@ async function reviewStdinContent(content: string): Promise<void> {
 }
 
 export async function reviewCommand(filePath?: string): Promise<void> {
-  // Check for piped stdin data
-  const stdinData = await readStdin();
+  // Check for piped stdin data (a named file does not need it)
+  const stdin = filePath ? null : await readStdinResult();
 
   if (filePath) {
     const file = readAndValidateFile(filePath);
@@ -216,12 +217,24 @@ export async function reviewCommand(filePath?: string): Promise<void> {
       ['Language', `${file.language} \u00B7 ${file.lineCount} lines`],
     ]));
     await reviewSingleFile(filePath);
-  } else if (stdinData) {
+  } else if (stdin?.text) {
     console.log(commandHeader('Orion Code Review', [
       ['Source', 'piped input'],
-      ['Lines', String(stdinData.split('\n').length)],
+      ['Lines', String(stdin.text.split('\n').length)],
     ]));
-    await reviewStdinContent(stdinData);
+    await reviewStdinContent(stdin.text);
+  } else if (stdin?.timedOut) {
+    // The input was meant to be reviewed: do not send other files instead.
+    console.log(commandHeader('Orion Code Review'));
+    printError('stdin was open but sent nothing, so there is nothing to review.');
+    printInfo(`To review the current directory from a script, run ${colors.command('orion review < /dev/null')}.`);
+    console.log();
+    process.exitCode = 1;
+  } else if (stdin?.piped) {
+    // `git diff | orion review` without changes
+    console.log(commandHeader('Orion Code Review'));
+    printWarning('The piped input was empty. Nothing to review.');
+    console.log();
   } else {
     console.log(commandHeader('Orion Code Review'));
     printInfo('Scanning current directory for files to review...');

@@ -1,8 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import * as fs from 'fs';
 import { Readable } from 'stream';
 
+vi.mock('fs', async (importOriginal) => ({ ...(await importOriginal<typeof import('fs')>()), fstatSync: vi.fn() }));
+
 // The real readStdin, given a stream instead of process.stdin.
-import { readStdin } from '../stdin.js';
+import { readStdin, readStdinResult } from '../stdin.js';
 
 function createMockStdin(data: string | null, isTTY: boolean): {
   isTTY: boolean;
@@ -160,5 +163,54 @@ describe('readStdin on a pipe that stays open and silent', () => {
     expect(result).toBeNull();
     expect(silent.listenerCount('data')).toBe(0);
     expect(silent.isPaused()).toBe(true);
+  });
+});
+
+describe('readStdinResult', () => {
+  /** A stream whose fd has the given type, as `input.fd` of a real stdin has. */
+  function withFd(kind: 'pipe' | 'file') {
+    vi.mocked(fs.fstatSync).mockReturnValue({ isFIFO: () => kind === 'pipe', isFile: () => kind === 'file' } as fs.Stats);
+    return Object.assign(new Readable({ read() {} }), { isTTY: false, fd: 0 });
+  }
+  let stderr: string;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    stderr = '';
+    vi.spyOn(process.stderr, 'write').mockImplementation((text) => { stderr += text; return true; });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('waits for a pipe whose producer is slow to start', async () => {
+    const input = withFd('pipe');
+    const result = readStdinResult(input);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(stderr).toContain('Waiting');
+    input.push('late');
+    await vi.advanceTimersByTimeAsync(60_000);
+    input.push(' diff');
+    input.push(null);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toEqual({ text: 'late diff', timedOut: false, piped: true });
+  });
+
+  it('gives up on a silent pipe with a warning, so CI cannot hang', async () => {
+    const result = readStdinResult(withFd('pipe'));
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(await result).toEqual({ text: null, timedOut: true, piped: true });
+    expect(stderr).toContain('No input arrived');
+  });
+
+  it('waits for the end of a redirected file', async () => {
+    const input = withFd('file');
+    const result = readStdinResult(input);
+    await vi.advanceTimersByTimeAsync(120_000);
+    input.push('content');
+    input.push(null);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toEqual({ text: 'content', timedOut: false, piped: true });
   });
 });

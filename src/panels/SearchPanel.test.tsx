@@ -161,6 +161,93 @@ describe('Replace in Files', () => {
   })
 })
 
+describe('Replace after the search inputs changed', () => {
+  const pressEnterIn = (placeholder: string, init = {}) => act(async () => {
+    fireEvent.keyDown(screen.getByPlaceholderText(placeholder), { key: 'Enter', ...init })
+  })
+
+  it('does not replace the previous query, but lists the new one to replace', async () => {
+    disk = { '/w/a.ts': 'foo\nbar\n' }
+    await searchFor('foo')
+    fireEvent.click(screen.getByTitle('Show Replace'))
+    fireEvent.change(screen.getByPlaceholderText('Replace...'), { target: { value: 'new' } })
+    // Enter in Replace before the search typing schedules has run.
+    searchResult = listOnDisk('bar')
+    fireEvent.change(screen.getByPlaceholderText('Search in files...'), { target: { value: 'bar' } })
+    await pressEnterIn('Replace...')
+
+    expect(api.writeFile).not.toHaveBeenCalled()
+    expect(lastToast()).toMatchObject({ type: 'warning', message: expect.stringContaining('the search changed') })
+
+    await pressEnterIn('Replace...')
+    expect(disk['/w/a.ts']).toBe('foo\nnew\n')
+  })
+
+  it('does not replace while the search for the current inputs is still running', async () => {
+    disk = { '/w/a.ts': 'foo\nbar\n' }
+    await searchFor('foo')
+    fireEvent.click(screen.getByTitle('Show Replace'))
+    let answer: (r: FileSearchResult) => void = () => {}
+    api.searchFiles.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
+    fireEvent.change(screen.getByPlaceholderText('Search in files...'), { target: { value: 'bar' } })
+    await pressEnterIn('Search in files...')
+    await pressEnterIn('Replace...')
+
+    expect(api.writeFile).not.toHaveBeenCalled()
+    await act(async () => { answer(listOnDisk('bar')) })
+  })
+
+  it('searches again when an option is toggled, so the list matches it', async () => {
+    disk = { '/w/a.ts': 'foo\n' }
+    await searchFor('foo')
+    api.searchFiles.mockClear()
+    await act(async () => {
+      fireEvent.click(screen.getByTitle(/Match Whole Word/))
+    })
+    expect(api.searchFiles).toHaveBeenCalledWith('/w', 'foo', expect.objectContaining({ wholeWord: true }))
+  })
+
+  it('does not replace after a file filter was typed but not searched', async () => {
+    disk = { '/w/a.ts': 'foo\n' }
+    await searchFor('foo')
+    fireEvent.click(screen.getByTitle(/Show Filters/))
+    fireEvent.change(screen.getByPlaceholderText(/files to exclude/), { target: { value: 'a.ts' } })
+    await replaceAllWith('bar')
+    expect(api.writeFile).not.toHaveBeenCalled()
+  })
+
+  it('ignores the Enter that ends an IME composition', async () => {
+    disk = { '/w/a.ts': 'foo\n' }
+    await searchFor('foo')
+    api.searchFiles.mockClear()
+    fireEvent.click(screen.getByTitle('Show Replace'))
+    await pressEnterIn('Replace...', { isComposing: true })
+    await pressEnterIn('Search in files...', { isComposing: true })
+    expect(api.writeFile).not.toHaveBeenCalled()
+    expect(api.searchFiles).not.toHaveBeenCalled()
+  })
+})
+
+describe('Highlighting listed lines', () => {
+  it('shows a line once when the pattern has groups, and previews the real replacement', async () => {
+    disk = { '/w/a.ts': 'x foobar y\n' }
+    fireEvent.click(screen.getByTitle(/Use Regular Expression/))
+    searchResult = listOnDisk('foobar')
+    const input = screen.getByPlaceholderText('Search in files...')
+    fireEvent.change(input, { target: { value: '(?<=x )(foo)(bar)' } })
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+
+    const row = screen.getByText('foobar').parentElement!
+    // The row starts with its line number.
+    expect(row.textContent).toBe('1x foobar y')
+
+    fireEvent.click(screen.getByTitle('Show Replace'))
+    fireEvent.change(screen.getByPlaceholderText('Replace...'), { target: { value: '$2-$1' } })
+    fireEvent.click(screen.getByTitle('Preview Replacements'))
+    expect(screen.getByText('foobar').nextElementSibling?.textContent).toBe('bar-foo')
+  })
+})
+
 describe('Undo Last Replace', () => {
   it('restores a file that still holds what the replace wrote', async () => {
     disk = { '/w/a.ts': 'foo\n' }

@@ -363,7 +363,7 @@ function displayScanResults(results: SecurityScanResult[]): void {
   }
 
   // Sort by severity
-  results.sort((a, b) => (SEVERITY_ORDER[a.severity] || 4) - (SEVERITY_ORDER[b.severity] || 4));
+  results.sort((a, b) => (SEVERITY_ORDER[a.severity] ?? 4) - (SEVERITY_ORDER[b.severity] ?? 4));
 
   // Summary counts
   const counts: Record<string, number> = {};

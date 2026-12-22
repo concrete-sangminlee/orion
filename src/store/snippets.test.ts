@@ -108,6 +108,20 @@ describe('importVSCodeSnippets', () => {
       { prefix: 'print', language: 'python' },
     ])
   })
+
+  it('files a snippet under every language of its scope, once each', () => {
+    const importScope = (scope: string) => {
+      useSnippetStore.setState({ userSnippets: [] })
+      useSnippetStore.getState().importVSCodeSnippets({ Log: { prefix: 'scoped', body: 'x', scope } })
+      return useSnippetStore.getState().userSnippets.map((s) => s.language)
+    }
+    expect(importScope('html, css,go')).toEqual(['html', 'css', 'go'])
+    expect(importScope('css,scss,less')).toEqual(['css'])
+    expect(importScope(' , ')).toEqual(['global'])
+    // TypeScript files are offered JavaScript snippets: a copy of its own would show twice.
+    expect(importScope('javascript,javascriptreact,typescript,typescriptreact')).toEqual(['javascript'])
+    expect(useSnippetStore.getState().getSnippetsForLanguage('typescript').filter((s) => s.prefix === 'scoped')).toHaveLength(1)
+  })
 })
 
 describe('stored user snippets', () => {

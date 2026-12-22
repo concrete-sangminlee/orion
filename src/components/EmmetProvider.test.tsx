@@ -7,19 +7,13 @@
 import { cleanup, render } from '@testing-library/react'
 import type { Monaco } from '@monaco-editor/react'
 import type { languages } from 'monaco-editor'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import EmmetProvider from './EmmetProvider'
 
-interface FakeAction {
-  run: (editor: unknown) => void
-}
-
 let providers: Map<string, languages.CompletionItemProvider>
-let actions: FakeAction[]
 
 function fakeMonaco(): Monaco {
   providers = new Map()
-  actions = []
   return {
     languages: {
       CompletionItemKind: { Snippet: 27 },
@@ -28,35 +22,26 @@ function fakeMonaco(): Monaco {
         return { dispose() {} }
       },
     },
-    editor: {
-      CompletionItemInsertTextRule: { InsertAsSnippet: 4 },
-      // Hands the wrap action to a fake editor right away.
-      onDidCreateEditor: (listener: (editor: unknown) => void) => {
-        listener({ addAction: (action: FakeAction) => { actions.push(action); return { dispose() {} } } })
-        return { dispose() {} }
-      },
-    },
-    KeyMod: { Shift: 0, Alt: 0 },
-    KeyCode: { KeyA: 0 },
+    editor: { CompletionItemInsertTextRule: { InsertAsSnippet: 4 } },
   } as unknown as Monaco
 }
 
-function model(path: string, language: string, line: string) {
+function model(path: string, language: string, text: string) {
   return {
     uri: { path },
     getLanguageId: () => language,
-    getLineContent: () => line,
-    getValueInRange: () => line,
+    getLineContent: (n: number) => text.split('\n')[n - 1],
   }
 }
 
-/** The Emmet completions offered after typing `line` at the end of a line of `path`. */
-function expansions(path: string, language: string, line: string): string[] {
+/** The Emmet completions offered after typing `text` at the end of a file `path`. */
+function expansions(path: string, language: string, text: string): string[] {
   const provider = providers.get(language)
   if (!provider) throw new Error(`no Emmet provider for ${language}`)
+  const lines = text.split('\n')
   const result = provider.provideCompletionItems(
-    model(path, language, line) as never,
-    { lineNumber: 1, column: line.length + 1 } as never,
+    model(path, language, text) as never,
+    { lineNumber: lines.length, column: lines[lines.length - 1].length + 1 } as never,
     {} as never,
     {} as never,
   ) as languages.CompletionList
@@ -91,21 +76,34 @@ describe('EmmetProvider', () => {
     expect([...providers.keys()]).not.toContain('javascriptreact')
   })
 
-  it('wraps a selection in a .tsx file with className', () => {
-    const executeEdits = vi.fn()
-    const editor = {
-      getSelection: () => ({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 6 }),
-      getModel: () => model('/w/src/App.tsx', 'typescript', 'Hello'),
-      executeEdits,
-      focus: () => {},
-    }
-    expect(actions).toHaveLength(1)
-    actions[0].run(editor)
+  describe('in script code', () => {
+    // Whole-tag completions like <a> for "a" are fine; markup for the expression is not.
+    const markup = (path: string, line: string) => expansions(path, 'typescript', line).filter((text) => /^<.*>/.test(text))
 
-    const input = document.querySelector('input')!
-    input.value = 'div.box'
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    it.each(['a+b', 'i*2', 'a^b', 'a>b', 'a(b)', 'const n = i*2', 'data[i]', 'user.name', 'user#id', '`${a+b'])('offers no markup for %s', (line) => {
+      expect(markup('/w/src/sum.ts', line)).toEqual([])
+      expect(markup('/w/src/App.tsx', line)).toEqual([])
+    })
 
-    expect(executeEdits).toHaveBeenCalledWith('emmet-wrap', [expect.objectContaining({ text: expect.stringContaining('className="box"') })])
+    it('still expands in strings, template literals and JSX text', () => {
+      expect(markup('/w/src/sum.ts', "el.innerHTML = 'li*2")).toContain('<li>$1</li>\n<li>$2</li>')
+      expect(markup('/w/src/sum.ts', '`\nli*2')).toContain('<li>$1</li>\n<li>$2</li>')
+      expect(markup('/w/src/App.tsx', 'return (\n  <ul>\n    li*2')).toContain('<li>$1</li>\n<li>$2</li>')
+      expect(markup('/w/src/App.tsx', 'items.map((i) =>\n  i*2')).toEqual([])
+    })
+
+    it('still expands nesting that no expression looks like', () => {
+      expect(markup('/w/src/App.tsx', 'return ul>li.item')).toContain('<ul>\n\t<li className="item">$1</li>\n</ul>')
+    })
+  })
+
+  it('climbs one level for each ^', () => {
+    expect(expansions('/w/index.html', 'html', 'div>ul>li^p')).toContain('<div>\n\t<ul>\n\t\t<li>$1</li>\n\t</ul>\n\t<p>$2</p>\n</div>')
+    expect(expansions('/w/index.html', 'html', 'div>ul>li^^p')).toContain('<div>\n\t<ul>\n\t\t<li>$1</li>\n\t</ul>\n</div>\n<p>$2</p>')
+  })
+
+  it('numbers classes and ids with $, padded by repeating it', () => {
+    expect(expansions('/w/index.html', 'html', 'li.item$*2')).toContain('<li class="item1">$1</li>\n<li class="item2">$2</li>')
+    expect(expansions('/w/index.html', 'html', 'ul>li#n$$*2')).toContain('<ul>\n\t<li id="n01">$1</li>\n\t<li id="n02">$2</li>\n</ul>')
   })
 })

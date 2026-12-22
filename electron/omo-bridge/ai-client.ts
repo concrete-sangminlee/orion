@@ -1,6 +1,7 @@
 import type Anthropic from '@anthropic-ai/sdk'
 import type { OmoEvent } from './protocol'
 import type { AiFeature } from '../../shared/privacy'
+import { INTERRUPTED_NOTICE, TRUNCATED_NOTICE } from '../../shared/markdown-fences'
 import { ollamaRoot } from '../ai/ollama-host'
 import { getPrivacyGate } from '../privacy/gate'
 
@@ -96,10 +97,25 @@ const COMPAT_MAX_TOKENS = 4096
 
 type OnChunk = (text: string) => void
 
-/** A provider's reply, and whether it stopped at the output cap (so it is cut off). */
+/** A provider's reply, and why its end is missing, if it is. */
 interface ProviderReply {
   text: string
-  truncated: boolean
+  cutOff: CutOff | null
+}
+
+/** `limit`: stopped at the output cap. `interrupted`: broke off, or was stopped by a content filter. */
+type CutOff = 'limit' | 'interrupted'
+
+function anthropicCutOff(stopReason: string | null | undefined): CutOff | null {
+  if (stopReason === 'max_tokens' || stopReason === 'model_context_window_exceeded') return 'limit'
+  // Null: the stream ended before Claude said why it stopped.
+  return stopReason === null || stopReason === 'refusal' ? 'interrupted' : null
+}
+
+function openAICutOff(finishReason: string | null | undefined): CutOff | null {
+  // Ollama's OpenAI-compatible endpoint also reports its num_predict cap as 'length'.
+  if (finishReason === 'length') return 'limit'
+  return finishReason === 'content_filter' ? 'interrupted' : null
 }
 
 export interface CallOptions {
@@ -136,7 +152,7 @@ async function callAnthropic(config: AIConfig, messages: ChatMessage[], handler:
     const response = await client.messages.create(request, { signal })
     return {
       text: response.content.map(b => (b.type === 'text' ? b.text : '')).join(''),
-      truncated: response.stop_reason === 'max_tokens',
+      cutOff: anthropicCutOff(response.stop_reason),
     }
   }
 
@@ -150,7 +166,7 @@ async function callAnthropic(config: AIConfig, messages: ChatMessage[], handler:
   })
 
   const final = await stream.finalMessage()
-  return { text: fullText, truncated: final.stop_reason === 'max_tokens' }
+  return { text: fullText, cutOff: anthropicCutOff(final.stop_reason) }
 }
 
 function outputTokenLimit(config: AIConfig): { max_tokens?: number; max_completion_tokens?: number } {
@@ -175,18 +191,17 @@ async function callOpenAICompat(config: AIConfig, messages: ChatMessage[], handl
     log(handler, `Calling ${label}...`, 'action')
     const response = await client.chat.completions.create(request, { signal })
     const choice = response.choices[0]
-    // Ollama's OpenAI-compatible endpoint also reports its num_predict cap as 'length'.
-    return { text: choice?.message?.content || '', truncated: choice?.finish_reason === 'length' }
+    return { text: choice?.message?.content || '', cutOff: openAICutOff(choice?.finish_reason) }
   }
 
   log(handler, `Calling ${label} (streaming)...`, 'action')
   const stream = await client.chat.completions.create({ ...request, stream: true }, { signal })
 
   let fullText = ''
-  let truncated = false
+  let finishReason: string | null = null
   for await (const chunk of stream) {
     const choice = chunk.choices[0]
-    if (choice?.finish_reason === 'length') truncated = true
+    if (choice?.finish_reason) finishReason = choice.finish_reason
     const text = choice?.delta?.content || ''
     if (text) {
       fullText += text
@@ -194,7 +209,9 @@ async function callOpenAICompat(config: AIConfig, messages: ChatMessage[], handl
     }
   }
 
-  return { text: fullText, truncated }
+  // A server or proxy that closes the connection early ends the stream without
+  // an error; only the missing finish reason tells the reply is not whole.
+  return { text: fullText, cutOff: finishReason === null ? 'interrupted' : openAICutOff(finishReason) }
 }
 
 // Check if Ollama is running
@@ -411,20 +428,20 @@ async function runCall(
 }
 
 /** The reply as the chat shows it: an empty OpenAI-compatible completion reads as a notice. */
-export const TRUNCATED_NOTICE = '\n\n_(응답이 모델의 출력 한도에 도달해 여기서 잘렸습니다.)_'
 export const EXHAUSTED_NOTICE = '_(모델이 출력 한도를 모두 추론에 써서 답변을 내지 못했습니다.)_'
 
 /**
  * The reply as the chat shows it: an empty OpenAI-compatible completion reads
- * as a notice, and a reply cut off at the output cap says so.
+ * as a notice, and a reply whose end is missing says so.
  */
 function chatReply(result: CallResult | null): { content: string; model: string } | null {
   if (!result) return null
   const { config, reply } = result
-  if (reply.truncated) {
+  if (reply.cutOff === 'limit') {
     const content = reply.text ? reply.text + TRUNCATED_NOTICE : EXHAUSTED_NOTICE
     return { content, model: config.model }
   }
+  if (reply.cutOff === 'interrupted' && reply.text) return { content: reply.text + INTERRUPTED_NOTICE, model: config.model }
   const content = reply.text || (config.provider === 'anthropic' ? '' : 'No response generated.')
   return { content, model: config.model }
 }
@@ -453,14 +470,14 @@ export async function callAIStreaming(
 export interface AICompletion {
   /** The reply exactly as the model sent it: '' when it sent nothing. */
   content: string
-  /** The reply stopped at the output cap, so its end is missing. */
+  /** The reply stopped at the output cap or broke off, so its end is missing. */
   truncated: boolean
 }
 
 /**
  * One request whose reply is used as data, not shown in the chat (inline
  * edit): an empty reply stays empty instead of becoming the chat's notice,
- * and a reply cut off at the output cap says so.
+ * and a reply whose end is missing says so.
  */
 export async function completeAI(
   selectedModel: string,
@@ -470,7 +487,7 @@ export async function completeAI(
   options?: CallOptions,
 ): Promise<AICompletion | null> {
   const result = await runCall(selectedModel, message, apiKeys, handler, undefined, options)
-  return result && { content: result.reply.text, truncated: result.reply.truncated }
+  return result && { content: result.reply.text, truncated: result.reply.cutOff !== null }
 }
 
 export function hasApiKey(selectedModel: string, apiKeys: Record<string, string>): boolean {

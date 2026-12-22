@@ -185,8 +185,8 @@ export async function summarizeCommand(
   target?: string,
   options: SummarizeCommandOptions = {}
 ): Promise<void> {
-  // Check for piped stdin data
-  const stdinData = await readStdin();
+  // Check for piped stdin data (a named target does not need it)
+  const stdinData = target ? null : await readStdin();
 
   let userMessage: string;
   let systemPrompt: string;

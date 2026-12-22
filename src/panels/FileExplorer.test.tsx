@@ -65,6 +65,21 @@ describe('FileExplorer rename and delete of a compact folder row', () => {
     expect(api.renameFile).toHaveBeenCalledWith('/w/src/components', '/w/src/ui')
   })
 
+  it('does not submit the name on the Enter that ends an IME composition', async () => {
+    render(<FileExplorer />)
+    openMenu('src/components', 'Rename')
+    const input = screen.getByDisplayValue('components')
+    fireEvent.change(input, { target: { value: '화면' } })
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    })
+    expect(api.renameFile).not.toHaveBeenCalled()
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter' })
+    })
+    expect(api.renameFile).toHaveBeenCalledWith('/w/src/components', '/w/src/화면')
+  })
+
   it('refuses a name with a path separator instead of moving the folder', async () => {
     render(<FileExplorer />)
     openMenu('src/components', 'Rename')
@@ -306,5 +321,31 @@ describe('FileExplorer keyboard and tree semantics', () => {
     fireEvent.click(header)
     expect(header.getAttribute('aria-expanded')).toBe('false')
     expect(screen.queryByText('b.ts')).toBeNull()
+  })
+})
+
+describe('FileExplorer delete when the trash is not available', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  const deleteNotes = async () => {
+    api.trashItem.mockResolvedValue({ success: false, trashFailed: true, error: 'no trash' })
+    api.deleteFile = vi.fn().mockResolvedValue({ success: true })
+    render(<FileExplorer />)
+    openMenu('notes.txt', 'Delete')
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete' })) })
+  }
+
+  it('deletes permanently only after asking', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await deleteNotes()
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('permanently'))
+    expect(api.deleteFile).toHaveBeenCalledWith('/w/notes.txt')
+  })
+
+  it('keeps the item when declined', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await deleteNotes()
+    expect(api.deleteFile).not.toHaveBeenCalled()
+    expect(useToastStore.getState().toasts).toEqual([])
   })
 })

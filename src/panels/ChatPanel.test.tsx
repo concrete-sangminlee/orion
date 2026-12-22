@@ -4,11 +4,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OmoBridgeMessage } from '@shared/ipc-contract'
-import ChatPanel, { openCodeInNewTab, renderMarkdown } from './ChatPanel'
+import { TRUNCATED_NOTICE } from '@shared/markdown-fences'
+import ChatPanel, { ATTACHED_FILE_MAX_CHARS, openCodeInNewTab, renderMarkdown } from './ChatPanel'
 import { useChatStore } from '@/store/chat'
 import { useChatHistoryStore } from '@/store/chatHistory'
 import { useEditorStore } from '@/store/editor'
 import { useToastStore } from '@/store/toast'
+import * as editorCommands from '@/commands/editor'
 
 const markup = (text: string) => renderToStaticMarkup(<>{renderMarkdown(text)}</>)
 
@@ -145,6 +147,49 @@ describe('ChatPanel', () => {
     expect(sentChats()[0].payload.message).toBe('[File: notes.md]\n```\n# design notes\n```\n\nUser question: summarize')
   })
 
+  it('sends a long attachment nearly whole, says when it is cut, and sends it again on Regenerate', async () => {
+    openFileDialog.mockResolvedValue(['/x/long.txt'])
+    const content = 'a'.repeat(ATTACHED_FILE_MAX_CHARS) + 'TAIL'
+    readFile.mockResolvedValue({ content, language: 'plaintext' })
+    render(<ChatPanel />)
+    fireEvent.click(screen.getByTitle('Attach file'))
+    await waitFor(() => expect(screen.getByText('long.txt')).toBeTruthy())
+    type('summarize')
+    pressEnter()
+
+    const { message, requestId } = sentChats()[0].payload
+    expect(message).toContain('a'.repeat(ATTACHED_FILE_MAX_CHARS))
+    expect(message).toContain(`first ${ATTACHED_FILE_MAX_CHARS} of ${content.length} characters`)
+    expect(message).not.toContain('TAIL')
+    expect(toastMessages().join()).toContain('long.txt is long')
+
+    act(() => useChatStore.getState().finishReply(requestId as string, { content: 'ok' }))
+    fireEvent.click(screen.getByTitle(/Regenerate/))
+    expect(sentChats()[1].payload.message).toBe(message)
+  })
+
+  it('sends what is selected in the editor with the question', () => {
+    const selection = { isEmpty: () => false, positionLineNumber: 1 }
+    const spy = vi.spyOn(editorCommands, 'activeCodeEditor').mockReturnValue({
+      getSelection: () => selection,
+      getModel: () => ({ getValueInRange: () => 'answer = 42' }),
+    } as unknown as ReturnType<typeof editorCommands.activeCodeEditor>)
+    render(<ChatPanel />)
+    type('/fix this')
+    pressEnter()
+    expect(sentChats()[0].payload.systemPrompt).toContain('Current selection:\n```typescript\nanswer = 42\n```')
+    spy.mockRestore()
+  })
+
+  it('leaves Enter to the input method while a syllable is being composed', () => {
+    render(<ChatPanel />)
+    type('고쳐줘')
+    fireEvent.keyDown(input(), { key: 'Enter', isComposing: true })
+    expect(sentChats()).toHaveLength(0)
+    pressEnter()
+    expect(sentChats()).toHaveLength(1)
+  })
+
   it('reports a file picker that fails instead of leaving an unhandled rejection', async () => {
     openFileDialog.mockRejectedValue(new Error("Error invoking remote method 'fs:open-file-dialog': Error: no window"))
     render(<ChatPanel />)
@@ -222,9 +267,25 @@ describe('ChatPanel', () => {
   describe('Apply on a code block', () => {
     const writeFile = vi.fn()
     const reply = '```ts\nexport const answer = 43\n```'
+    const applyButton = () => screen.getByText('Apply').closest('button')!
 
-    async function applyReply() {
-      useChatStore.setState({ messages: [{ id: 'm1', role: 'assistant', content: reply, timestamp: 1 }] })
+    it('keeps the line endings of the file', async () => {
+      useEditorStore.setState({ openFiles: [{ ...useEditorStore.getState().openFiles[0], content: 'a\r\nb\r\n' }] })
+      useChatStore.setState({ messages: [] })
+      await applyReply('```ts\nc\nd\n```')
+      expect(writeFile).toHaveBeenCalledWith('/w/src/app.ts', 'c\r\nd\r\n')
+    })
+
+    it('is off for a block the reply was cut off in, and shows the notice outside the code', () => {
+      useChatStore.setState({ messages: [{ id: 'm1', role: 'assistant', content: `\`\`\`ts\nconst half =${TRUNCATED_NOTICE}`, timestamp: 1 }] })
+      const { container } = render(<ChatPanel />)
+      expect(applyButton().disabled).toBe(true)
+      expect(container.querySelector('pre')!.textContent).not.toContain('잘렸습니다')
+      expect(container.textContent).toContain('잘렸습니다')
+    })
+
+    async function applyReply(content = reply) {
+      useChatStore.setState({ messages: [{ id: 'm1', role: 'assistant', content, timestamp: 1 }] })
       window.api = { ...window.api, writeFile } as unknown as typeof window.api
       render(<ChatPanel />)
       fireEvent.click(screen.getByTitle('Apply code to active file (shows diff preview)'))
@@ -238,8 +299,8 @@ describe('ChatPanel', () => {
 
     it('writes the code and leaves the tab saved', async () => {
       await applyReply()
-      expect(writeFile).toHaveBeenCalledWith('/w/src/app.ts', 'export const answer = 43')
-      expect(useEditorStore.getState().openFiles[0]).toMatchObject({ content: 'export const answer = 43', isModified: false })
+      expect(writeFile).toHaveBeenCalledWith('/w/src/app.ts', 'export const answer = 43\n')
+      expect(useEditorStore.getState().openFiles[0]).toMatchObject({ content: 'export const answer = 43\n', isModified: false })
     })
 
     it('asks before writing over a version that changed on disk, and does nothing if declined', async () => {
@@ -255,7 +316,7 @@ describe('ChatPanel', () => {
     it('keeps the code in the buffer, unsaved, when the write fails', async () => {
       writeFile.mockResolvedValue({ success: false, error: 'disk full' })
       await applyReply()
-      expect(useEditorStore.getState().openFiles[0]).toMatchObject({ content: 'export const answer = 43', isModified: true })
+      expect(useEditorStore.getState().openFiles[0]).toMatchObject({ content: 'export const answer = 43\n', isModified: true })
     })
   })
 })

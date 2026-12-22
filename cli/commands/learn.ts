@@ -23,6 +23,7 @@ import {
 import { commandHeader, divider, palette } from '../ui.js';
 import { renderMarkdown } from '../markdown.js';
 import { getPipelineOptions } from '../pipeline.js';
+import { createBackup } from '../backup.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -443,8 +444,10 @@ ${scan.sampleFiles.map(f => `### ${f.path}\n\`\`\`${f.language}\n${f.content}\n\
     onError(error: Error) {
       throw error;
     },
-  });
+    // The reply becomes the whole file, so a cut-off one is refused.
+  }, { requireComplete: true });
 
+  if (!result.trim()) throw new Error('The AI returned an empty document.');
   return result;
 }
 
@@ -644,6 +647,11 @@ export async function learnCommand(options: LearnOptions = {}): Promise<void> {
   }
   if (!fs.existsSync(orionDir)) {
     fs.mkdirSync(orionDir, { recursive: true });
+  }
+
+  // The file may hold conventions added by hand (see --auto).
+  if (fs.existsSync(patternsFile)) {
+    printInfo(`Backup of the existing patterns saved: ${palette.dim(createBackup(patternsFile))}`);
   }
 
   // Add generation metadata

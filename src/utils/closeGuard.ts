@@ -1,7 +1,7 @@
 import { useEditorStore } from '@/store/editor'
 import { useToastStore } from '@/store/toast'
 import { clearRecovery } from '@/hooks/useAutoSave'
-import { ipcErrorMessage, writeFileChecked } from '@/utils/ipcResult'
+import { FileChangedOnDiskError, ipcErrorMessage, writeFileChecked } from '@/utils/ipcResult'
 import { confirmOverwriteIfChangedOnDisk, needsSaveLocation } from '@/utils/saveGuards'
 
 /**
@@ -24,9 +24,10 @@ export async function saveOpenFiles(paths: readonly string[]): Promise<boolean> 
       continue
     }
     try {
-      await writeFileChecked(file.path, file.content, `Save ${file.name}`)
+      await writeFileChecked(file.path, file.content, `Save ${file.name}`, { force: file.hasExternalChange })
     } catch (err) {
-      addToast({ type: 'error', message: `Failed to save ${file.name}: ${ipcErrorMessage(err)}` })
+      // Declined in the overwrite question: no failure to report.
+      if (!(err instanceof FileChangedOnDiskError)) addToast({ type: 'error', message: `Failed to save ${file.name}: ${ipcErrorMessage(err)}` })
       allSaved = false
       continue
     }

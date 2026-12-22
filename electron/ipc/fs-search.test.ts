@@ -10,9 +10,9 @@ vi.mock('./typed-ipc', () => ({
   handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler),
   listen: () => {},
 }))
-vi.mock('../filesystem/watcher', () => ({ startWatching: () => {}, stopWatching: () => {}, recordKnownContent: () => {} }))
 
 const { registerFilesystemHandlers, SEARCH_MAX_FILE_BYTES } = await import('./filesystem')
+const { createRegexMatcher } = await import('./search-matcher')
 const { setProjectPath } = await import('../workspace/project-path')
 
 type SearchResult = { matches: { file: string; line: number; content: string }[]; truncated: boolean }
@@ -95,6 +95,23 @@ describe('fs:search', () => {
     expect(rel(await search('need|xyz', { include: ['*.txt'], regex: true, wholeWord: true }))).toEqual([])
   })
 
+  it('finds the same lines with a regular expression as without', async () => {
+    expect(await search('needle', { regex: true })).toEqual(await search('needle'))
+    expect(await search('haystack', { regex: true })).toEqual(await search('haystack'))
+    await expect(search('(', { regex: true })).rejects.toThrow('Invalid regular expression')
+  })
+
+  it('a pattern that never finishes leaves the main process running and stops with the next search', async () => {
+    await fs.writeFile(path.join(root, 'skip', 'evil.txt'), `${'a'.repeat(60)}!\n`)
+    const sender = fakeSender(105)
+    const stuck = handlers.get('fs:search')!({ sender }, root, '^(a+)+$', { regex: true, include: ['evil.txt'] }) as Promise<SearchResult>
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    const next = searchFrom(sender, 'goldfish')
+    expect(await stuck).toEqual({ matches: [], truncated: true })
+    expect(rel(await next)).toEqual(['skip/small.txt:1'])
+    await fs.rm(path.join(root, 'skip', 'evil.txt'))
+  })
+
   it('skips binary files and files over the size cap', async () => {
     expect(rel(await search('goldfish'))).toEqual(['skip/small.txt:1'])
   })
@@ -138,5 +155,13 @@ describe('fs:search', () => {
     expect(await running).toEqual({ matches: [], truncated: true })
     // A later window reusing nothing from the old entry searches normally.
     expect(rel(await searchFrom(fakeSender(104), 'goldfish'))).toEqual(['skip/small.txt:1'])
+  })
+})
+
+describe('createRegexMatcher', () => {
+  it('gives up on a file that takes too long, with a reason', async () => {
+    const matcher = createRegexMatcher(/^(a+)+$/, new AbortController().signal, 200)
+    await expect(matcher.match(`${'a'.repeat(60)}!`, 10)).rejects.toThrow('takes too long')
+    matcher.dispose()
   })
 })
