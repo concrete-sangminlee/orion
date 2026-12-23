@@ -27,6 +27,7 @@ import {
   readAndValidateFile,
   printCommandError,
 } from '../shared.js';
+import { sourceLines, type SourceLine } from '../source-scan.js';
 import { readStdin } from '../stdin.js';
 import { commandHeader, divider, palette } from '../ui.js';
 import { renderMarkdown } from '../markdown.js';
@@ -258,68 +259,151 @@ function backupBeforeWrite(targetPath: string): void {
 
 // ─── Command Modes ───────────────────────────────────────────────────────────
 
+/** Tabs at the start of a line as `width` spaces, which the model may turn them into. */
+function expandTabs(line: string, width: number): string {
+  return line.replace(/^[ \t]+/, indent => indent.replace(/\t/g, ' '.repeat(width)));
+}
+
+/**
+ * Compares a rewritten file with the original by its code: comments, blank
+ * lines and Python docstrings may differ, every other line has to be there.
+ */
+function compareCode(original: string, language: string) {
+  const isFence = (line: SourceLine) => /^\s*```/.test(line.raw);
+  let wanted = sourceLines(original, language).filter(line => line.code);
+  // Nothing but comments: then those are what has to stay.
+  const read = wanted.length > 0
+    ? (text: string) => sourceLines(text, language)
+    : (text: string) => sourceLines(text, 'none');
+  if (wanted.length === 0) wanted = read(original);
+  const fences = wanted.filter(isFence).length;
+
+  const optional = /^\s*(?:pass|\.\.\.)$/;
+  const minLines = wanted.filter(line => !optional.test(line.code)).length;
+  let furthest = 0;
+  let held = false;
+  const none = { complete: false, starts: false, ends: false, reach: Infinity };
+  const check = (lines: string[], width: number) => {
+    // As written, or with other comments behind the code.
+    const same = (a: SourceLine, b: SourceLine) => expandTabs(a.raw, width) === expandTabs(b.raw, width)
+      || (a.code !== '' && expandTabs(a.code, width) === expandTabs(b.code, width));
+    const found = read(lines.join('\n'));
+    let next = 0;
+    for (const [i, line] of wanted.entries()) {
+      // A docstring replaces the `pass` of a body that held nothing else.
+      if (optional.test(line.code) && found[next]?.doc) {
+        let after = next;
+        while (found[after]?.doc) after++;
+        if (!found[after] || !same(line, found[after])) {
+          next = after;
+          continue;
+        }
+      }
+      while (next < found.length && !same(line, found[next])) next++;
+      if (next === found.length) {
+        furthest = Math.max(furthest, i);
+        return none;
+      }
+      next++;
+    }
+    held = true;
+    const code = found.filter(line => line.code);
+    return {
+      // A fence between the code is not from this file: the text holds more than the file.
+      complete: code.filter(isFence).length <= fences,
+      /** How many lines it takes to hold all the code. */
+      reach: (found[next - 1]?.at ?? -1) + 1,
+      starts: wanted.length > 0 && code.length > 0 && same(wanted[0], code[0]),
+      ends: wanted.length > 0 && code.length > 0
+        && (same(wanted[wanted.length - 1], code[code.length - 1]) || !found.slice(next).some(line => line.code)),
+    };
+  };
+
+  return {
+    check: (lines: string[]) => {
+      // Cheap, as a file full of fences has as many blocks to try.
+      if (lines.filter(line => line.trim()).length < minLines) return none;
+      let result = check(lines, 0);
+      for (const width of /^ *\t/m.test(original) ? [2, 4, 8] : []) {
+        if (result.reach === Infinity) result = check(lines, width);
+      }
+      return result;
+    },
+    /** The first line of code that no part of the reply had after the lines before it. */
+    missing: () => wanted[furthest]?.raw.trim() ?? '',
+    /** Whether some part of the reply held all the code, if with something else around it. */
+    held: () => held,
+  };
+}
+
 /**
  * The documented file in the AI's reply. The model may write text before and
  * after the code block it was asked for, and the file itself may hold fences at
- * the start of a line. Throws when the file cannot be told from the rest:
- * writing prose or half a file over the source is worse than writing nothing.
+ * the start of a line. Throws when no part of the reply is the file with all
+ * its code: writing prose or half a file over the source is worse than writing
+ * nothing.
  */
-export function extractDocumentedCode(reply: string, original: string): string {
-  const lines = reply.split(/\r?\n/);
-  const isFence = (line: string) => line.startsWith('```');
-  const open = lines.findIndex(line => /^`{3,}[^`]*$/.test(line));
-  if (open === -1) return cleanAIFileOutput(reply, original);
+export function extractDocumentedCode(reply: string, original: string, language = ''): string {
+  const lines = reply.replace(/^\uFEFF/, '').split(/\r?\n/);
+  const { check, missing, held } = compareCode(original.replace(/^\uFEFF/, ''), language);
+  const isOpening = (line: string) => /^\s*`{3,}[^`]*$/.test(line);
+  const first = lines.findIndex(line => line.trim() !== '');
 
-  // Without line ends and trailing spaces, which the model does not keep.
-  const normalize = (text: string[]) => text.map(line => line.trimEnd()).join('\n').trim();
-  const originalLines = original.replace(/^\uFEFF/, '').split(/\r?\n/);
-  const minLength = normalize(originalLines).length;
-  const originalFences = originalLines.filter(isFence).length;
+  // No fence around the file: fences further on belong to its documentation.
+  const whole = first === -1 || isOpening(lines[first]) ? null : check(lines);
+  if (whole?.complete && whole.starts && whole.ends) return cleanAIFileOutput(reply, original);
 
-  const edges = (text: string[]) => {
-    const filled = text.map(line => line.trim()).filter(Boolean);
-    return { first: filled[0] ?? '', last: filled[filled.length - 1] ?? '' };
-  };
-  const file = edges(originalLines);
-  const startsLikeFile = (text: string[]) => {
-    const { first } = edges(text);
-    return first === file.first || /^(?:\/\/|\/\*|"""|'''|<!--)/.test(first);
-  };
-  // Documentation goes above code, so the last line of the file stays the last.
-  const endsLikeFile = (text: string[]) => !isFence(file.last) && edges(text).last === file.last;
+  // A block in a list item is indented; one at the start of a line goes first.
+  const opens = [lines.findIndex(line => /^`{3,}[^`]*$/.test(line)), lines.findIndex(line => /^\s+`{3,}[^`]*$/.test(line))];
+  for (const open of opens) {
+    if (open === -1) continue;
+    const [, indent, ticks] = lines[open].match(/^(\s*)(`+)/)!;
+    let closes: number[] = [];
+    for (let i = open + 1; i < lines.length; i++) {
+      const closing = lines[i].startsWith(indent) && lines[i].slice(indent.length).match(/^(`{3,})\s*$/);
+      if (closing && closing[1].length >= ticks.length) closes.push(i);
+    }
 
-  // No fence around the file: the first one belongs to its documentation.
-  if (startsLikeFile(lines.slice(0, open)) && endsLikeFile(lines) && normalize(lines).length >= minLength) {
-    return cleanAIFileOutput(reply, original);
+    // Each end tried costs a pass over the file: with many, leave out those
+    // that come before the last line of code.
+    if (closes.length > 20) {
+      const { reach } = check(lines.slice(open + 1).map(line => (line.startsWith(indent) ? line.slice(indent.length) : line)));
+      if (reach === Infinity) continue;
+      closes = closes.filter(close => close - open - 1 >= reach);
+    }
+
+    // Without a closing fence the block ends with the reply.
+    for (const close of [...closes, lines.length]) {
+      let block = lines.slice(open + 1, close);
+      if (block.every(line => !line.trim() || line.startsWith(indent))) block = block.map(line => line.slice(indent.length));
+      const { complete, ends } = check(block);
+      if (!complete) continue;
+      // More code after the file's last line: the block may end further on, or
+      // hold more than the file.
+      if (!ends && close !== closes[closes.length - 1]) continue;
+
+      // Fenced again, so that only this fence is removed and none of the file's own.
+      const fence = '`'.repeat(3);
+      const code = cleanAIFileOutput([fence, ...block, fence].join('\n'), original);
+      if (code) return code;
+    }
   }
 
-  // With other fences than the file's own, the length alone can fit a wrong part.
-  const extraFences = lines.slice(open + 1).filter(isFence).length > originalFences + 1;
-  const ticks = lines[open].match(/^`+/)![0].length;
-  let longEnough = false;
-  for (let close = open + 1; close < lines.length; close++) {
-    const closing = lines[close].match(/^(`{3,})\s*$/);
-    if (!closing || closing[1].length < ticks) continue;
-
-    const block = lines.slice(open + 1, close);
-    if (normalize(block).length < minLength) continue; // documenting never shortens a file
-    longEnough = true;
-
-    const inner = block.filter(isFence);
-    if (inner.length < originalFences || lines.slice(close + 1).filter(isFence).length % 2 !== 0) continue;
-    if (extraFences && !endsLikeFile(block)) continue;
-    // Fences the model added must be pairs inside the file, not the end of
-    // one block and the start of the next.
-    if (inner.length > originalFences
-      && !(startsLikeFile(block) && inner.every((line, i) => i % 2 === 0 || /^`+\s*$/.test(line)))) continue;
-
-    // Fenced again, so that only this fence is removed and none of the file's own.
-    const code = cleanAIFileOutput(['```', ...block, '```'].join('\n'), original);
-    if (code) return code;
+  // An intro above a file without a fence. It is short, so only the first lines are tried.
+  let tried = 0;
+  for (let i = first + 1; first !== -1 && i < lines.length && tried < 20; i++) {
+    if (!lines[i].trim()) continue;
+    tried++;
+    if (isOpening(lines[i])) continue;
+    const rest = lines.slice(i);
+    const { complete, starts, ends } = check(rest);
+    if (complete && starts && ends) return cleanAIFileOutput(rest.join('\n'), original);
   }
-  throw new Error(longEnough
-    ? 'Could not tell the documented file from the rest of the reply. Nothing was written.'
-    : 'The reply does not hold the whole file. Nothing was written.');
+
+  if (held()) throw new Error('Could not tell the documented file from the rest of the reply. Nothing was written.');
+  const line = missing();
+  throw new Error('The reply does not hold the whole file. Nothing was written.'
+    + (line ? ` The first line of code that is missing or changed: ${line.length > 100 ? `${line.slice(0, 100)}...` : line}` : ''));
 }
 
 async function generateJSDoc(filePath: string): Promise<void> {
@@ -350,7 +434,7 @@ async function generateJSDoc(filePath: string): Promise<void> {
     // The reply replaces the whole file, so a truncated one must not be used.
     await askAI(fullSystemPrompt, userMessage, callbacks, { requireComplete: true });
 
-    const documentedCode = extractDocumentedCode(getResponse(), file.content);
+    const documentedCode = extractDocumentedCode(getResponse(), file.content, file.language);
     if (!documentedCode) {
       throw new Error('The AI returned an empty file. Nothing was written.');
     }

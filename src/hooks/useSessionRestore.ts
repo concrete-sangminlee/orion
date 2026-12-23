@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef } from 'react'
+import type { OpenFile } from '@shared/types'
 import { useEditorStore } from '@/store/editor'
 import { useFileStore } from '@/store/files'
-import { getPreviousSessionEntries } from './useAutoSave'
+import { useToastStore } from '@/store/toast'
+import { ipcErrorMessage } from '@/utils/ipcResult'
+import { getLastSessionEntries } from './useAutoSave'
 
 /** 'false' starts the app empty; anything else reopens the last folder and its tabs. */
 export const RESTORE_SESSION_KEY = 'orion-restore-session'
@@ -54,8 +57,11 @@ function restoreEnabled(): boolean {
   }
 }
 
-/** Save the folder and its tabs now and whenever they change. Returns a function that stops it. */
-function recordSession(): () => void {
+/**
+ * Save the folder and its tabs whenever they change, and with `now` also as
+ * they are. Returns a function that stops it.
+ */
+function recordSession(now: boolean): () => void {
   let last = ''
   const save = () => {
     const root = useFileStore.getState().rootPath
@@ -73,7 +79,7 @@ function recordSession(): () => void {
       // Storage full or unavailable: the next start shows an older session or none.
     }
   }
-  save()
+  if (now) save()
   const stopFiles = useFileStore.subscribe((state, prev) => {
     if (state.rootPath !== prev.rootPath) save()
   })
@@ -87,39 +93,52 @@ function recordSession(): () => void {
 }
 
 /**
- * The folder to reopen: the last one, unless all unsaved edits a crash
- * left were made in another. Restoring those reads their files, which works
- * only in the open folder.
+ * The folder all unsaved edits of the last session were made in, when that is
+ * not the last folder. Restoring them reads their files, which works only in
+ * the open folder. Asked for once, at the start after the crash: with the
+ * question left unanswered, every later start would show that folder again.
  */
-function folderToReopen(session: SavedSession | null): string | null {
-  const roots = getPreviousSessionEntries()
+function crashedFolder(lastRoot: string | undefined): string | null {
+  const roots = getLastSessionEntries()
     .filter((entry) => entry.root && entry.path.startsWith(entry.root))
     .map((entry) => entry.root as string)
-  if (roots.length > 0 && !roots.includes(session?.root ?? '')) return roots[0]
-  return session?.root ?? null
+  return roots.length > 0 && !roots.includes(lastRoot ?? '') ? roots[0] : null
+}
+
+const MAX_NAMED = 3
+
+function reportNotReopened(paths: string[]) {
+  if (paths.length === 0) return
+  const named = paths.slice(0, MAX_NAMED).join(', ') + (paths.length > MAX_NAMED ? ` and ${paths.length - MAX_NAMED} more` : '')
+  useToastStore.getState().addToast({
+    type: 'warning',
+    message: `Not reopened, because they are outside this folder or cannot be read: ${named}`,
+  })
 }
 
 async function reopenTabs(session: SavedSession, folderChanged: () => boolean): Promise<void> {
+  const refused: string[] = []
   const read = await Promise.all(session.files.map(async (path) => {
     try {
       const { content, language } = await window.api.readFile(path)
       return { path, name: path.split(/[\\/]/).pop() || path, content, language, isModified: false, aiModified: false }
-    } catch {
-      return null // Deleted, moved or unreadable since: leave it out.
+    } catch (err) {
+      // Deleted or moved since: leave it out. Any other file is still there.
+      if (!/\b(ENOENT|ENOTDIR)\b/.test(ipcErrorMessage(err))) refused.push(path)
+      return null
     }
   }))
   if (folderChanged()) return
-  const { openFile, pinTab, setActiveFile } = useEditorStore.getState()
-  const isOpen = (path: string) => useEditorStore.getState().openFiles.some((f) => f.path === path)
+  const { openFilesInBackground, pinTab, setActiveFile, activeFilePath, openFiles } = useEditorStore.getState()
+  const added = read.filter((file) => file !== null && !openFiles.some((f) => f.path === file.path)) as OpenFile[]
+  // Not openFile: that lists each one as just used in the recent files.
+  openFilesInBackground(added)
+  for (const { path } of added) if (session.pinned.includes(path)) pinTab(path)
   // A file the user opened meanwhile stays in front, with any edits it has.
-  const front = useEditorStore.getState().activeFilePath
-  for (const file of read) {
-    if (!file || isOpen(file.path)) continue
-    openFile(file, { preview: false })
-    if (session.pinned.includes(file.path)) pinTab(file.path)
+  if (!activeFilePath && added.length > 0) {
+    setActiveFile((added.find((f) => f.path === session.active) ?? added[added.length - 1]).path)
   }
-  const active = front ?? session.active
-  if (active && isOpen(active)) setActiveFile(active)
+  reportNotReopened(refused)
 }
 
 /**
@@ -145,6 +164,8 @@ export function useSessionRestore(openFolder: (path: string) => Promise<boolean>
     let timer: ReturnType<typeof setTimeout> | null = null
     let stopRecording: (() => void) | null = null
     let reopening: string | null = null
+    /** The crashed folder, when it was opened in place of the last one. */
+    let standIn: string | null = null
 
     // Two windows on one folder would save over each other's tabs.
     const shownElsewhere = new Set<string>()
@@ -168,10 +189,21 @@ export function useSessionRestore(openFolder: (path: string) => Promise<boolean>
       if (!restoreEnabled() || opened.folder || opened.file) return
       if (useFileStore.getState().rootPath || useEditorStore.getState().openFiles.length > 0) return
       const session = loadSession()
-      const root = folderToReopen(session)
-      if (!root || shownElsewhere.has(root)) return
+      const crashed = crashedFolder(session?.root)
+      if (crashed) {
+        if (shownElsewhere.has(crashed)) return
+        reopening = crashed
+        if (await openFolderRef.current(crashed)) {
+          standIn = crashed
+          return
+        }
+        // It is gone: the last folder after all, unless the user chose one meanwhile.
+        if (stopped || opened.folder || useFileStore.getState().rootPath) return
+      }
+      if (!session || shownElsewhere.has(session.root)) return
+      const { root } = session
       reopening = root
-      if (!(await openFolderRef.current(root)) || stopped || session?.root !== root) return
+      if (!(await openFolderRef.current(root)) || stopped) return
       await reopenTabs(session, () => stopped || opened.folder || useFileStore.getState().rootPath !== root)
     }
 
@@ -180,7 +212,11 @@ export function useSessionRestore(openFolder: (path: string) => Promise<boolean>
         void restore().catch(() => {}).finally(() => {
           reopening = null
           // Not before: a session half reopened must not replace the whole one.
-          if (!stopped) stopRecording = recordSession()
+          if (stopped) return
+          // Nor may a folder the user did not choose, until they open something.
+          const untouched = standIn !== null && standIn === useFileStore.getState().rootPath
+            && useEditorStore.getState().openFiles.length === 0
+          stopRecording = recordSession(!untouched)
         })
       }, RESTORE_DELAY_MS)
     }

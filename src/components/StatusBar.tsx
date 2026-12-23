@@ -50,9 +50,23 @@ interface StatusItemProps {
   hasPopup?: 'listbox' | 'menu' | 'dialog' | boolean
   /** For items that open a popup: whether it is open now. */
   expanded?: boolean
+  /** Left out in a window narrower than the class says (see NARROW_CSS). */
+  className?: string
 }
 
-const StatusItem = React.memo(function StatusItem({ children, style, onClick, title, hasPopup, expanded }: StatusItemProps) {
+/**
+ * The bar is as wide as the window and needs about 1110px for everything. In a
+ * narrower one the least needed items go, so that the rest is not cut off.
+ */
+const NARROW_CSS = `
+@media (max-width: 1110px) { .status-from-1110 { display: none !important; } }
+@media (max-width: 930px) { .status-from-930 { display: none !important; } }
+`
+
+/** A group that is cut short when even that is not enough (long branch or model names). */
+const GIVES_WAY: React.CSSProperties = { height: '100%', minWidth: 0, overflow: 'hidden' }
+
+const StatusItem = React.memo(function StatusItem({ children, style, onClick, title, hasPopup, expanded, className }: StatusItemProps) {
   const [hovered, setHovered] = useState(false)
   const baseStyle: React.CSSProperties = {
     height: '100%',
@@ -68,7 +82,7 @@ const StatusItem = React.memo(function StatusItem({ children, style, onClick, ti
     return (
       <button
         type="button"
-        className="flex items-center"
+        className={`flex items-center ${className ?? ''}`}
         title={title}
         aria-label={title || undefined}
         aria-haspopup={hasPopup}
@@ -91,7 +105,7 @@ const StatusItem = React.memo(function StatusItem({ children, style, onClick, ti
   }
   return (
     <div
-      className="flex items-center"
+      className={`flex items-center ${className ?? ''}`}
       title={title}
       style={{ ...baseStyle, ...style }}
       onMouseEnter={() => setHovered(true)}
@@ -365,6 +379,8 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
   const [notifCenterOpen, setNotifCenterOpen] = useState(false)
   const bellRef = useRef<HTMLDivElement>(null)
   const [gitInfo, setGitInfo] = useState<GitInfo | null>(null)
+  /** Why git status failed, while there is no earlier state to show instead. */
+  const [gitError, setGitError] = useState<string | null>(null)
   const [cursorInfo, setCursorInfo] = useState({ line: 1, column: 1, selectedChars: 0, selectedLines: 0, totalLines: 0 })
 
   // Dropdown states
@@ -387,14 +403,19 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
   useEffect(() => {
     // Not the last folder's branch while (or if ever) this one cannot be read.
     setGitInfo(null)
+    setGitError(null)
     if (!rootPath) return
     let current = true
     const fetchGit = async () => {
       try {
         const info = await window.api?.gitStatus(rootPath)
-        if (info && current) setGitInfo(info)
-      } catch {
-        // git failed this time (busy, timed out): keep showing the last state.
+        if (info && current) {
+          setGitInfo(info)
+          setGitError(null)
+        }
+      } catch (err) {
+        // git failed this time (busy, timed out): keep showing the last state, if any.
+        if (current) setGitError(ipcErrorMessage(err))
       }
     }
     const stop = startVisiblePoll(fetchGit, 5000)
@@ -638,6 +659,16 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
       ].filter(Boolean).join(' ')
     : ''
 
+  let branchLabel = 'No repo'
+  let branchTitle = 'Not a git repository'
+  if (gitInfo?.isRepo) {
+    branchLabel = gitInfo.branch
+    branchTitle = `Branch: ${gitInfo.branch} (click to switch)`
+  } else if (rootPath && !gitInfo) {
+    branchLabel = gitError === null ? '\u2026' : 'Git status unavailable'
+    branchTitle = gitError === null ? 'Reading the git status' : `Git status unavailable: ${gitError}`
+  }
+
   return (
     <footer
       className="shrink-0 flex items-center select-none"
@@ -652,8 +683,9 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
         whiteSpace: 'nowrap',
       }}
     >
+      <style>{NARROW_CSS}</style>
       {/* LEFT SECTION */}
-      <div className="flex items-center" style={{ height: '100%' }}>
+      <div className="flex items-center" style={GIVES_WAY}>
         {/* Brand badge */}
         <div
           className="flex items-center justify-center"
@@ -704,14 +736,14 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
         {/* Branch info with click-to-switch */}
         <div ref={branchRef} style={{ display: 'flex', alignItems: 'center', height: '100%' }}>
           <StatusItem
-            title={gitInfo?.isRepo ? `Branch: ${gitInfo.branch} (click to switch)` : 'Not a git repository'}
+            title={branchTitle}
             onClick={handleBranchClick}
             hasPopup={gitInfo?.isRepo ? 'listbox' : undefined}
             expanded={gitInfo?.isRepo ? branchDropdownOpen : undefined}
           >
             <GitBranch size={11} style={{ color: 'var(--text-secondary)' }} />
-            <span style={{ color: 'var(--text-secondary)' }}>
-              {gitInfo?.isRepo ? gitInfo.branch : 'No repo'}
+            <span style={{ color: 'var(--text-secondary)', maxWidth: '20vw', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {branchLabel}
             </span>
             {aheadBehindLabel && (
               <span style={{ color: 'var(--text-muted)', fontSize: 10, marginLeft: 2 }}>
@@ -797,8 +829,8 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
       {/* SPACER pushes right section to the end */}
       <div className="flex-1" />
 
-      {/* RIGHT SECTION */}
-      <div className="flex items-center" style={{ height: '100%' }}>
+      {/* RIGHT SECTION: about the file */}
+      <div className="flex items-center" style={GIVES_WAY}>
         {activeFile && (
           <>
             {/* Cursor position - clickable to trigger Go to Line */}
@@ -822,7 +854,7 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
             </StatusItem>
 
             {/* Indentation indicator */}
-            <div ref={indentRef} style={{ display: 'flex', alignItems: 'center', height: '100%' }}>
+            <div ref={indentRef} className="status-from-930" style={{ display: 'flex', alignItems: 'center', height: '100%' }}>
               <StatusItem
                 title="Indentation settings (click to change)"
                 onClick={() => setIndentDropdownOpen((v) => !v)}
@@ -912,7 +944,7 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
         {/* ── Performance indicators ── */}
 
         {/* Open files / editor performance */}
-        <StatusItem title={`${openFilesCount} file(s) open${cursorInfo.totalLines > 0 ? `, ${cursorInfo.totalLines} lines in current file` : ''}`}>
+        <StatusItem className="status-from-1110" title={`${openFilesCount} file(s) open${cursorInfo.totalLines > 0 ? `, ${cursorInfo.totalLines} lines in current file` : ''}`}>
           <Files size={10} style={{ color: 'var(--text-muted)' }} />
           <span style={{ color: 'var(--text-muted)', fontSize: 10 }}>
             {openFilesCount} file{openFilesCount !== 1 ? 's' : ''}
@@ -926,7 +958,7 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
 
         {/* Memory usage */}
         {memoryMB !== null && (
-          <StatusItem title={`Renderer memory: ${memoryMB} MB`}>
+          <StatusItem className="status-from-1110" title={`Renderer memory: ${memoryMB} MB`}>
             <Cpu size={10} style={{ color: getMemoryColor(memoryMB) }} />
             <span style={{ color: getMemoryColor(memoryMB), fontSize: 10 }}>
               {memoryMB} MB
@@ -940,9 +972,12 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
           onClick={() => setCompletionEnabled(!completionEnabled)}
         >
           <Sparkles size={12} style={{ animation: completionLoading ? 'pulse 1s infinite' : 'none', opacity: completionEnabled ? 1 : 0.5 }} />
-          <span style={{ opacity: completionEnabled ? 1 : 0.5 }}>Copilot</span>
+          <span className="status-from-1110" style={{ opacity: completionEnabled ? 1 : 0.5 }}>Copilot</span>
         </StatusItem>
+      </div>
 
+      {/* Always there and whole: they have no other place for the mouse */}
+      <div className="flex items-center" style={{ height: '100%', flexShrink: 0 }}>
         {/* Divider before bell */}
         <div className="status-divider" />
 
@@ -995,7 +1030,9 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
         <StatusItem onClick={onToggleChat} title={`Toggle Chat (${formatKeybinding('Ctrl+L')})`}>
           <MessageSquare size={11} />
         </StatusItem>
+      </div>
 
+      <div className="flex items-center" style={GIVES_WAY}>
         {/* AI model */}
         <StatusItem>
           <Zap size={9} />
@@ -1003,10 +1040,10 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
         </StatusItem>
 
         {/* Divider */}
-        <div className="status-divider" />
+        <div className="status-divider status-from-930" />
 
         {/* Feedback button */}
-        <StatusItem title="Send feedback" onClick={() => runCommand('help.reportIssue')}>
+        <StatusItem className="status-from-930" title="Send feedback" onClick={() => runCommand('help.reportIssue')}>
           <span style={{ fontSize: 10 }}>Feedback</span>
         </StatusItem>
 
@@ -1029,7 +1066,7 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
         )}
 
         {/* Status */}
-        <StatusItem>
+        <StatusItem className="status-from-1110">
           <CheckCircle2 size={10} style={{ color: 'var(--accent-green)' }} />
           <span style={{ color: 'var(--accent-green)' }}>Ready</span>
         </StatusItem>

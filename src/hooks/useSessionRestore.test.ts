@@ -3,10 +3,12 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useEditorStore } from '@/store/editor'
 import { useFileStore } from '@/store/files'
-import { getPreviousSessionEntries } from './useAutoSave'
+import { useToastStore } from '@/store/toast'
+import { useRecentFilesStore } from '@/store/recentFiles'
+import { getLastSessionEntries } from './useAutoSave'
 import { RESTORE_DELAY_MS, RESTORE_SESSION_KEY, useSessionRestore } from './useSessionRestore'
 
-vi.mock('./useAutoSave', () => ({ getPreviousSessionEntries: vi.fn(() => []) }))
+vi.mock('./useAutoSave', () => ({ getLastSessionEntries: vi.fn(() => []) }))
 
 /** Delivers synchronously, to the other channels only, as another window would see it. */
 class FakeChannel {
@@ -29,6 +31,10 @@ const saved = () => JSON.parse(localStorage.getItem('orion-last-session') ?? 'nu
 const saveSession = (session: object = {}) =>
   localStorage.setItem('orion-last-session', JSON.stringify({ root: '/w', files: ['/w/a.ts', '/w/b.ts', '/w/c.ts'], active: '/w/b.ts', pinned: ['/w/a.ts'], ...session }))
 
+const crashedIn = (root: string) => vi.mocked(getLastSessionEntries).mockReturnValue([
+  { key: 'k', path: `${root}/x.ts`, content: '', timestamp: 1, root },
+])
+
 const start = () => renderHook(() => useSessionRestore(openFolder)).result.current
 const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(RESTORE_DELAY_MS) })
 
@@ -38,7 +44,8 @@ beforeEach(() => {
   localStorage.clear()
   useFileStore.setState({ rootPath: null })
   useEditorStore.setState({ openFiles: [], activeFilePath: null, pinnedTabs: [] })
-  vi.mocked(getPreviousSessionEntries).mockReturnValue([])
+  vi.mocked(getLastSessionEntries).mockReturnValue([])
+  useToastStore.setState({ toasts: [], queuedToasts: [], notifications: [] })
   readFile.mockReset().mockImplementation(async (path: string) => ({ content: `disk ${path}`, language: 'typescript' }))
   openFolder.mockReset().mockImplementation(async (root: string) => {
     useFileStore.setState({ rootPath: root })
@@ -85,6 +92,35 @@ describe('useSessionRestore', () => {
     start()
     await settle()
     expect(tabs()).toEqual(['/w/a.ts', '/w/c.ts'])
+    expect(useEditorStore.getState().activeFilePath).toBe('/w/c.ts')
+    expect(useToastStore.getState().toasts).toEqual([])
+  })
+
+  it('names the files that still exist but could not be reopened', async () => {
+    saveSession({ files: ['/w/a.ts', '/other/b.ts', '/w/gone.ts'] })
+    readFile.mockImplementation(async (path: string) => {
+      if (path === '/other/b.ts') throw new Error("Error invoking remote method 'fs:read-file': WorkspacePathAccessError: Refused file path: outside workspace root")
+      if (path === '/w/gone.ts') throw new Error("ENOENT: no such file or directory, open '/w/gone.ts'")
+      return { content: '', language: 'typescript' }
+    })
+    start()
+    await settle()
+    expect(tabs()).toEqual(['/w/a.ts'])
+    const messages = useToastStore.getState().toasts.map((t) => t.message)
+    expect(messages).toHaveLength(1)
+    expect(messages[0]).toContain('/other/b.ts')
+    expect(messages[0]).not.toContain('gone.ts')
+  })
+
+  it('leaves the recent files as they were', async () => {
+    saveSession()
+    const before = [{ path: '/w/z.ts', name: 'z.ts', timestamp: 1 }]
+    useRecentFilesStore.setState({ recentFiles: before } as never)
+    start()
+    await settle()
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(tabs()).toHaveLength(3)
+    expect(useRecentFilesStore.getState().recentFiles).toEqual(before)
   })
 
   it('opens nothing and keeps the record when the folder is gone', async () => {
@@ -167,13 +203,40 @@ describe('useSessionRestore', () => {
 
   it('opens the folder of unsaved edits a crash left, so that they can be restored', async () => {
     saveSession()
-    vi.mocked(getPreviousSessionEntries).mockReturnValue([
-      { key: 'k', path: '/crashed/x.ts', content: '', timestamp: 1, root: '/crashed' },
-    ])
+    crashedIn('/crashed')
     start()
     await settle()
-    expect(openFolder).toHaveBeenCalledWith('/crashed')
+    expect(openFolder.mock.calls).toEqual([['/crashed']])
     expect(tabs()).toEqual([])
+    // Nobody chose that folder: the last one and its tabs stay on record...
+    expect(saved()).toMatchObject({ root: '/w', active: '/w/b.ts' })
+    expect(saved().files).toHaveLength(3)
+    // ...until something is opened in it.
+    act(() => useEditorStore.getState().openFile(file('/crashed/y.ts'), { preview: false }))
+    expect(saved()).toMatchObject({ root: '/crashed', files: ['/crashed/y.ts'] })
+  })
+
+  it('reopens the last folder and its tabs when the folder of those edits is gone', async () => {
+    saveSession()
+    crashedIn('/crashed')
+    openFolder.mockImplementation(async (root: string) => {
+      if (root === '/crashed') return false
+      useFileStore.setState({ rootPath: root })
+      return true
+    })
+    start()
+    await settle()
+    expect(openFolder.mock.calls).toEqual([['/crashed'], ['/w']])
+    expect(tabs()).toEqual(['/w/a.ts', '/w/b.ts', '/w/c.ts'])
+  })
+
+  it('reopens the tabs too when the unsaved edits are in the last folder', async () => {
+    saveSession()
+    crashedIn('/w')
+    start()
+    await settle()
+    expect(openFolder.mock.calls).toEqual([['/w']])
+    expect(tabs()).toHaveLength(3)
   })
 
   it('survives a corrupt record', async () => {

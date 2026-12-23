@@ -54,6 +54,14 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 describe('Settings controls', () => {
+  it('takes the focus on opening, so typing does not reach the editor behind it', async () => {
+    const behind = document.body.appendChild(document.createElement('textarea'))
+    behind.focus()
+    await openSettings()
+    expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true)
+    behind.remove()
+  })
+
   it('offers no control that nothing applies', async () => {
     await openSettings()
     const dead: Record<string, string[]> = {

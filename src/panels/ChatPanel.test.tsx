@@ -304,6 +304,43 @@ describe('ChatPanel', () => {
     })
   })
 
+  describe('layout', () => {
+    afterEach(() => vi.restoreAllMocks())
+
+    it.each([[800, true], [450, false], [200, false]])('fits the hint to the chat column, not the panel (%i px)', (column, long) => {
+      // The panel is wide; only the column beside the History list differs.
+      vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.matches('.flex-1.min-w-0') ? column : 1000
+      })
+      render(<ChatPanel />)
+      expect(input().placeholder.includes('for commands')).toBe(long)
+    })
+
+    it('gives a code block colours of its own: it is dark in every theme', () => {
+      render(<ChatPanel />)
+      act(() => useChatStore.setState({ messages: [{ id: '1', role: 'assistant', content: '```zig\nx\n```', timestamp: 1 }] }))
+      const colorOf = (name: string) => {
+        for (let el: HTMLElement | null = screen.getByTitle('Copy code to clipboard'); el; el = el.parentElement) {
+          const value = el.style.getPropertyValue(name)
+          if (value) return value
+        }
+        return null
+      }
+      const luminance = (hex: string) => {
+        const [r, g, b] = [1, 3, 5].map((i) => {
+          const c = Number.parseInt(hex.slice(i, i + 2), 16) / 255
+          return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+        })
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+      }
+      for (const name of ['--text-muted', '--text-secondary', '--accent', '--accent-green', '--accent-purple']) {
+        const color = colorOf(name)
+        expect(color, name).toMatch(/^#[0-9a-f]{6}$/)
+        expect((luminance(color!) + 0.05) / (luminance('#282c34') + 0.05), name).toBeGreaterThan(4.5)
+      }
+    })
+  })
+
   describe('rendering a long conversation', () => {
     let reads: number
     /** Counts its renders: a bubble reads the name of the agent it shows. */

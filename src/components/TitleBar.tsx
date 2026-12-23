@@ -334,8 +334,8 @@ function SubMenu({
       style={{
         position: 'absolute',
         top: -4,
+        // No gap: the mouse leaving the item on its way here closes this menu.
         left: '100%',
-        marginLeft: 2,
         minWidth: 200,
         background: 'var(--titlebar-dropdown-bg)',
         border: '1px solid var(--titlebar-dropdown-border)',
@@ -572,6 +572,10 @@ function DropdownMenu({
         onClose()
       } else if (e.key === 'Tab') {
         e.preventDefault()
+        onClose()
+      } else if (((e.ctrlKey || e.metaKey) && !['Control', 'Meta', 'Shift', 'Alt', 'AltGraph'].includes(e.key)) || /^F\d+$/.test(e.key)) {
+        // A shortcut goes where it always does. Left open, the menu would lie
+        // over the dialog it opens and take that dialog's arrows, Enter and Escape.
         onClose()
       }
     }

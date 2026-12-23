@@ -411,6 +411,83 @@ function replaceFencedBlocks(source: string, render: (lang: string, code: string
   return out.join('\n')
 }
 
+/** An item line as parseMarkdown writes it: class, indent, number (of an ordered item), content. */
+const ITEM_LINE = /^<li class="(md-[^"]*)" data-i="(\d+)"(?: data-n="(\d+)")?>([^\n]*)<\/li>$/
+
+/** A list being written: its tag, the indent of its last item and that item's number. */
+interface OpenList { tag: 'ul' | 'ol'; indent: number; n: number }
+
+const indentWidth = (space: string) => space.replace(/\t/g, '    ').length
+
+/** The item lines in `html` put into lists, an item indented by two or more in a list within the item above it. */
+function nestLists(html: string): string {
+  const out: string[] = []
+  const open: OpenList[] = []
+  // The lists, outermost first, that only indented lines (more of their last items) have interrupted.
+  let ended: OpenList[] = []
+  // Items of one list are joined into its line, which later passes leave alone.
+  let run = ''
+
+  const closeTo = (depth: number) => {
+    while (open.length > depth) run += `</li></${open.pop()!.tag}>`
+  }
+  const endRun = () => {
+    if (open.length === 0) return
+    ended.push(...open)
+    closeTo(0)
+    out.push(run)
+    run = ''
+  }
+
+  for (const line of html.split('\n')) {
+    const item = ITEM_LINE.exec(line)
+    if (!item) {
+      endRun()
+      if (/^\S/.test(line)) ended = []
+      else if (line.trim() !== '') {
+        // Text of an outer item ends the lists within that item.
+        const width = indentWidth(/^\s*/.exec(line)![0])
+        while (ended.length > 1 && width < ended[ended.length - 1].indent + 2) ended.pop()
+      }
+      out.push(line)
+      continue
+    }
+    const [, className, indentText, number, content] = item
+    const indent = Number(indentText)
+    const tag = number === undefined ? 'ul' : 'ol'
+    // Written further out than the list being written, which is more of an item
+    // of an interrupted one: this item goes on from there, not from here.
+    if (ended.length > 0 && indent < ended[ended.length - 1].indent + 2) closeTo(0)
+    // Up to the list this item is in, or whose last item it is under.
+    while (open.length > 1 && indent < open[open.length - 2].indent + 2) closeTo(open.length - 1)
+    let list = open.at(-1)
+    if (list && indent < list.indent + 2 && list.tag !== tag) {
+      closeTo(open.length - 1)
+      list = undefined
+    }
+    if (list && indent < list.indent + 2) {
+      run += '</li>\n'
+      list.indent = indent
+      list.n++
+    } else {
+      // An ordered list goes on from its own number after what interrupted it.
+      // Where every item is written `1.`, that is the number after the last one.
+      let n = Number(number ?? 1)
+      if (open.length === 0) {
+        let before: OpenList | undefined
+        while (ended.length > 0 && indent < ended[ended.length - 1].indent + 2) before = ended.pop()
+        if (before?.tag === 'ol' && tag === 'ol' && n === 1) n = before.n + 1
+      }
+      const start = tag === 'ol' && n !== 1 ? ` start="${n}"` : ''
+      run += `<${tag} class="md-${tag}"${start}>`
+      open.push({ tag, indent, n })
+    }
+    run += `<li class="${className}">${content}`
+  }
+  endRun()
+  return out.join('\n')
+}
+
 export function parseMarkdown(content: string, options: ParseMarkdownOptions = {}): string {
   const protectedHtml: string[] = []
   const protectHtml = (value: string) => {
@@ -518,24 +595,15 @@ export function parseMarkdown(content: string, options: ParseMarkdownOptions = {
   // Definition lists (term\n: definition)
   html = html.replace(/^(.+)\n:\s+(.+)$/gm, '<dl class="md-dl"><dt class="md-dt">$1</dt><dd class="md-dd">$2</dd></dl>')
 
-  // Task lists (before general lists)
-  html = html.replace(/^[\s]*[-*+]\s+\[x\]\s+(.+)$/gim, '<li class="md-li md-task-li"><input type="checkbox" checked disabled class="md-checkbox" /><span>$1</span></li>')
-  html = html.replace(/^[\s]*[-*+]\s+\[ \]\s+(.+)$/gm, '<li class="md-li md-task-li"><input type="checkbox" disabled class="md-checkbox" /><span>$1</span></li>')
-
-  // Unordered lists
-  html = html.replace(/^[\s]*[-*+]\s+(.+)$/gm, (match) => {
-    if (match.includes('md-task-li')) return match
-    return match.replace(/^[\s]*[-*+]\s+(.+)$/gm, '<li class="md-li">$1</li>')
+  // Lists. The blank lines before an item go with it, so a loose list is one list.
+  html = html.replace(/^(?:[^\S\n]*\n)*([^\S\n]*)([-*+]|\d{1,9}\.)\s+([^\n]+)$/gm, (_, indent: string, marker: string, text: string) => {
+    const width = indentWidth(indent)
+    if (/\d/.test(marker)) return `<li class="md-oli" data-i="${width}" data-n="${Number.parseInt(marker, 10)}">${text}</li>`
+    const task = /^\[([ x])\]\s+([^\n]+)$/i.exec(text)
+    if (!task) return `<li class="md-li" data-i="${width}">${text}</li>`
+    return `<li class="md-li md-task-li" data-i="${width}"><input type="checkbox"${task[1] === ' ' ? '' : ' checked'} disabled class="md-checkbox" /><span>${task[2]}</span></li>`
   })
-  html = html.replace(/(<li class="md-li[^"]*">.*<\/li>\n?)+/g, '<ul class="md-ul">$&</ul>')
-
-  // Ordered lists
-  html = html.replace(/^[\s]*(\d{1,9})\.\s+(.+)$/gm, '<li class="md-oli" data-n="$1">$2</li>')
-  // A list interrupted by a paragraph or an image goes on from its own number.
-  html = html.replace(/<li class="md-oli" data-n="(\d+)">.*<\/li>\n?(?:<li class="md-oli" data-n="\d+">.*<\/li>\n?)*/g, (list, first: string) => {
-    const start = Number(first) === 1 ? '' : ` start="${Number(first)}"`
-    return `<ol class="md-ol"${start}>${list.replace(/(<li class="md-oli") data-n="\d+"/g, '$1')}</ol>`
-  })
+  html = nestLists(html)
 
   // Tables with alignment support and striped rows
   const tableRegex = /^\|(.+)\|\n\|([-| :]+)\|\n((?:\|.+\|\n?)*)/gm
@@ -1446,6 +1514,9 @@ const markdownBodyStyles = `
 
 /* Lists */
 .markdown-preview .md-ul, .markdown-preview .md-ol { padding-left: 2em; margin: 0 0 16px; }
+.markdown-preview .md-ul { list-style: disc; }
+.markdown-preview .md-ol, .markdown-preview .md-footnote-list { list-style: decimal; }
+.markdown-preview li > .md-ul, .markdown-preview li > .md-ol { margin: 0; }
 .markdown-preview .md-li, .markdown-preview .md-oli { margin: 4px 0; padding-left: 4px; }
 .markdown-preview .md-li::marker { color: var(--text-muted); }
 .markdown-preview .md-oli::marker { color: var(--text-muted); font-weight: 500; }
@@ -1455,9 +1526,13 @@ const markdownBodyStyles = `
   list-style: none;
   margin-left: -1.5em;
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
-  gap: 4px;
+  column-gap: 4px;
 }
+.markdown-preview .md-task-li > span { flex: 1; min-width: 0; }
+/* A list in a task goes on a line of its own, under the task's text. */
+.markdown-preview .md-task-li > .md-ul, .markdown-preview .md-task-li > .md-ol { flex-basis: 100%; padding-left: 3.4em; }
 .markdown-preview .md-checkbox {
   margin: 4px 6px 0 0;
   width: 14px;
@@ -1465,7 +1540,7 @@ const markdownBodyStyles = `
   accent-color: var(--accent-blue, #388bfd);
   flex-shrink: 0;
 }
-.markdown-preview .md-task-li:has(input:checked) span {
+.markdown-preview .md-checkbox:checked + span {
   text-decoration: line-through;
   color: var(--text-muted);
 }

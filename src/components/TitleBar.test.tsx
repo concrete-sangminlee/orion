@@ -131,6 +131,24 @@ describe('TitleBar menu bar keyboard and roles', () => {
     expect(screen.queryByRole('menu')).toBeNull()
   })
 
+  it('a shortcut closes the open menu and still reaches the app', () => {
+    const reached = vi.fn()
+    window.addEventListener('keydown', reached)
+    render(<TitleBar />)
+    for (const key of [{ key: 'p', ctrlKey: true }, { key: ',', metaKey: true }, { key: 'F12' }]) {
+      fireEvent.mouseDown(screen.getByRole('menuitem', { name: 'File' }))
+      expect(screen.getByRole('menu')).toBeTruthy()
+      // Holding the modifier alone is not a shortcut yet.
+      fireEvent.keyDown(document.body, { key: 'Control', ctrlKey: true })
+      expect(screen.getByRole('menu')).toBeTruthy()
+      reached.mockClear()
+      expect(fireEvent.keyDown(document.body, key)).toBe(true)
+      expect(screen.queryByRole('menu')).toBeNull()
+      expect(reached).toHaveBeenCalledTimes(1)
+    }
+    window.removeEventListener('keydown', reached)
+  })
+
   it('ArrowRight on a focused top button moves along the bar', () => {
     render(<TitleBar />)
     const file = screen.getByRole('menuitem', { name: 'File' })

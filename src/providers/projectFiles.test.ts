@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { FileNode } from '@shared/types'
-import { exportsSeparately, FileIndex, importedModules, mentions, modulesNaming, parseImportAliases, resolveImport } from './projectFiles'
+import { exportsName, exportsSeparately, FileIndex, importedModules, mentions, modulesNaming, modulesRequiredFor, parseImportAliases, resolveImport } from './projectFiles'
 
 const index = (...paths: string[]) => new FileIndex(paths.map((path): FileNode => ({ path, name: path.split(/[\\/]/).pop()!, type: 'file' })))
 
@@ -47,9 +47,39 @@ describe('reading source text', () => {
     expect(modulesNaming(text, 'help')).toEqual([])
   })
 
+  it('lists the modules a name is required from', () => {
+    expect(modulesRequiredFor("const { a, helper: h } = require('./x')", 'helper')).toEqual(['./x'])
+    expect(modulesRequiredFor("const { a: helper } = require('./x')", 'helper')).toEqual([])
+    expect(modulesRequiredFor("const x = require('./x')\nx.helper()", 'helper')).toEqual(['./x'])
+    expect(modulesRequiredFor("const x = require('./x')\ny.helper()", 'helper')).toEqual([])
+    expect(modulesRequiredFor("require('./x').helper()", 'helper')).toEqual(['./x'])
+  })
+
+  it.each([
+    ['export const a = 1', true],
+    ['export default async function a() {}', true],
+    ['export const { a = 1, b } = x', false],
+    ['export const { b, a } = x', true],
+    ['export const { a: c } = x', false],
+    ['export { c as a }', true],
+    ['export { a as c }', false],
+    ['module.exports = { b, a: c }', true],
+    ['module.exports = { b: a }', false],
+    ['exports.a = 1', true],
+    ['export const api = { a: c }', false],
+  ])('%s exports a: %s', (text, expected) => {
+    expect(exportsName(text, 'a')).toBe(expected)
+  })
+
   it('matches whole identifiers, with $ part of them', () => {
     expect(mentions('a.$b()', '$b')).toBe(true)
     expect(mentions('$bc + a$b', '$b')).toBe(false)
+  })
+
+  it('looks through a file with a long string of data at once', () => {
+    // Tried again from every character, this took minutes.
+    const data = 'ab12'.repeat(75_000)
+    expect(modulesRequiredFor(`const data = '${data}'\nconst a = require('./a')\na.b()\n`, 'b')).toEqual(['./a'])
   })
 
   it('sees exports away from the declaration', () => {

@@ -213,8 +213,12 @@ export interface EditorStore {
   switchToNextTab: () => void
   switchToPrevTab: () => void
   updateFileContent: (path: string, content: string) => void
+  /** Edits of several tabs in one update: one each re-rendered the tabs hundreds of times. */
+  updateFileContents: (edits: Array<{ path: string; content: string }>) => void
   markAiModified: (path: string) => void
   markSaved: (path: string) => void
+  /** Several tabs in one update. */
+  markAllSaved: (paths: string[]) => void
   reorderFiles: (fromIndex: number, toIndex: number) => void
   pinFile: (path: string) => void
   pinTab: (path: string) => void
@@ -453,14 +457,20 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       ...pushTabHistory(state.tabHistory, state.tabHistoryIndex, path),
     })),
 
-  updateFileContent: (path, content) =>
-    set((state) => ({
-      openFiles: state.openFiles.map((f) =>
-        f.path === path ? { ...f, content, isModified: true, isPinned: true } : f
-      ),
-      // Editing a file pins it
-      previewPath: state.previewPath === path ? null : state.previewPath,
-    })),
+  updateFileContent: (path, content) => get().updateFileContents([{ path, content }]),
+
+  updateFileContents: (edits) =>
+    set((state) => {
+      const contents = new Map(edits.map((edit) => [edit.path, edit.content]))
+      return {
+        openFiles: state.openFiles.map((f) => {
+          const content = contents.get(f.path)
+          return content === undefined ? f : { ...f, content, isModified: true, isPinned: true }
+        }),
+        // Editing a file pins it
+        previewPath: state.previewPath !== null && contents.has(state.previewPath) ? null : state.previewPath,
+      }
+    }),
 
   markAiModified: (path) =>
     set((state) => ({
@@ -470,17 +480,19 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       previewPath: state.previewPath === path ? null : state.previewPath,
     })),
 
-  markSaved: (path) =>
+  markSaved: (path) => get().markAllSaved([path]),
+
+  markAllSaved: (paths) =>
     set((state) => {
       // Clear recovery snapshot when file is saved
       const newSnapshots = { ...state.unsavedSnapshots }
-      delete newSnapshots[path]
+      for (const path of paths) delete newSnapshots[path]
       persistRecoverySnapshots(newSnapshots)
 
       return {
         // The disk now holds this buffer, so any conflict flag is resolved.
         openFiles: state.openFiles.map((f) =>
-          f.path === path ? { ...f, isModified: false, hasExternalChange: false, isDeletedOnDisk: false } : f
+          paths.includes(f.path) ? { ...f, isModified: false, hasExternalChange: false, isDeletedOnDisk: false } : f
         ),
         unsavedSnapshots: newSnapshots,
       }

@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { act, renderHook } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
-import { getPreviousSessionEntries, getRecoveryEntries, restoreRecoveryEntries, setPreviousSessionAside, useAutoSave, useRecoveryCheck } from './useAutoSave'
+import { getLastSessionEntries, getPreviousSessionEntries, getRecoveryEntries, restoreRecoveryEntries, setPreviousSessionAside, useAutoSave, useRecoveryCheck } from './useAutoSave'
 import { useEditorStore } from '@/store/editor'
 import { useToastStore } from '@/store/toast'
 import { canAutoSave, needsSaveLocation } from '@/utils/saveGuards'
@@ -327,6 +327,22 @@ describe('recovery copies of discarded edits', () => {
     expect(getPreviousSessionEntries().map((e) => e.content)).toEqual(['unsaved last session'])
   })
 
+  it('tells what the last session left from copies still undecided from before it', () => {
+    const { result } = renderHook(() => useAutoSave())
+    const restart = () => {
+      const leftBehind = { ...localStorage }
+      useEditorStore.setState({ openFiles: [] })
+      for (const [key, value] of Object.entries(leftBehind)) localStorage.setItem(key, value)
+      setPreviousSessionAside()
+    }
+    act(() => result.current.scheduleAutoSave('/workspace/a.ts', 'crashed'))
+    restart()
+    expect(getLastSessionEntries().map((e) => e.path)).toEqual(['/workspace/a.ts'])
+    restart()
+    expect(getLastSessionEntries()).toEqual([])
+    expect(getPreviousSessionEntries().map((e) => e.path)).toEqual(['/workspace/a.ts'])
+  })
+
   it('forgets the copy of a buffer reloaded from disk', () => {
     const { result } = renderHook(() => useAutoSave())
     act(() => {
@@ -591,6 +607,78 @@ describe('auto-save while typing', () => {
     } finally {
       vi.restoreAllMocks()
     }
+  })
+
+  it('writes many files a few at a time and marks them as saved in few updates', async () => {
+    const paths = Array.from({ length: 60 }, (_, i) => `/workspace/m${i}.ts`)
+    openModifiedFiles(...paths)
+    const finish: Array<() => void> = []
+    writeFile.mockImplementation(() => new Promise((resolve) => { finish.push(() => resolve({ success: true })) }))
+    const updates = vi.fn()
+    const unsubscribe = useEditorStore.subscribe(updates)
+    const { result } = renderHook(() => useAutoSave())
+    const contentOf = (path: string) => useEditorStore.getState().openFiles.find((f) => f.path === path)!.content
+    await act(async () => {
+      for (const path of paths) result.current.scheduleAutoSave(path, contentOf(path))
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    let most = 0
+    while (finish.length > 0) {
+      most = Math.max(most, finish.length)
+      await act(async () => {
+        finish.splice(0).forEach((done) => done())
+        await vi.advanceTimersByTimeAsync(0)
+      })
+    }
+    unsubscribe()
+    expect(most).toBeLessThanOrEqual(8)
+    expect(writeFile).toHaveBeenCalledTimes(60)
+    expect(useEditorStore.getState().openFiles.some((f) => f.isModified)).toBe(false)
+    expect(getRecoveryEntries()).toEqual([])
+    expect(updates.mock.calls.length).toBeLessThan(10)
+  })
+
+  it('writes the newest text of a file that was edited while it waited for its turn', async () => {
+    const paths = Array.from({ length: 9 }, (_, i) => `/workspace/m${i}.ts`)
+    openModifiedFiles(...paths)
+    const finish: Array<() => void> = []
+    writeFile.mockImplementation(() => new Promise((resolve) => { finish.push(() => resolve({ success: true })) }))
+    const { result } = renderHook(() => useAutoSave())
+    await act(async () => {
+      for (const path of paths) result.current.scheduleAutoSave(path, '')
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    expect(writeFile).toHaveBeenCalledTimes(8)
+    useEditorStore.getState().updateFileContent(paths[8], 'newer')
+    while (finish.length > 0) {
+      await act(async () => {
+        finish.splice(0).forEach((done) => done())
+        await vi.advanceTimersByTimeAsync(0)
+      })
+    }
+    expect(writeFile.mock.calls.filter(([path]) => path === paths[8]).map(([, text]) => text)).toEqual(['newer'])
+    expect(useEditorStore.getState().openFiles.some((f) => f.isModified)).toBe(false)
+  })
+
+  it('does not report a write that worked as failed when marking it as saved throws', async () => {
+    const markAllSaved = vi.spyOn(useEditorStore.getState(), 'markAllSaved')
+    const { result } = renderHook(() => useAutoSave())
+    act(() => {
+      useEditorStore.getState().updateFileContent('/workspace/a.ts', 'x')
+      result.current.scheduleAutoSave('/workspace/a.ts', 'x')
+    })
+    const failure = new Error('Minified React error #185')
+    markAllSaved.mockImplementationOnce(() => { throw failure })
+    const uncaught: unknown[] = []
+    const onRejection = (reason: unknown) => { uncaught.push(reason) }
+    process.on('unhandledRejection', onRejection)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    vi.useRealTimers()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    process.off('unhandledRejection', onRejection)
+    markAllSaved.mockRestore()
+    expect(uncaught).toEqual([failure])
+    expect(useToastStore.getState().toasts).toEqual([])
   })
 
   it('reports a file it cannot write once, instead of failing silently', async () => {

@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { useToastStore } from '@/store/toast'
 import JsonTreeViewer, { JSON_CHILD_PAGE, editedLiteral, replaceJsonValue, subtreeMatches } from './JsonTreeViewer'
 
 const DOC = '{\n    "port": "3000",\n    "big": 12345678901234567890,\n    "a.b": { "list": [1, "x", true] },\n    "flag": false\n}\n'
@@ -106,6 +107,68 @@ describe('JsonTreeViewer when the file is reloaded while a value is edited', () 
     view.rerender(<JsonTreeViewer content={'{"port":8080,"keep":2}'} onChange={onChange} />)
     view.unmount()
     expect(onChange).toHaveBeenCalledExactlyOnceWith('{"port":9,"keep":2}')
+  })
+})
+
+describe('JsonTreeViewer when the edited value itself changed outside', () => {
+  afterEach(() => cleanup())
+
+  const open = (content: string, shown: string) => {
+    useToastStore.setState({ toasts: [], notifications: [] })
+    const onChange = vi.fn()
+    const view = render(<JsonTreeViewer content={content} onChange={onChange} />)
+    fireEvent.click(screen.getByText(shown))
+    const input = screen.getByDisplayValue(shown.replace(/"/g, ''))
+    const reload = (text: string) => view.rerender(<JsonTreeViewer content={text} onChange={onChange} />)
+    return { onChange, input, reload }
+  }
+  const toasts = () => useToastStore.getState().notifications.map((n) => n.message)
+
+  it('leaves the new value alone when nothing was typed', () => {
+    const { onChange, input, reload } = open('{"port":1}', '1')
+    reload('{"port":5}')
+    fireEvent.blur(input)
+    expect(onChange).not.toHaveBeenCalled()
+    expect(toasts()).toEqual([])
+  })
+
+  it.each([
+    ['the value is another one', '{"port":1}', '1', '{"port":5}'],
+    ['an item was inserted before it', '["a","b"]', '"b"', '["new","a","b"]'],
+    ['an item with the same value moved into its place', '[{"id":1,"on":true}]', 'true', '[{"id":2,"on":true},{"id":1,"on":true}]'],
+  ])('drops what was typed and says so: %s', (_, before, shown, after) => {
+    const { onChange, input, reload } = open(before, shown)
+    fireEvent.change(input, { target: { value: '9' } })
+    reload(after)
+    fireEvent.blur(input)
+    expect(onChange).not.toHaveBeenCalled()
+    expect(toasts()).toEqual([expect.stringContaining('the file changed')])
+  })
+
+  it('still writes an array item whose list grew behind it', () => {
+    const { onChange, input, reload } = open('["a","b"]', '"b"')
+    fireEvent.change(input, { target: { value: 'B' } })
+    reload('["a","b","c"]')
+    fireEvent.blur(input)
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('["a","B","c"]')
+  })
+})
+
+describe('JsonTreeViewer when the editor takes focus from the edit box', () => {
+  afterEach(() => cleanup())
+
+  // What EditorPanel does before Save and Close: the value must be in the
+  // buffer when blur() returns. It tells the box from the filter by the placeholder.
+  it('hands the value over during blur()', () => {
+    const onChange = vi.fn()
+    render(<JsonTreeViewer content={'{"k":"old"}'} onChange={onChange} />)
+    fireEvent.click(screen.getByText('"old"'))
+    const input = screen.getByDisplayValue('old') as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'new' } })
+    expect(document.activeElement).toBe(input)
+    expect(input.placeholder).toBe('')
+    input.blur()
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('{"k":"new"}')
   })
 })
 

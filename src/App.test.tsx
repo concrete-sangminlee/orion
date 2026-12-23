@@ -9,11 +9,11 @@ import { useToastStore } from '@/store/toast'
 import { consumeChatFocus } from '@/utils/chatFocus'
 import App from './App'
 
-const bottomPanel = vi.hoisted(() => ({ focusRequest: 0 }))
+const bottomPanel = vi.hoisted(() => ({ focusRequest: 0, covered: false }))
 
 // The layout, its events and the focus are what is tested here, not the panels.
 vi.mock('./panels/BottomPanel', () => ({
-  default: ({ focusRequest }: { focusRequest: number }) => { bottomPanel.focusRequest = focusRequest; return null },
+  default: (props: { focusRequest: number; covered: boolean }) => { Object.assign(bottomPanel, props); return null },
 }))
 vi.mock('./panels/EditorPanel', () => ({
   default: function Editor() {
@@ -122,12 +122,60 @@ describe('App focus', () => {
     expect(shown).toHaveBeenCalledTimes(1)
   })
 
+  it('an earlier Ctrl+K elsewhere, or one Monaco no longer waits after, does not keep Ctrl+L from the chat', async () => {
+    await renderApp()
+    const shown = vi.fn()
+    window.addEventListener('orion:show-chat', shown)
+    const code = screen.getByLabelText('code')
+    code.addEventListener('keydown', (e) => e.stopPropagation()) // As Monaco does.
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+    try {
+      fireEvent.keyDown(document.body, { key: 'k', ctrlKey: true })
+      fireEvent.keyDown(code, { key: 'l', ctrlKey: true })
+      expect(shown).toHaveBeenCalledTimes(1)
+
+      fireEvent.keyDown(code, { key: 'k', ctrlKey: true })
+      now.mockReturnValue(1_004_000)
+      fireEvent.keyDown(code, { key: 'l', ctrlKey: true })
+      expect(shown).toHaveBeenCalledTimes(1)
+
+      fireEvent.keyDown(code, { key: 'k', ctrlKey: true })
+      now.mockReturnValue(1_010_000)
+      fireEvent.keyDown(code, { key: 'l', ctrlKey: true })
+      expect(shown).toHaveBeenCalledTimes(2)
+    } finally {
+      now.mockRestore()
+      window.removeEventListener('orion:show-chat', shown)
+    }
+  })
+
   it('the terminal toggle asks for the focus only when it opens the panel', async () => {
     await renderApp()
     await dispatch('orion:toggle-terminal')
     expect(bottomPanel.focusRequest).toBe(0)
     await dispatch('orion:toggle-terminal')
     expect(bottomPanel.focusRequest).toBe(1)
+  })
+
+  it('tells the bottom panel while the palette lies over it', async () => {
+    await renderApp()
+    expect(bottomPanel.covered).toBe(false)
+    fireEvent.keyDown(window, { key: 'P', ctrlKey: true, shiftKey: true })
+    expect(bottomPanel.covered).toBe(true)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(bottomPanel.covered).toBe(false)
+  })
+})
+
+describe('App title bar', () => {
+  it('lets its menus drop down out of it, except in zen mode', async () => {
+    await renderApp()
+    const bar = document.querySelector<HTMLElement>('[role="banner"]')!
+    expect(bar.style.overflow).toBe('visible')
+    await dispatch('orion:toggle-zen-mode')
+    expect(bar.style).toMatchObject({ overflow: 'hidden', maxHeight: '0px' })
+    await dispatch('orion:toggle-zen-mode')
+    expect(bar.style.overflow).toBe('visible')
   })
 })
 

@@ -130,6 +130,29 @@ export function modulesNaming(text: string, name: string): string[] {
     .map((m) => m[3])
 }
 
+/** The modules `text` takes `name` from with require: destructured, or as a member. */
+export function modulesRequiredFor(text: string, name: string): string[] {
+  const required = String.raw`require\s*\(\s*(['"])([^'"\n]+)\N\s*\)`
+  const call = (group: number) => required.replace('\\N', `\\${group}`)
+  const member = `\\s*\\??\\.\\s*${escapeRegExp(name)}(?![\\w$])`
+  return [...new Set([
+    // Only the property's name counts in `{ name: other }`.
+    ...[...text.matchAll(new RegExp(`\\{([^{}]*)\\}\\s*=\\s*${call(2)}`, 'g'))]
+      .filter((m) => m[1].split(',').some((part) => part.split(/[:=]/)[0].trim() === name))
+      .map((m) => m[3]),
+    ...[...text.matchAll(new RegExp(call(1) + member, 'g'))].map((m) => m[2]),
+    // From the start of the word: a long string of data took minutes.
+    ...[...text.matchAll(new RegExp(`(?<![\\w$])([\\w$]+)\\s*=\\s*${call(2)}`, 'g'))]
+      .filter((m) => new RegExp(`(?<![\\w$.])${escapeRegExp(m[1])}${member}`).test(text))
+      .map((m) => m[3]),
+  ])]
+}
+
+/** The modules a file passes on whole: `export * from`. */
+export function reexportedModules(text: string): string[] {
+  return [...text.matchAll(/\bexport\s*\*\s*from\s*(['"])([^'"\n]+)\1/g)].map((m) => m[2])
+}
+
 /** Whether a file exports `name` away from its declaration: `export { name }`, `export default name`, module.exports. */
 export function exportsSeparately(text: string, name: string): boolean {
   return /\bexport\s*=|\bexports\b/.test(text)
@@ -141,4 +164,14 @@ export function exportsSeparately(text: string, name: string): boolean {
 export function mayExport(text: string, name: string): boolean {
   return exportsSeparately(text, name)
     || new RegExp(`\\bexport\\b[^;\\n]*(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`).test(text)
+}
+
+/** Whether a file exports something as `name`: `export const name`, `export { x as name }`, `exports.name =`, `module.exports = { name: x }`. */
+export function exportsName(text: string, name: string): boolean {
+  const n = `(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`
+  return new RegExp(`\\bexport\\s+(?:(?:default|declare|abstract|async|const)\\s+)*(?:const|let|var|function\\s*\\*?|class|interface|type|enum|namespace)?\\s*${n}`).test(text)
+    || [...text.matchAll(/\bexport\s+(?:const|let|var)\s*[{[]([^=]*)[}\]]\s*[:=]/g)].some((m) => m[1].split(',').some((part) => part.split(':').pop()!.trim() === name))
+    || new RegExp(`\\bexports\\s*\\.\\s*${n}`).test(text)
+    || [...text.matchAll(/\bexport\s*(?:type\s*)?\{([^}]*)\}/g)].some((m) => m[1].split(',').some((part) => part.trim().split(/\s+/).pop() === name))
+    || [...text.matchAll(/\bexports\s*=\s*\{([\s\S]*)/g)].some((m) => new RegExp(`(?:^|[{,])\\s*${n}\\s*[:,}(]`).test(m[1]))
 }

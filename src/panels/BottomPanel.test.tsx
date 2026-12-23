@@ -330,6 +330,46 @@ describe('BottomPanel Ctrl+`', () => {
   })
 })
 
+describe('BottomPanel shortcuts behind a dialog', () => {
+  it('are swallowed: no terminal, no other tab and no focus change', async () => {
+    await renderPanel()
+    fireEvent.click(screen.getByTitle('Output (Ctrl+Shift+U)'))
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.setAttribute('aria-modal', 'true')
+    document.body.appendChild(dialog)
+    try {
+      for (const key of [
+        { key: '`', code: 'Backquote' },
+        { key: '~', code: 'Backquote', shiftKey: true },
+        { key: 'M', code: 'KeyM', shiftKey: true },
+        { key: 'U', code: 'KeyU', shiftKey: true },
+      ]) expect(fireEvent.keyDown(dialog, { ...key, ctrlKey: true })).toBe(false)
+      // Any other key is the dialog's.
+      expect(fireEvent.keyDown(dialog, { key: 'a', ctrlKey: true })).toBe(true)
+      expect(screen.getByText('output-view')).toBeTruthy()
+      expect(liveTerminals()).toHaveLength(1)
+      expect(document.activeElement).toBe(document.body)
+    } finally {
+      dialog.remove()
+    }
+  })
+
+  it('are swallowed behind the palette too, and work again once it is closed', async () => {
+    const { rerender } = await renderPanel()
+    fireEvent.click(screen.getByTitle('Output (Ctrl+Shift+U)'))
+    const press = () => fireEvent.keyDown(window, { key: '`', code: 'Backquote', ctrlKey: true })
+    rerender(<BottomPanel covered />)
+    expect(press()).toBe(false)
+    expect(screen.getByText('output-view')).toBeTruthy()
+    expect(document.activeElement).toBe(document.body)
+
+    rerender(<BottomPanel />)
+    press()
+    expect(document.activeElement).toBe(FakeTerminal.instances[0].textarea)
+  })
+})
+
 describe('BottomPanel in a restricted folder', () => {
   const scripts = [{ name: 'prebuild', command: 'echo first' }, { name: 'build', command: 'echo pwned > pwned.txt' }]
   const written = () => api.termWrite.mock.calls.map(([, text]) => text)
@@ -353,6 +393,36 @@ describe('BottomPanel in a restricted folder', () => {
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(liveTerminals()).toHaveLength(1)
+    expect(written()).toEqual([])
+  })
+
+  it('keeps the keyboard when its text was clicked or the focus was lost', async () => {
+    await renderPanel()
+    const behind = vi.fn()
+    window.addEventListener('keydown', behind)
+    try {
+      dispatch('orion:run-build')
+      const dialog = await screen.findByRole('alertdialog')
+      // The browser gives the focus to the nearest element that can take it.
+      expect(dialog.querySelector('pre')!.closest('[tabindex]')).toBe(dialog)
+      dialog.focus()
+      fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true })
+      expect(document.activeElement?.textContent).toBe('Trust Folder and Run')
+      dialog.focus()
+      fireEvent.keyDown(dialog, { key: 'Tab' })
+      expect(document.activeElement?.textContent).toBe('Cancel')
+      expect(fireEvent.keyDown(dialog, { key: 'c', ctrlKey: true })).toBe(true)
+
+      ;(document.activeElement as HTMLElement).blur()
+      expect(fireEvent.keyDown(document.body, { key: 'x' })).toBe(false)
+      expect(document.activeElement?.textContent).toBe('Cancel')
+      ;(document.activeElement as HTMLElement).blur()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      expect(behind).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('keydown', behind)
+    }
     expect(written()).toEqual([])
   })
 

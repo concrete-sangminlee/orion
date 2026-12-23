@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { ChevronRight, ChevronDown, Copy, Search } from 'lucide-react'
+import { useToastStore } from '@/store/toast'
 
 type PathSegment = string | number
 
@@ -127,6 +128,27 @@ export function editedLiteral(previous: unknown, text: string): string | null {
   return JSON.stringify(text)
 }
 
+/**
+ * True when `segments` still leads to the value it led to in `before`. An item
+ * of an array has no name, only a place, and an insertion moves it: it counts
+ * as the same only while its content is.
+ */
+export function isSameTarget(before: unknown, after: unknown, segments: PathSegment[]): boolean {
+  let a = before
+  let b = after
+  for (const key of segments) {
+    if (a === null || typeof a !== 'object' || b === null || typeof b !== 'object') return false
+    if (Array.isArray(a) !== Array.isArray(b) || !Object.hasOwn(b, key)) return false
+    a = (a as Record<PathSegment, unknown>)[key]
+    b = (b as Record<PathSegment, unknown>)[key]
+    if (typeof key === 'number' && JSON.stringify(a) !== JSON.stringify(b)) return false
+  }
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
+/** The document an edit was started on, the value and the text its box opened with. */
+interface EditStart { doc: unknown; value: unknown; text: string }
+
 // ── Filtering ───────────────────────────────────────────
 /** Children rendered at first under one node; "Show N more" adds this many again. */
 export const JSON_CHILD_PAGE = 100
@@ -164,6 +186,7 @@ function JsonNode({
   depth,
   defaultExpanded,
   filter,
+  getDoc,
   onEdit,
 }: {
   name: string | number | null
@@ -173,13 +196,15 @@ function JsonNode({
   depth: number
   defaultExpanded: boolean
   filter: string
-  onEdit: (segments: PathSegment[], literal: string) => void
+  getDoc: () => unknown
+  /** `startDoc` is the document as it was when the edit began. */
+  onEdit: (segments: PathSegment[], literal: string, startDoc: unknown) => void
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded && depth < 2)
   const [editing, setEditing] = useState(false)
   const [editValue, setEditValue] = useState('')
   // Enter/Escape unmount the input, which may still fire blur: end each edit once.
-  const editEndedRef = useRef(true)
+  const editRef = useRef<EditStart | null>(null)
   const finishEditRef = useRef(() => {})
   // React delivers no blur for an input it removes. Switching tabs with the
   // keyboard while editing commits the value to this file, as a click does.
@@ -217,25 +242,28 @@ function JsonNode({
 
   const handleStartEdit = () => {
     if (isExpandable) return
-    editEndedRef.current = false
+    const text = type === 'string' ? (value as string) : JSON.stringify(value)
+    editRef.current = { doc: getDoc(), value, text }
     setEditing(true)
-    setEditValue(type === 'string' ? (value as string) : JSON.stringify(value))
+    setEditValue(text)
   }
 
   const handleFinishEdit = () => {
-    if (editEndedRef.current) return
-    editEndedRef.current = true
+    const start = editRef.current
+    if (!start) return
+    editRef.current = null
     setEditing(false)
-    // The file was reloaded and this is now an object or array: nothing to replace it with.
-    if (isExpandable) return
-    const literal = editedLiteral(value, editValue)
-    if (literal !== null) onEdit(segments, literal)
+    // Nothing typed: writing the text the box opened with would undo a change
+    // made to the file since.
+    if (editValue === start.text) return
+    const literal = editedLiteral(start.value, editValue)
+    if (literal !== null) onEdit(segments, literal, start.doc)
   }
 
   finishEditRef.current = handleFinishEdit
 
   const handleCancelEdit = () => {
-    editEndedRef.current = true
+    editRef.current = null
     setEditing(false)
   }
 
@@ -358,6 +386,7 @@ function JsonNode({
                 depth={depth + 1}
                 defaultExpanded={depth < 1}
                 filter={filter}
+                getDoc={getDoc}
                 onEdit={onEdit}
               />
             )
@@ -401,12 +430,20 @@ export default function JsonTreeViewer({
   // The text of the last render. A row removed by an external reload commits
   // its open edit while unmounting, through a callback of the render before:
   // applied to that render's text, the edit put the old file back.
-  const latestRef = useRef({ content, valid: true })
-  latestRef.current = { content, valid: parseError === null }
+  const latestRef = useRef<{ content: string; doc: unknown; valid: boolean }>({ content, doc: parsed, valid: true })
+  latestRef.current = { content, doc: parsed, valid: parseError === null }
+  const getDoc = useCallback(() => latestRef.current.doc, [])
 
-  const handleEdit = useCallback((segments: PathSegment[], literal: string) => {
-    const { content: current, valid } = latestRef.current
-    if (!onChange || !valid) return
+  const handleEdit = useCallback((segments: PathSegment[], literal: string, startDoc: unknown) => {
+    const { content: current, doc, valid } = latestRef.current
+    if (!onChange) return
+    if (!valid || !isSameTarget(startDoc, doc, segments)) {
+      useToastStore.getState().addToast({
+        type: 'warning',
+        message: 'The value was not changed: the file changed while you were editing it. Edit it again.',
+      })
+      return
+    }
     const next = replaceJsonValue(current, segments, literal)
     if (next !== null && next !== current) onChange(next)
   }, [onChange])
@@ -475,6 +512,7 @@ export default function JsonTreeViewer({
           depth={0}
           defaultExpanded={true}
           filter={filter}
+          getDoc={getDoc}
           onEdit={handleEdit}
         />
       </div>

@@ -34,15 +34,18 @@ function connectedEditors(): readonly MonacoEditor.ICodeEditor[] {
 }
 
 /**
- * The editor showing the active file (the active tab), whichever pane was used
- * last: for the Outline and other views that describe that file.
+ * The editor showing the active file (the active tab), for the Outline, the
+ * chat and other views that describe that file. When both panes show it, the
+ * one used last: its selection and cursor are the ones meant.
  */
 export function activeFileEditor(): MonacoEditor.ICodeEditor | null {
   const monaco = loader.__getMonacoInstance()
   const activePath = useEditorStore.getState().activeFilePath
   if (!monaco || !activePath) return null
   const uri = monaco.Uri.file(activePath).toString()
-  return connectedEditors().find((ed) => ed.getModel()?.uri.toString() === uri) ?? null
+  const showing = (ed: MonacoEditor.ICodeEditor | null) => ed?.getModel()?.uri.toString() === uri
+  const usedLast = targetEditor()
+  return showing(usedLast) ? usedLast : connectedEditors().find(showing) ?? null
 }
 
 /**
@@ -74,7 +77,7 @@ async function runActionIn(editor: MonacoEditor.ICodeEditor, actionId: string, t
  * there: the Outline panel's Peek References and Rename Symbol.
  */
 export async function runEditorActionAtSymbol(actionId: string, title: string, name: string, line: number): Promise<void> {
-  // Not the pane used last: the name and line are the active file's.
+  // Not a pane with another file, though used last: the name and line are the active file's.
   const editor = activeFileEditor()
   const model = editor?.getModel()
   if (!editor || !model) {

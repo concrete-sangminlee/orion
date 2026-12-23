@@ -1,4 +1,4 @@
-import { createContext, useState, useEffect, useCallback, useContext, useId } from 'react'
+import { createContext, useState, useEffect, useCallback, useContext, useId, useRef } from 'react'
 import { X, Check, Eye, EyeOff, ShieldCheck, Sparkles, Code, Palette, Plus, Trash2, Terminal, Keyboard, Settings, User, Download, Upload, Pencil, Copy, FileText, Info, RotateCcw } from 'lucide-react'
 import { useThemeStore } from '@/store/theme'
 import { useWorkspaceStore, DEFAULT_WORKSPACE_SETTINGS } from '@/store/workspace'
@@ -432,6 +432,13 @@ export default function SettingsModal({ open, onClose }: Props) {
     }
   }
 
+  // Take the focus on opening: left in the editor, typed text went into the
+  // file behind the dialog. App gives it back on closing.
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (open) dialogRef.current?.focus()
+  }, [open])
+
   if (!open) return null
 
   return (
@@ -445,13 +452,16 @@ export default function SettingsModal({ open, onClose }: Props) {
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        // Focusable, so that clicking its text keeps the focus inside.
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-modal-title"
         className="anim-scale-in"
         onClick={(e) => e.stopPropagation()}
         style={{
-          width: 720, maxHeight: '85vh',
+          width: 720, maxHeight: '85vh', outline: 'none',
           background: 'var(--bg-secondary)',
           border: '1px solid var(--border)',
           borderRadius: 12,

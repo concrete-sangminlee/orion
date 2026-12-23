@@ -227,6 +227,7 @@ vi.mock('@/components/MarkdownPreview', async () => {
 vi.mock('@/components/GhostTextProvider', () => ({ default: () => null }))
 vi.mock('@/components/EmmetProvider', () => ({ default: () => null }))
 
+import { saveAllFiles } from '@/commands/file'
 import EditorPanel from './EditorPanel'
 
 const file = (path: string, content: string, overrides: Partial<OpenFile> = {}): OpenFile => ({
@@ -898,6 +899,32 @@ describe('JSON tree view and tab switches', () => {
     const [a, b] = useEditorStore.getState().openFiles
     expect(a).toMatchObject({ content: '{"name":"renamed","version":"1"}', isModified: true })
     expect(b).toMatchObject({ content: '{"name":"pkg-b","version":"2"}', isModified: false })
+  })
+
+  /** A tree with `typed` in the open field of the value "old"; nothing took focus from it. */
+  async function editInTree(typed: string) {
+    openFiles([file('/w/a.json', '{"n":"old"}\n', { language: 'json' })])
+    await renderPanel()
+    await act(async () => { fireEvent.click(screen.getByTitle('Toggle Tree View')) })
+    fireEvent.click(screen.getByText('"old"'))
+    fireEvent.change(screen.getByDisplayValue('old'), { target: { value: typed } })
+    expect(document.activeElement).toBe(screen.getByDisplayValue(typed))
+  }
+
+  it.each(['orion:close-tab', 'orion:close-all-tabs'])('%s asks about a value still being edited instead of losing it', async (command) => {
+    await editInTree('new')
+    await dispatch(command)
+    const { openFiles: tabs, closeRequest } = useEditorStore.getState()
+    expect(tabs[0]).toMatchObject({ content: '{"n":"new"}\n', isModified: true })
+    expect(closeRequest?.unsaved).toEqual(['/w/a.json'])
+    useEditorStore.setState({ closeRequest: null })
+  })
+
+  it.each([['Ctrl+S', pressCtrlS], ['File > Save', () => dispatch('orion:save-file')], ['Save All', () => act(saveAllFiles)]])('%s writes a value still being edited', async (_name, save) => {
+    await editInTree('new')
+    await save()
+    expect(api.writeFile.mock.calls[0].slice(0, 2)).toEqual(['/w/a.json', '{"n":"new"}\n'])
+    expect(useEditorStore.getState().openFiles[0]).toMatchObject({ content: '{"n":"new"}\n', isModified: false })
   })
 
   it('writes nothing when no value was changed', async () => {

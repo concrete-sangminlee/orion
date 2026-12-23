@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, type ReactNode } from 'react'
+import { createContext, memo, useContext, useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, type CSSProperties, type ReactNode } from 'react'
 import { useChatStore } from '@/store/chat'
 import { useChatHistoryStore, type Conversation } from '@/store/chatHistory'
 import {
@@ -361,6 +361,15 @@ export function matchFileFormat(code: string, original: string): string {
   return original.includes('\r\n') ? text.replace(/\n/g, '\r\n') : text
 }
 
+/** The block is dark in every theme; the colours of a light theme are hard to read on it. */
+const CODE_BLOCK_COLORS = {
+  '--text-secondary': '#abb2bf',
+  '--text-muted': '#9da5b4',
+  '--accent': '#61afef',
+  '--accent-green': '#98c379',
+  '--accent-purple': '#c678dd',
+} as CSSProperties
+
 /** `complete` is false for a block that never closed: the reply was stopped or cut off, or is still arriving. */
 function CodeBlock({ language, code, complete }: { language: string; code: string; complete: boolean }) {
   const [copied, setCopied] = useState(false)
@@ -439,6 +448,7 @@ function CodeBlock({ language, code, complete }: { language: string; code: strin
         overflow: 'hidden',
         border: '1px solid var(--border)',
         background: '#282c34',
+        ...CODE_BLOCK_COLORS,
       }}
     >
       {/* Header */}
@@ -466,7 +476,6 @@ function CodeBlock({ language, code, complete }: { language: string; code: strin
                 : highlightLang === 'css' ? '#563d7c'
                 : highlightLang === 'html' ? '#e34c26'
                 : highlightLang === 'bash' ? '#89e051'
-                : highlightLang === 'json' ? '#292929'
                 : 'var(--text-muted)',
               fontFamily: 'var(--font-mono, monospace)',
               fontWeight: 600,
@@ -599,20 +608,23 @@ function CodeBlock({ language, code, complete }: { language: string; code: strin
             <div style={{
               display: 'flex',
               alignItems: 'center',
-              justifyContent: 'space-between',
+              // The buttons move to a line of their own rather than run out of view.
+              flexWrap: 'wrap',
+              gap: 6,
+              whiteSpace: 'nowrap',
               padding: '6px 10px',
               borderBottom: '1px solid rgba(255,255,255,0.06)',
             }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Eye size={11} style={{ color: 'var(--accent)' }} />
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', fontWeight: 600 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <Eye size={11} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', fontWeight: 600, flexShrink: 0 }}>
                   Diff Preview
                 </span>
-                <span style={{ fontSize: 9, color: 'var(--text-muted)' }}>
+                <span title={activeFilePath ?? undefined} style={{ fontSize: 9, color: 'var(--text-muted)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
                   {activeFilePath?.split(/[\\/]/).pop() || 'file'}
                 </span>
               </div>
-              <div style={{ display: 'flex', gap: 4 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 4, marginLeft: 'auto' }}>
                 <button
                   onClick={handleApplyConfirm}
                   style={{
@@ -1399,7 +1411,8 @@ function ModelDropdown({
   const current = models.find((m) => m.id === selectedModel)
 
   return (
-    <div ref={ref} style={{ position: 'relative', minWidth: 0 }}>
+    // Not positioned: the menu is placed in the button row, which spans the chat, so it cannot run out of it.
+    <div ref={ref} style={{ minWidth: 0 }}>
       <button
         onClick={() => setOpen(!open)}
         className="flex items-center gap-1.5 transition-colors duration-100"
@@ -1459,9 +1472,10 @@ function ModelDropdown({
           style={{
             position: 'absolute',
             bottom: '100%',
-            left: 0,
+            right: 8,
             marginBottom: 4,
-            minWidth: 240,
+            minWidth: 'min(240px, calc(100% - 16px))',
+            maxWidth: 'calc(100% - 16px)',
             background: 'var(--bg-secondary)',
             border: '1px solid var(--border)',
             borderRadius: 8,
@@ -1596,7 +1610,8 @@ function DropdownItem({
       </span>
       {/* Capability tags */}
       {model.capabilities && model.capabilities.length > 0 && (
-        <div style={{ display: 'flex', gap: 2 }}>
+        // One line high: a tag that does not fit wraps out of view, rather than push the name out of the menu.
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 2, minWidth: 0, height: 12, overflow: 'hidden' }}>
           {model.capabilities.slice(0, 3).map((cap) => {
             const meta = capabilityMeta[cap]
             return (
@@ -1648,6 +1663,14 @@ function formatRelativeDate(ts: number): string {
 const SIDEBAR_OPEN_KEY = 'orion-chat-sidebar-open'
 /** Narrower than this, a 220 px list beside the chat leaves no room to write: it opens over the chat instead. */
 const SIDEBAR_DOCK_MIN_WIDTH = 480
+
+/** The longest hint that fits on one line in a chat column this wide. */
+function inputHint(columnWidth: number): string {
+  if (columnWidth > 0 && columnWidth < 200) return 'Ask Orion...'
+  if (columnWidth < 280) return 'Ask Orion anything...'
+  if (columnWidth < 500) return 'Ask Orion anything about your code...'
+  return 'Ask Orion anything about your code...  (@ to mention, / for commands)'
+}
 
 function loadSidebarOpen(): boolean {
   try {
@@ -2226,6 +2249,8 @@ export default function ChatPanel() {
   const [sidebarOpen, setSidebarOpen] = useState(loadSidebarOpen)
   const [overlayOpen, setOverlayOpen] = useState(false)
   const [narrow, setNarrow] = useState(true)
+  const columnRef = useRef<HTMLDivElement>(null)
+  const [columnWidth, setColumnWidth] = useState(0)
   const [systemPrompt, setSystemPrompt] = useState('')
   const [showSystemPromptEditor, setShowSystemPromptEditor] = useState(false)
   const [pinnedMessages, setPinnedMessages] = useState<Set<string>>(new Set())
@@ -2240,11 +2265,14 @@ export default function ChatPanel() {
       const isNarrow = root.clientWidth < SIDEBAR_DOCK_MIN_WIDTH
       setNarrow(isNarrow)
       if (!isNarrow) setOverlayOpen(false)
+      setColumnWidth(columnRef.current?.clientWidth ?? 0)
     }
     measure()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(measure)
     observer.observe(root)
+    // Docking the History list narrows the column, not the panel.
+    if (columnRef.current) observer.observe(columnRef.current)
     return () => observer.disconnect()
   }, [])
 
@@ -2842,7 +2870,7 @@ export default function ChatPanel() {
       />
 
       {/* Main chat area */}
-      <div className="flex-1 flex flex-col min-w-0" style={{ background: 'var(--bg-primary)' }}>
+      <div ref={columnRef} className="flex-1 flex flex-col min-w-0" style={{ background: 'var(--bg-primary)' }}>
       {/* Header */}
       <div
         className="shrink-0 flex items-center px-3"
@@ -3548,7 +3576,7 @@ export default function ChatPanel() {
             onChange={handleInputChange}
             onKeyDown={handleKeyDown}
             // One line high: a longer hint is cut through the middle of its second line.
-            placeholder={narrow ? 'Ask Orion anything about your code...' : 'Ask Orion anything about your code...  (@ to mention, / for commands)'}
+            placeholder={inputHint(columnWidth)}
             rows={1}
             style={{
               width: '100%',
@@ -3590,7 +3618,7 @@ export default function ChatPanel() {
               <span style={{ fontVariantNumeric: 'tabular-nums' }}>{charCount} chars ~{approxTokens} tokens</span>
             </div>
           )}
-          <div className="flex items-center px-2 pb-2">
+          <div className="flex items-center px-2 pb-2" style={{ position: 'relative' }}>
             <button
               onClick={handleAttachFiles}
               style={{
@@ -3813,6 +3841,8 @@ function EmptyChat({ onInsertPrompt }: { onInsertPrompt?: (text: string) => void
         <div
           style={{
             display: 'inline-flex',
+            flexWrap: 'wrap',
+            justifyContent: 'center',
             alignItems: 'center',
             gap: 5,
             fontSize: 10,
@@ -3840,7 +3870,8 @@ function EmptyChat({ onInsertPrompt }: { onInsertPrompt?: (text: string) => void
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+          // One column where a title's longest word does not fit in half the width.
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 115px), 1fr))',
           gap: 8,
           maxWidth: 360,
           width: '100%',
@@ -3856,7 +3887,7 @@ function EmptyChat({ onInsertPrompt }: { onInsertPrompt?: (text: string) => void
               fontWeight: 500,
               color: 'var(--text-secondary)',
               background: 'rgba(255,255,255,0.02)',
-              padding: '11px 8px',
+              padding: '11px 6px',
               overflowWrap: 'anywhere',
               borderRadius: 10,
               border: '1px solid var(--border)',
@@ -3880,14 +3911,14 @@ function EmptyChat({ onInsertPrompt }: { onInsertPrompt?: (text: string) => void
               e.currentTarget.style.transform = 'translateY(0)'
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
               <ChipIcon
                 size={13}
                 style={{ color, flexShrink: 0 }}
               />
               <span style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 11.5 }}>{text}</span>
             </div>
-            <span style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.4, paddingLeft: 19 }}>{desc}</span>
+            <span style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.4, paddingLeft: 17 }}>{desc}</span>
           </button>
         ))}
       </div>
@@ -3896,6 +3927,8 @@ function EmptyChat({ onInsertPrompt }: { onInsertPrompt?: (text: string) => void
       <div
         style={{
           display: 'flex',
+          flexWrap: 'wrap',
+          justifyContent: 'center',
           alignItems: 'center',
           gap: 8,
           fontSize: 10,

@@ -255,6 +255,36 @@ try {
   await gutterMark.first().waitFor({ state: 'attached', timeout: 10_000 }).catch(() => {})
   check((await gutterMark.count()) > 0, 'the first file opened shows its git changes in the gutter')
 
+  // The title bar menus, with the mouse: they opened clipped to the bar, so
+  // nothing was seen or could be clicked. The mouse goes to where an item is;
+  // locator.click() would first scroll the item into view inside the bar.
+  const clickMenu = async (...labels) => {
+    await win.getByRole('menubar').getByRole('menuitem', { name: labels[0], exact: true }).click({ timeout: 10_000 })
+    for (const label of labels.slice(1)) {
+      const item = win.getByRole('menu').getByRole('menuitem', { name: label })
+      const box = await item.waitFor({ timeout: 10_000 }).then(() => item.boundingBox(), () => null)
+      if (!box) return ` (${label} did not appear)`
+      // In steps, as a hand moves: a gap on the way closes a submenu.
+      await win.mouse.move(box.x + 8, box.y + box.height / 2, { steps: 60 })
+    }
+    await win.mouse.down()
+    await win.mouse.up()
+    return ''
+  }
+  const paletteInput = win.locator('input[placeholder="Type a command..."]')
+  const viewMenu = await clickMenu('View', 'Command Palette')
+  await paletteInput.waitFor({ timeout: 10_000 }).catch(() => {})
+  check((await paletteInput.count()) === 1, `a title bar menu item can be clicked${viewMenu}`)
+  await win.keyboard.press('Escape')
+  await paletteInput.waitFor({ state: 'detached', timeout: 10_000 }).catch(() => {})
+  const barHeight = (wanted) => win
+    .waitForFunction((height) => Math.round(document.querySelector('[role="banner"]').getBoundingClientRect().height) === height, wanted, { timeout: 10_000 })
+    .then(() => true, () => false)
+  const zenMenu = await clickMenu('View', 'Appearance', 'Zen Mode')
+  check(await barHeight(0), `an item of a submenu can be clicked, and Zen Mode hides the title bar${zenMenu}`)
+  await win.keyboard.press('Escape')
+  check(await barHeight(38), 'Escape leaves Zen Mode and brings the title bar back')
+
   // Undo must stay inside the file: with one shared model, Ctrl+Z after
   // switching tabs restored the previous file's text into the current one.
   await openFile(secondFile)

@@ -11,6 +11,9 @@ import { syncBackgroundModels } from './backgroundModels'
 import { APPLY_TIMEOUT_MS, heldFilePaths, registerWorkspaceRename } from './rename'
 import { configureTypeScript } from './typescript'
 
+// Every rename starts the TypeScript service: seconds on a slow machine.
+vi.setConfig({ testTimeout: 120_000 })
+
 let live: ReturnType<typeof createLiveMonaco>
 let disk: Record<string, string>
 let onEdit: ReturnType<typeof vi.fn<(path: string, value: string) => void>>
@@ -187,12 +190,110 @@ describe('renaming across files', () => {
     expect(lastToast()?.message).toContain('1 file could not be checked')
   })
 
+  it('names a TypeScript file that takes the symbol with require, which is not followed', async () => {
+    setUp({
+      '/w/a.ts': A,
+      '/w/index.ts': "export * from './a'\n",
+      '/w/direct.ts': "const { helper } = require('./a')\nhelper()\n",
+      '/w/member.ts': "const all = require('./index')\nall.helper()\n",
+      '/w/other.ts': "const { helper } = require('./elsewhere')\n",
+      '/w/elsewhere.ts': 'export const helper = 1\n',
+      '/w/package.ts': "const { helper } = require('some-package')\n",
+    }, ['/w/a.ts'])
+    await rename('helper', 'renamed')
+    expect(lastToast()).toMatchObject({ type: 'warning', message: 'Renamed helper to renamed in 1 file. Not changed, but may use helper: direct.ts, member.ts.' })
+  })
+
+  it.each([
+    ['/other', 'a.ts is outside the open folder'],
+    [null, 'no folder is open'],
+  ])('says that only open files were changed when the open folder is %s', async (rootPath, reason) => {
+    setUp({ '/w/a.ts': A }, ['/w/a.ts'])
+    useFileStore.setState({ rootPath, fileTree: [] })
+    await rename('helper', 'renamed')
+    expect(lastToast()).toMatchObject({ type: 'warning', message: `Renamed helper to renamed in 1 file. Only open files were changed, because ${reason}.` })
+  })
+
+  it('says nothing of the kind for a local variable', async () => {
+    setUp({ '/other/a.ts': 'export function f() { const count = 1; return count }\n' }, ['/other/a.ts'])
+    await rename('count', 'total')
+    expect(live.model('/other/a.ts')!.getValue()).toContain('total')
+    expect(lastToast()).toBeUndefined()
+  })
+
+  it('stops when another folder is opened while files are read', async () => {
+    setUp({ '/w/a.ts': A, '/w/b.ts': B }, ['/w/a.ts'])
+    readFile.mockImplementation(async (path: string) => {
+      useFileStore.setState({ rootPath: '/other' })
+      return { content: disk[path], language: 'typescript' }
+    })
+    const result = await rename('helper', 'renamed')
+    expect(result).toMatchObject({ edits: [], rejectReason: 'another folder was opened meanwhile. Try again.' })
+    expect(live.model('/w/b.ts')).toBeNull()
+  })
+
+  it('records the edits of all unopened files in one update', async () => {
+    const files = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`/w/m${i}.ts`, B]))
+    setUp({ '/w/a.ts': A, ...files }, ['/w/a.ts'])
+    stop()
+    const updates = vi.fn()
+    const unsubscribe = useEditorStore.subscribe(updates)
+    await rename('helper', 'renamed')
+    unsubscribe()
+    expect(useEditorStore.getState().openFiles.filter((f) => f.isModified)).toHaveLength(20)
+    expect(updates).toHaveBeenCalledTimes(2) // opened, then edited
+  })
+
   it('refuses a symbol of a library, with the reason', async () => {
     setUp({ '/w/a.ts': "import { useState } from 'react'\nuseState(1)\n" }, ['/w/a.ts'])
     const result = await rename('useState', 'mine')
     expect(result?.edits).toEqual([])
     expect(lastToast()).toMatchObject({ type: 'warning', message: expect.stringMatching(/^Rename Symbol: /) })
     expect(live.model('/w/a.ts')!.getValue()).toContain('useState(1)')
+  })
+})
+
+describe('the new name', () => {
+  const NAMES = `export const root = { prop: 1, 'quoted-key': 2 }
+export type Kind = 1
+export class Secret { #hidden = 1; read() { return this.#hidden } }
+root.prop
+root['quoted-key']
+`
+  it.each([
+    ['root', 'a b', '"a b" is not a valid name'],
+    ['root', '1x', '"1x" is not a valid name'],
+    ['root', 'x-y', '"x-y" is not a valid name'],
+    ['root', '#x', '"#x" is not a valid name'],
+    ['root', 'class', '"class" is a reserved word'],
+    ['Kind', 'string', '"string" is a reserved word'],
+    ['prop', 'a b', '"a b" is not a valid name'],
+    ['quoted-key', "it's", '"it\'s" is not a valid name'],
+  ])('%s cannot become %s', async (name, newName, reason) => {
+    setUp({ '/w/a.ts': NAMES }, ['/w/a.ts'])
+    expect(await rename(name, newName)).toMatchObject({ edits: [], rejectReason: reason })
+    expect(lastToast()?.message).toBe(`Rename Symbol: ${reason}`)
+    expect(live.model('/w/a.ts')!.getValue()).toBe(NAMES)
+    expect(searchFiles).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['root', ' größe$ ', (t: string) => t.replaceAll('root', 'größe$')],
+    ['prop', 'class', (t: string) => t.replaceAll('prop', 'class')],
+    ['quoted-key', 'other key', (t: string) => t.replaceAll('quoted-key', 'other key')],
+    // The rename box leaves out the #.
+    ['hidden', 'secret', (t: string) => t.replaceAll('hidden', 'secret')],
+    ['root', 'root', (t: string) => t],
+  ])('%s can become %s', async (name, newName, expected) => {
+    setUp({ '/w/a.ts': NAMES }, ['/w/a.ts'])
+    const result = await rename(name, newName)
+    expect(result?.rejectReason).toBeUndefined()
+    expect(live.model('/w/a.ts')!.getValue()).toBe(expected(NAMES))
+  })
+
+  it('must fit the parameter when that also declares the property', async () => {
+    setUp({ '/w/a.ts': 'export class C { constructor(readonly count: number) {} }\nnew C(1).count\n' }, ['/w/a.ts'])
+    expect((await rename('count', 'class'))?.rejectReason).toBe('"class" is a reserved word')
   })
 })
 

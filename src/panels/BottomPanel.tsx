@@ -11,6 +11,7 @@ import { useToastStore } from '@/store/toast'
 import { useWorkspaceStore } from '@/store/workspace'
 import RestrictedRunDialog from '@/components/RestrictedRunDialog'
 import { ipcErrorMessage } from '@/utils/ipcResult'
+import { modalDialogOpen } from '@/utils/modalDialog'
 import type { TaskScript } from '@shared/ipc-contract'
 import {
   Terminal, AlertTriangle, FileOutput, Plus, X, Trash2,
@@ -204,11 +205,13 @@ interface TermInstance {
 }
 
 /** Hide this panel with display:none rather than unmounting it: unmounting kills every terminal's shell. */
-export default function BottomPanel({ focusRequest = 0, visible = true }: {
+export default function BottomPanel({ focusRequest = 0, visible = true, covered = false }: {
   /** Focus the terminal, if that is the tab shown, each time this changes to another number. */
   focusRequest?: number
   /** Whether the app shows the panel now. */
   visible?: boolean
+  /** Whether the palette or another overlay that is not a modal dialog lies over the app. */
+  covered?: boolean
 }) {
   /* ── Panel state ────────────────────────────────────── */
   const [activeTab, setActiveTabRaw] = useState<Tab>(loadActiveTab)
@@ -513,6 +516,14 @@ export default function BottomPanel({ focusRequest = 0, visible = true }: {
   /* ── Keyboard shortcuts ──────────────────────────────── */
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      const ownKey = e.ctrlKey && (e.code === 'Backquote' || (e.shiftKey && ['m', 'u'].includes(e.key.toLowerCase())))
+      // Behind a dialog these would move the focus into the terminal, and what
+      // is typed next into the shell. Swallowed, so that neither App nor the
+      // native menu acts on the key instead.
+      if (ownKey && (covered || modalDialogOpen())) {
+        e.preventDefault()
+        return
+      }
       // Ctrl+Shift+` = new terminal. Shift turns e.key into '~', so match
       // the physical key. Sent as the palette command so that App, which
       // owns the panel's visibility, also shows the panel.
@@ -545,7 +556,7 @@ export default function BottomPanel({ focusRequest = 0, visible = true }: {
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [setActiveTab])
+  }, [setActiveTab, covered])
 
   /* ── Tab drag reorder ────────────────────────────────── */
   const handleTabDragStart = useCallback((e: React.DragEvent, tabId: Tab) => {

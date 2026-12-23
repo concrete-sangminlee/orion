@@ -194,6 +194,45 @@ describe('StatusBar git state', () => {
   })
 })
 
+describe('StatusBar without a git state', () => {
+  it('says that git status failed, and why, not that there is no repository', async () => {
+    let fail: (error: Error) => void = () => {}
+    api.gitStatus.mockReturnValue(new Promise((_, reject) => { fail = reject }))
+    render(<StatusBar />)
+    expect(screen.getByTitle('Reading the git status')).toBeTruthy()
+    await act(async () => fail(new Error("Error invoking remote method 'git:status': Error: index file smaller than expected")))
+    expect(screen.getByTitle('Git status unavailable: index file smaller than expected')).toBeTruthy()
+    expect(screen.queryByText('No repo')).toBeNull()
+
+    api.gitStatus.mockResolvedValue({ isRepo: true, branch: 'main', files: [], ahead: 0, behind: 0 })
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(screen.getByText('main')).toBeTruthy()
+  })
+
+  it('says No repo for a folder without one and with no folder open', async () => {
+    api.gitStatus.mockResolvedValue({ isRepo: false, branch: '', files: [], ahead: 0, behind: 0 })
+    render(<StatusBar />)
+    expect(await screen.findByText('No repo')).toBeTruthy()
+    act(() => useFileStore.setState({ rootPath: null }))
+    expect(screen.getByText('No repo')).toBeTruthy()
+  })
+})
+
+describe('StatusBar in a narrow window', () => {
+  it('drops the least needed items, never the bell and the panel toggles', () => {
+    const { container } = render(<StatusBar />)
+    expect(container.querySelector('style')?.textContent).toMatch(/max-width: 1110px\) \{ \.status-from-1110/)
+    const goes = (title: RegExp | string) => screen.getByTitle(title).closest('[class*="status-from-"]') !== null
+    expect(goes('Send feedback')).toBe(true)
+    expect(goes(/file\(s\) open/)).toBe(true)
+    for (const title of ['No notifications', /^Toggle Terminal/, /^Toggle Chat/, /^AI Autocomplete/]) {
+      expect(goes(title)).toBe(false)
+    }
+    // Shares its group with nothing that may be cut off.
+    expect((screen.getByTitle(/^Toggle Chat/).parentElement as HTMLElement).style.flexShrink).toBe('0')
+  })
+})
+
 describe('StatusBar restricted folder', () => {
   beforeEach(() => useWorkspaceStore.setState({ trustDecisions: {} }))
 

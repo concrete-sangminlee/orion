@@ -17,12 +17,14 @@ import { useFileStore } from '@/store/files'
 import { useToastStore } from '@/store/toast'
 import { isSameOrInside } from '@/utils/pathSegments'
 import { ipcErrorMessage } from '@/utils/ipcResult'
-import { recordBackgroundEdit, refreshBackgroundModels, setModelText } from './backgroundModels'
+import { recordBackgroundEdits, refreshBackgroundModels, setModelText } from './backgroundModels'
 import { setImportAliases, typescriptOf, type TypeScriptLanguage } from './typescript'
 import {
-  EMBEDDED_CODE_EXTENSIONS, exportsSeparately, FileIndex, importedModules, isCodeFile, mayExport, mentions, modulesNaming,
-  parseImportAliases, resolveImport, type ImportAliases,
+  EMBEDDED_CODE_EXTENSIONS, exportsName, exportsSeparately, FileIndex, importedModules, isCodeFile, mayExport, mentions, modulesNaming,
+  modulesRequiredFor, parseImportAliases, reexportedModules, resolveImport, type ImportAliases,
 } from './projectFiles'
+import { isParameterProperty, newNameProblem, quotedAt } from './renameName'
+import { findRenameSpans } from './renameSpans'
 
 type Model = MonacoEditor.ITextModel
 
@@ -52,8 +54,14 @@ export function heldFilePaths(): string[] {
 }
 
 type Worker = Awaited<ReturnType<Awaited<ReturnType<TypeScriptLanguage['getTypeScriptWorker']>>>>
-interface RenameInfo { canRename: boolean; localizedErrorMessage?: string; displayName?: string; fileToRename?: string }
-interface RenameSpan { fileName: string; textSpan: { start: number; length: number } }
+interface RenameInfo {
+  canRename: boolean
+  localizedErrorMessage?: string
+  displayName?: string
+  fileToRename?: string
+  kind?: string
+  triggerSpan?: { start: number; length: number }
+}
 interface Definition { kind: string; isLocal?: boolean }
 
 /** Kinds that other files can reach through a value, without the declaration being exported. */
@@ -79,7 +87,7 @@ async function renameSymbol(
   monaco: Monaco,
   model: Model,
   position: Position,
-  newName: string,
+  typedName: string,
   token: CancellationToken,
 ): Promise<(languages.WorkspaceEdit & languages.Rejection) | undefined> {
   const { addToast } = useToastStore.getState()
@@ -104,37 +112,59 @@ async function renameSymbol(
     if (info.fileToRename !== undefined) return reject('files are renamed in the explorer')
     const oldName = info.displayName || model.getWordAtPosition(position)?.word || ''
 
-    if (oldName && !await isLocalToFile(worker, model, uri, offset, oldName)) {
+    // The rename box leaves out the # of a private member.
+    const written = typedName.trim()
+    const newName = oldName.startsWith('#') && !written.startsWith('#') ? `#${written}` : written
+    if (newName === oldName) return { edits: [] }
+    const quoted = info.triggerSpan !== undefined && quotedAt(model.getValue(), info.triggerSpan)
+    const problem = newNameProblem(oldName, newName, info.kind ?? '', quoted)
+    if (problem) return reject(problem)
+
+    const local = await isLocal(worker, uri, offset)
+    // `export { name }` below the declaration is not counted as visible.
+    if (oldName && (!local || exportsSeparately(model.getValue(), oldName))) {
       const aliases = await loader.load(oldName)
       if (token.isCancellationRequested) return undefined
+      if (loader.isOutdated()) return reject('another folder was opened meanwhile. Try again.')
       // Restarts the service when they changed.
       setImportAliases(ts, aliasUris(monaco, aliases))
       worker = await syncedWorker(ts, monaco, model)
     }
 
     const versions = new Map(codeModels(monaco, model).map((m) => [m, m.getVersionId()]))
-    const spans = await worker.findRenameLocations(uri, offset, false, false, false) as readonly RenameSpan[] | undefined
+    const spans = await findRenameSpans(worker, uri, offset, (name) => monaco.editor.getModel(monaco.Uri.parse(name))?.getValue() ?? '')
     if (token.isCancellationRequested) return undefined
-    if (!spans?.length) return reject('nothing to rename here')
+    if (spans.length === 0) return reject('nothing to rename here')
 
     const edits: languages.IWorkspaceTextEdit[] = []
     const targets = new Set<Model>()
-    for (const { fileName, textSpan } of spans) {
+    const after = new Map<Model, string>()
+    // From the end, so that the offsets still hold for the text made of them.
+    for (const { fileName, textSpan, prefixText = '', suffixText = '' } of [...spans].sort((a, b) => b.textSpan.start - a.textSpan.start)) {
       const target = monaco.editor.getModel(monaco.Uri.parse(fileName))
       if (!target) return reject(`${oldName} is defined in a library`)
       if (target.getVersionId() !== versions.get(target)) return reject('the code changed meanwhile. Try again.')
+      const text = target.getValue()
+      const end = textSpan.start + textSpan.length
+      // The name may be fine in quotes or after a dot, but not here.
+      const kind = isParameterProperty(text, textSpan.start) ? 'parameter' : info.kind ?? ''
+      const misfit = quotedAt(text, textSpan) ? null : newNameProblem(oldName, newName, kind, false)
+      if (misfit) return reject(misfit)
+      const written = prefixText + newName + suffixText
+      const changed = after.get(target) ?? text
+      after.set(target, changed.slice(0, textSpan.start) + written + changed.slice(end))
       targets.add(target)
       edits.push({
         resource: target.uri,
         versionId: target.getVersionId(),
         textEdit: {
-          range: monaco.Range.fromPositions(target.getPositionAt(textSpan.start), target.getPositionAt(textSpan.start + textSpan.length)),
-          text: newName,
+          range: monaco.Range.fromPositions(target.getPositionAt(textSpan.start), target.getPositionAt(end)),
+          text: written,
         },
       })
     }
 
-    const notes = loader.gaps(oldName, targets)
+    const notes = loader.gaps(oldName, model, after, !local)
     loader.release((file) => targets.has(file.model))
     handedOver = true
     whenApplied(targets, token, (applied) => {
@@ -174,12 +204,10 @@ async function syncedWorker(ts: TypeScriptLanguage, monaco: Monaco, model: Model
   return getWorker(...codeModels(monaco, model).map((m) => m.uri as Uri))
 }
 
-/** Whether no other file can use the symbol, so that none has to be read. */
-async function isLocalToFile(worker: Worker, model: Model, uri: string, offset: number, name: string): Promise<boolean> {
+/** Whether the symbol is not visible to other files, except by an export elsewhere in the file. */
+async function isLocal(worker: Worker, uri: string, offset: number): Promise<boolean> {
   const definitions = await worker.getDefinitionAtPosition(uri, offset) as readonly Definition[] | undefined
-  if (!definitions?.length || !definitions.every((d) => d.isLocal && !MEMBER_KINDS.has(d.kind))) return false
-  // `export { name }` below the declaration is not counted as visible.
-  return !exportsSeparately(model.getValue(), name)
+  return Boolean(definitions?.length) && definitions!.every((d) => d.isLocal && !MEMBER_KINDS.has(d.kind))
 }
 
 function aliasUris(monaco: Monaco, aliases: ImportAliases | null): Record<string, string[]> {
@@ -353,22 +381,47 @@ class RenameFiles {
     return [...found]
   }
 
-  /** What the rename may have missed, as sentences for the user. */
-  gaps(name: string, targets: Set<Model>): string[] {
+  /** Whether the folder that was read is no longer the open one. */
+  isOutdated(): boolean {
+    return useFileStore.getState().rootPath !== this.root
+  }
+
+  /** What the rename may have missed, as sentences for the user. `after` holds the changed files' new text. */
+  gaps(name: string, model: Model, after: Map<Model, string>, shared: boolean): string[] {
     const notes: string[] = []
-    const text = (path: string) => this.monaco.editor.getModel(this.monaco.Uri.file(path))?.getValue() ?? ''
+    const changed = new Map([...after].map(([m, text]) => [m.uri.toString(), { before: m.getValue(), text }]))
+    const uriOf = (path: string) => this.monaco.Uri.file(path).toString()
+    const text = (path: string) => changed.get(uriOf(path))?.text ?? this.monaco.editor.getModel(this.monaco.Uri.file(path))?.getValue() ?? ''
     const files = [...new Set([...this.own.keys(), ...this.openCode().map((f) => f.path)])]
-    const changed = new Set([...targets].map((m) => m.uri.toString()))
-    const isChanged = (path: string) => changed.has(this.monaco.Uri.file(path).toString())
-    // Only a name that is exported can be imported somewhere.
-    if ([...targets].some((m) => mayExport(m.getValue(), name))) {
-      const unclear = files.filter((path) => !isChanged(path) && this.isInWorkspace(path)
-        && modulesNaming(text(path), name).some((spec) => !spec.startsWith('node:') && !resolveImport(this.index, spec, path, this.aliases)))
+    // Only a name that is exported can be imported somewhere, and in
+    // `module.exports = { name: newName }` it still is.
+    const lost = new Set([...changed].filter(([, file]) => exportsName(file.before, name) && !exportsName(file.text, name)).map(([uri]) => uri))
+    const maybeLost = [...changed.values()].some((file) => mayExport(file.before, name) && !exportsName(file.text, name))
+    if (maybeLost) {
+      const lacks = (path: string | undefined, seen = new Set<string>()): boolean => {
+        if (!path || seen.has(path)) return false
+        seen.add(path)
+        return lost.has(uriOf(path)) || reexportedModules(text(path)).some((spec) => lacks(resolveImport(this.index, spec, path, this.aliases), seen))
+      }
+      const isMissed = (path: string) => {
+        const resolve = (spec: string) => resolveImport(this.index, spec, path, this.aliases)
+        // A require in a TypeScript file is not followed, though its path leads there.
+        return modulesNaming(text(path), name).some((spec) => !spec.startsWith('node:') && (!resolve(spec) || lacks(resolve(spec))))
+          || modulesRequiredFor(text(path), name).some((spec) => (resolve(spec) ? lacks(resolve(spec)) : /^[.#~]|^@\//.test(spec)))
+      }
+      const unclear = lost.size === 0 ? [] : files.filter((path) => !changed.has(uriOf(path)) && this.isInWorkspace(path) && isMissed(path))
       const unsure = [...unclear, ...this.embedded]
       if (unsure.length > 0) {
         const listed = unsure.slice(0, 3).map(nameOf).join(', ')
         const more = unsure.length > 3 ? ` and ${unsure.length - 3} more` : ''
         notes.push(`Not changed, but may use ${name}: ${listed}${more}.`)
+      }
+    }
+    if (shared || lost.size > 0) {
+      const uri = model.uri.toString()
+      const path = useEditorStore.getState().openFiles.find((f) => uriOf(f.path) === uri)?.path
+      if (path && !this.isInWorkspace(path)) {
+        notes.push(`Only open files were changed, because ${this.root ? `${nameOf(path)} is outside the open folder` : 'no folder is open'}.`)
       }
     }
     if (this.skipped > 0) notes.push(`${plural(this.skipped, 'file')} could not be checked (too many, too large or unreadable).`)
@@ -404,7 +457,7 @@ class RenameFiles {
     useEditorStore.getState().openFilesInBackground(opening.map(({ path, content, language }) => ({
       path, name: nameOf(path), content, language, isModified: false, aiModified: false,
     })))
-    for (const file of opening) recordBackgroundEdit(file.path, file.model.getValue())
+    recordBackgroundEdits(opening.map((file) => ({ path: file.path, content: file.model.getValue() })))
     for (const file of files) {
       this.forget(file)
       this.monaco.editor.setModelLanguage(file.model, file.language)

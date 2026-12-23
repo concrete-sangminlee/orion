@@ -22,6 +22,13 @@ export interface BackgroundModelHooks {
   isShown: (model: Model) => boolean
   /** Record an edit of the tab `path` (update the buffer, schedule auto-save). */
   onEdit: (path: string, value: string, isEolChange: boolean) => void
+  /** The same for several tabs at once (a rename changes hundreds). */
+  onEdits?: (edits: BackgroundEdit[]) => void
+}
+
+export interface BackgroundEdit {
+  path: string
+  content: string
 }
 
 /** Replace a model's text as one undoable edit. */
@@ -33,10 +40,11 @@ export function setModelText(model: Model, text: string): void {
 
 let activeHooks: BackgroundModelHooks | null = null
 
-/** Record an edit of a file that no pane shows, as one made to its background model is. */
-export function recordBackgroundEdit(path: string, value: string): void {
-  if (activeHooks) activeHooks.onEdit(path, value, false)
-  else useEditorStore.getState().updateFileContent(path, value)
+/** Record edits of files that no pane shows, as those made to their background models are. */
+export function recordBackgroundEdits(edits: BackgroundEdit[]): void {
+  if (!activeHooks) useEditorStore.getState().updateFileContents(edits)
+  else if (activeHooks.onEdits) activeHooks.onEdits(edits)
+  else for (const { path, content } of edits) activeHooks.onEdit(path, content, false)
 }
 
 /** Bring the background models of open tabs (or just `onlyUri`'s) up to date with their buffers. */

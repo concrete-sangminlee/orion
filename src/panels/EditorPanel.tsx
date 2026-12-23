@@ -44,6 +44,7 @@ import { useWorkspaceStore } from '@/store/workspace'
 import { useFileHistoryStore } from '@/store/fileHistory'
 import type { OpenFile } from '@shared/types'
 import { FileChangedOnDiskError, ipcErrorMessage, writeFileChecked } from '@/utils/ipcResult'
+import { commitJsonTreeEdit, JSON_TREE_ATTRIBUTE } from '@/utils/jsonTreeEdit'
 import { confirmOverwriteIfChangedOnDisk, needsSaveLocation } from '@/utils/saveGuards'
 import { resolveMarkdownLink } from '@/utils/markdownLinks'
 import { sameText } from '@/utils/sameText'
@@ -57,7 +58,7 @@ import { syncProblemsWithMonaco } from '@/providers/diagnostics'
 import { registerEditorProviders } from '@/providers/editorProviders'
 import { configureTypeScript } from '@/providers/typescript'
 import { heldFilePaths, registerWorkspaceRename } from '@/providers/rename'
-import { refreshBackgroundModels, syncBackgroundModels } from '@/providers/backgroundModels'
+import { refreshBackgroundModels, syncBackgroundModels, type BackgroundEdit } from '@/providers/backgroundModels'
 import { loadEditorConfig, monacoOptionsFor, withWorkspaceOverrides, type EditorConfig } from '@/providers/editorOptions'
 import { formatKeybinding } from '@/utils/keybindings'
 
@@ -406,11 +407,17 @@ export default function EditorPanel() {
   const [monacoInstance, setMonacoInstance] = useState<Monaco | null>(null)
   const recordEditRef = useRef(handleBufferChange)
   recordEditRef.current = handleBufferChange
+  const recordEditsRef = useRef((_edits: BackgroundEdit[]) => {})
+  recordEditsRef.current = (edits) => {
+    useEditorStore.getState().updateFileContents(edits)
+    for (const { path, content } of edits) scheduleAutoSave(path, content)
+  }
   useEffect(() => {
     if (!monacoInstance) return
     return syncBackgroundModels(monacoInstance, {
       isShown: (model) => editorRef.current?.getModel() === model || splitEditorRef.current?.getModel() === model,
       onEdit: (path, value, isEolChange) => recordEditRef.current(path, value, isEolChange),
+      onEdits: (edits) => recordEditsRef.current(edits),
     })
   }, [monacoInstance])
 
@@ -1288,9 +1295,12 @@ export default function EditorPanel() {
   // in the pane being saved, once the save is going ahead. Auto-save writes
   // the buffer as typed.
   const saveFocusedPane = useCallback(async (saveAs: boolean) => {
+    commitJsonTreeEdit()
     const target = getSaveTarget()
     if (!target) return
-    const { file: af, editor } = target
+    const { editor } = target
+    // From the store: the edit just committed is not rendered yet.
+    const af = useEditorStore.getState().openFiles.find((f) => f.path === target.file.path) ?? target.file
     await saveBuffer(af, async (language) => {
       const { formatOnSave, insertFinalNewline } = editorConfigRef.current
       // Trailing spaces are content in Markdown: two of them make a line break.
@@ -1638,6 +1648,7 @@ export default function EditorPanel() {
         targetPaneEditor()?.getAction('editor.action.startFindReplaceAction')?.run()
       },
       'orion:close-tab': () => {
+        commitJsonTreeEdit()
         const path = getSaveTarget()?.file.path ?? activeFilePath
         if (!path) return
         // closeFile skips pinned tabs; say why instead of doing nothing.
@@ -1648,6 +1659,7 @@ export default function EditorPanel() {
         closeFile(path)
       },
       'orion:close-all-tabs': () => {
+        commitJsonTreeEdit()
         closeAllFiles()
       },
       'orion:save-file': () => saveFocusedPane(false),
@@ -2427,7 +2439,7 @@ export default function EditorPanel() {
                       </ErrorBoundary>
                     </div>
                   ) : jsonTreeView && activeFile?.path?.endsWith('.json') ? (
-                    <div style={{ flex: 1, overflow: 'hidden' }}>
+                    <div {...{ [JSON_TREE_ATTRIBUTE]: '' }} style={{ flex: 1, overflow: 'hidden' }}>
                       {/* Keyed by file: a value being edited here was written into the next file shown. */}
                       <ErrorBoundary inline resetKey={activeFile}>
                         <JsonTreeViewer key={activeFile.path} content={activeFile.content || ''} onChange={handleChange} />

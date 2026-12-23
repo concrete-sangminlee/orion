@@ -3,6 +3,7 @@ import { useEditorStore } from '@/store/editor'
 import { useToastStore } from '@/store/toast'
 import { clearRecovery } from '@/hooks/useAutoSave'
 import { FileChangedOnDiskError, ipcErrorMessage, writeFileChecked } from '@/utils/ipcResult'
+import { commitJsonTreeEdit } from '@/utils/jsonTreeEdit'
 import { confirmOverwriteIfChangedOnDisk, needsSaveLocation } from '@/utils/saveGuards'
 
 /** A new, empty buffer with no file yet; saving it asks where to write it. */
@@ -20,6 +21,7 @@ export function newUntitledFile(): void {
 
 /** Write every modified buffer that has a file; untitled ones need Save As. */
 export async function saveAllFiles(): Promise<void> {
+  commitJsonTreeEdit()
   const { openFiles, markSaved } = useEditorStore.getState()
   const { addToast } = useToastStore.getState()
   const bufferOf = (path: string) => useEditorStore.getState().openFiles.find((f) => f.path === path)

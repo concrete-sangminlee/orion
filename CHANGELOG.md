@@ -97,11 +97,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CodeLens reference counts read each open file once.** They copied and scanned every open model again for each definition in the file; each model's identifier counts are now computed once and kept until it changes.
 
 ### Fixed
-- Rename Symbol (F2) reaches the whole project. Changes to files in background tabs were silently undone, and files that were not open kept the old name. Files that were not open now open as modified tabs, and a message says how many files changed and which could not be checked.
+- Rename Symbol (F2) reaches the whole project. Changes to files in background tabs were silently undone, and files that were not open kept the old name. Files that were not open now open as modified tabs, and a message says how many files changed and which could not be checked. Code that uses the symbol through an object keeps working (`module.exports = { fn }` becomes `{ fn: newName }`), and names that are not valid are refused.
+- The title bar menus (File, Edit, View and the others) are visible and can be clicked. They opened behind the title bar's edge and worked only from the keyboard.
+- Typing right after opening Settings no longer goes into the file behind it, and the terminal, Problems and Output shortcuts do nothing while a dialog or the palette is open.
 - Ctrl+L, Ctrl+Shift+F, Ctrl+`, New Terminal and the palette's Find and Replace put the cursor where you expect. It stayed in the editor, so the question or search text was typed into the source file and auto-saved.
 - In split view, a chat question sends the selection and cursor line of the active tab's file, and the Outline's Rename Symbol and Peek References act on the outlined file, not on the pane used last.
 - TypeScript files no longer show red errors for imports, Node or test globals and React APIs that the editor has not loaded.
-- `orion docs` writes only the documented file: an example block, introduction or code fence in the AI's reply could end up in the source, above all in files with Windows line ends. If the file cannot be told apart from the rest of the reply, nothing is written.
+- `orion docs` writes only the documented file: an example block, introduction or code fence in the AI's reply could end up in the source, above all in files with Windows line ends. If a line of code is missing from the reply, or the reply is only prose, nothing is written.
 - `orion refactor --rename` no longer refuses a rename because another file uses the same name for something else; it lists those files. Chat `/write` finds a code block indented in a list, `orion csv --convert json` accepts Excel exports with empty columns, `orion cron --explain` accepts lines with a command and `@every`, and `orion diff` works next to very large untracked folders.
 - Source Control no longer shows a repository as clean when git status fails, times out or lists more than 5 MB of changes, and files of the previous folder do not stay listed after switching.
 - Diffs over 5 MB were shown as "No changes detected". They now show their first 2,000 lines, or say that they are too large (over 64 MB).
@@ -109,8 +111,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spacing is back in the explorer, bottom panel and chat, where a style rule cancelled it.
 - Muted and secondary text is readable in all 18 themes (at least 4.5:1 on the usual backgrounds), and Settings controls have names and states for screen readers.
 - Explorer with a filter: Collapse All works, New File and New Folder show the name box in closed folders, and folders you closed stay closed when files change.
-- Markdown preview: numbered steps keep their numbers around code blocks, quotes without a space after `>` are recognised, and `#` comments in code are not listed as headings.
-- An edit in the JSON tree no longer writes the old content back when the file was reloaded meanwhile.
+- Markdown preview: lists show their bullets and numbers, numbered steps keep their numbers around code blocks, quotes without a space after `>` are recognised, and `#` comments in code are not listed as headings.
+- An edit in the JSON tree no longer writes old content back, or into another list item, when the file was reloaded meanwhile. Save, Save All and Close include a value still being typed.
+- In a narrow window the status bar drops its least needed items instead of cutting off the bell and the panel buttons, and the activity bar reaches down to it. Code block buttons in the chat are readable in light themes.
 - `tabSize`, `insertSpaces`, `formatOnSave`, `autoSave` and `searchExcludes` in `.orion/settings.json` are applied. The unused `fileAssociations` key is gone.
 - Column Selection Mode works, Shift+Alt+F formats on Linux, and shortcuts are shown with Cmd and Option on macOS.
 - A growing log or other large file in the workspace is no longer read into memory on every change, and closing the last tab releases its text.

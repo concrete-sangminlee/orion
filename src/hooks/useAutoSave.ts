@@ -115,6 +115,9 @@ function contentHash(text: string): string {
   return `${text.length}:${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}`
 }
 
+/** Keys of the copies set aside at this start: the last session ended without its edits being saved or discarded. */
+let lastSessionKeys: string[] = []
+
 /** What each recovery copy last held, so an unchanged buffer is not serialized again. */
 const lastStored = new Map<string, string>()
 
@@ -214,6 +217,7 @@ export function setPreviousSessionAside() {
   try {
     sessionId = newSessionId()
     lastStored.clear()
+    lastSessionKeys = []
     const index = localStorage.getItem(RECOVERY_INDEX_KEY)
     const left = Object.values(getRecoveryIndex())
     if (!index || left.length === 0) return
@@ -221,6 +225,7 @@ export function setPreviousSessionAside() {
     localStorage.removeItem(RECOVERY_INDEX_KEY)
     try {
       setPreviousKeys([...new Set([...getPreviousKeys(), ...left])].filter((key) => localStorage.getItem(key) !== null))
+      lastSessionKeys = left
     } catch {
       localStorage.setItem(RECOVERY_INDEX_KEY, index)
     }
@@ -295,6 +300,11 @@ export function getPreviousSessionEntries(): RecoveryEntry[] {
     .map(readEntry)
     .filter((entry): entry is RecoveryEntry => entry !== null)
     .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+}
+
+/** Of those, only what the session just before this one left, not older undecided copies. */
+export function getLastSessionEntries(): RecoveryEntry[] {
+  return getPreviousSessionEntries().filter((entry) => lastSessionKeys.includes(entry.key))
 }
 
 /** The copies of this session's unsaved buffers. */
@@ -457,53 +467,81 @@ function saveSucceeded(filePath: string) {
   reportedFailures.delete(filePath)
 }
 
-// ── Perform save for a single file ──────────────────
-async function performSave(filePath: string, content: string) {
-  // Re-check at fire time: the file may have changed on disk since the save
-  // was scheduled. Overwriting it then would silently discard that version.
-  if (!canAutoSave(useEditorStore.getState().openFiles.find((f) => f.path === filePath))) return
-  try {
-    // Take auto-save snapshot (throttled to 5 min intervals in the store)
-    useFileHistoryStore.getState().addSnapshot(filePath, content, 'Auto-saved')
-    await writeFileChecked(filePath, content, 'Auto-save', { onConflict: 'fail' })
-    saveSucceeded(filePath)
-    // Edits typed while the write was in flight are still unsaved.
-    const current = useEditorStore.getState().openFiles.find((f) => f.path === filePath)
-    if (current && current.content !== content) return
-    useEditorStore.getState().markSaved(filePath)
-    clearRecovery(filePath)
-    emitAutoSaved()
-  } catch (err) {
-    // The recovery copy is still in place.
-    reportSaveFailure(filePath, err)
+// ── Writing ─────────────────────────────────────────
+// A rename or Replace All leaves hundreds of files to save in the same moment.
+// They are written a few at a time and marked as saved together: marking each
+// on its own re-rendered the app once per file, until React gave up (error #185).
+const WRITES_AT_ONCE = 8
+/** Files already written wait at most this long (ms) for the rest to be marked. */
+const MARK_SAVED_DELAY = 100
+
+/** Path -> the text to write, and the buffer then. A newer save of a waiting file replaces its text. */
+const waiting = new Map<string, { content: string; buffer: string | undefined; snapshot: boolean }>()
+const writing = new Set<string>()
+/** Path -> the text now on disk, of files not marked as saved yet. */
+const written = new Map<string, string>()
+let markTimer: ReturnType<typeof setTimeout> | null = null
+
+const openFile = (filePath: string) => useEditorStore.getState().openFiles.find((f) => f.path === filePath)
+
+function queueSave(filePath: string, content: string, snapshot: boolean) {
+  waiting.set(filePath, { content, buffer: openFile(filePath)?.content, snapshot })
+  startWrites()
+}
+
+function startWrites() {
+  for (const [filePath, { content, buffer, snapshot }] of waiting) {
+    if (writing.size >= WRITES_AT_ONCE) return
+    // Two writes of one file could end in the wrong order.
+    if (writing.has(filePath)) continue
+    waiting.delete(filePath)
+    // Re-check at fire time: the file may have changed on disk since the save
+    // was scheduled. Overwriting it then would silently discard that version.
+    const file = openFile(filePath)
+    if (!file || !canAutoSave(file)) continue
+    writing.add(filePath)
+    // Edited while it waited: the older text could land after a Ctrl+S of the newer one.
+    void writeOne(filePath, file.content === buffer ? content : file.content, snapshot).finally(() => {
+      writing.delete(filePath)
+      startWrites()
+      if (writing.size === 0) markWrittenSaved()
+      else if (written.size > 0) markTimer ??= setTimeout(markWrittenSaved, MARK_SAVED_DELAY)
+    })
   }
 }
 
+async function writeOne(filePath: string, content: string, snapshot: boolean) {
+  try {
+    // Take auto-save snapshot (throttled to 5 min intervals in the store)
+    if (snapshot) useFileHistoryStore.getState().addSnapshot(filePath, content, 'Auto-saved')
+    await writeFileChecked(filePath, content, 'Auto-save', { onConflict: 'fail' })
+  } catch (err) {
+    // The recovery copy is still in place.
+    reportSaveFailure(filePath, err)
+    return
+  }
+  saveSucceeded(filePath)
+  written.set(filePath, content)
+}
+
+function markWrittenSaved() {
+  if (markTimer) clearTimeout(markTimer)
+  markTimer = null
+  if (written.size === 0) return
+  // Edits typed while the write was in flight are still unsaved.
+  const saved = useEditorStore.getState().openFiles.filter((f) => written.get(f.path) === f.content).map((f) => f.path)
+  written.clear()
+  if (saved.length === 0) return
+  useEditorStore.getState().markAllSaved(saved)
+  for (const path of saved) clearRecovery(path)
+  emitAutoSaved()
+}
+
 /** Save all modified files. */
-async function saveAllModified() {
-  const { openFiles, markSaved } = useEditorStore.getState()
-  const modified = openFiles.filter((f) => canAutoSave(f))
-  if (modified.length === 0) return
-
-  let savedCount = 0
-
-  await Promise.all(
-    modified.map(async (f) => {
-      try {
-        await writeFileChecked(f.path, f.content, `Auto-save ${f.name}`, { onConflict: 'fail' })
-        saveSucceeded(f.path)
-        // Edits typed while the write was in flight are still unsaved.
-        if (useEditorStore.getState().openFiles.find((o) => o.path === f.path)?.content !== f.content) return
-        markSaved(f.path)
-        clearRecovery(f.path)
-        savedCount++
-      } catch (err) {
-        reportSaveFailure(f.path, err)
-      }
-    })
-  )
-
-  if (savedCount > 0) emitAutoSaved()
+function saveAllModified() {
+  for (const f of useEditorStore.getState().openFiles) {
+    if (canAutoSave(f)) queueSave(f.path, f.content, false)
+  }
 }
 
 // ── Recovery backup interval (every 5 seconds for modified files) ──
@@ -570,10 +608,10 @@ export function useAutoSave() {
     const existingTimer = delayTimerRefs.current.get(filePath)
     if (existingTimer) clearTimeout(existingTimer)
 
-    const timer = setTimeout(async () => {
+    const timer = setTimeout(() => {
       delayTimerRefs.current.delete(filePath)
       if (effectiveMode(settingsRef.current.autoSaveMode) !== 'afterDelay') return
-      await performSave(filePath, content)
+      queueSave(filePath, content, true)
     }, autoSaveDelay)
     delayTimerRefs.current.set(filePath, timer)
   }, [])

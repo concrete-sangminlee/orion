@@ -767,13 +767,16 @@ export default function App() {
   // Ctrl+L in the editor: Monaco selects the line with it and keeps the key, so
   // it is taken first. After Ctrl+K it is the end of Monaco's own chord.
   useEffect(() => {
-    let afterCtrlK = false
+    // As long as Monaco waits for the second key of a chord.
+    const chordWait = 5000
+    let ctrlKAt = -Infinity
     const onKeyDown = (e: KeyboardEvent) => {
       if (['Control', 'Meta', 'Shift', 'Alt'].includes(e.key)) return
-      const endsChord = afterCtrlK
-      afterCtrlK = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !endsChord
-      if (endsChord || appShortcutCommand(e) !== 'view.showChat') return
-      if (!(e.target instanceof Element && e.target.closest('.monaco-editor'))) return
+      const inEditor = e.target instanceof Element && e.target.closest('.monaco-editor') !== null
+      const endsChord = Date.now() - ctrlKAt <= chordWait
+      const startsChord = inEditor && !endsChord && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k'
+      ctrlKAt = startsChord ? Date.now() : -Infinity
+      if (!inEditor || endsChord || appShortcutCommand(e) !== 'view.showChat') return
       e.preventDefault()
       e.stopPropagation()
       runCommand('view.showChat')
@@ -967,7 +970,8 @@ export default function App() {
         aria-label="Title Bar"
         aria-hidden={zenMode}
         style={{
-          overflow: 'hidden',
+          // The menus drop down out of this box; clipped, they were invisible.
+          overflow: zenMode ? 'hidden' : 'visible',
           maxHeight: zenMode ? 0 : 38,
           opacity: zenMode ? 0 : 1,
           transition: 'max-height 0.3s ease, opacity 0.2s ease',
@@ -1067,7 +1071,7 @@ export default function App() {
             aria-expanded={bottomVisible && !zenMode}
             style={{ height: bottomPanelHeight, display: bottomVisible && !zenMode ? undefined : 'none' }}
           >
-            <BottomPanel focusRequest={terminalFocusRequest} visible={bottomVisible && !zenMode} />
+            <BottomPanel focusRequest={terminalFocusRequest} visible={bottomVisible && !zenMode} covered={paletteOpen || snippetsOpen} />
           </div>
           {!bottomVisible && !zenMode && (
             <Resizer

@@ -27,6 +27,7 @@ import {
 import { getPipelineOptions, jsonOutput } from '../pipeline.js';
 import { commandHeader, diffBlock, divider, statusLine, palette } from '../ui.js';
 import { createBackup } from '../backup.js';
+import { maskScript } from '../source-scan.js';
 
 // ─── System Prompts ──────────────────────────────────────────────────────────
 
@@ -196,6 +197,102 @@ export function containsSymbol(text: string, name: string): boolean {
   return new RegExp(`(?<![\\p{L}\\p{N}_$])${escaped}(?![\\p{L}\\p{N}_$])`, 'u').test(text);
 }
 
+/** The position after the bracket that closes the one at `start`. */
+function closingEnd(masked: string, start: number): number {
+  let depth = 0;
+  for (let i = start; i < masked.length; i++) {
+    if ('([{'.includes(masked[i])) depth++;
+    else if (')]}'.includes(masked[i]) && --depth === 0) return i + 1;
+  }
+  return masked.length;
+}
+
+/** The end of the value at `start`: a comma, a semicolon, a closing bracket or a line that cannot go on. */
+function valueEnd(masked: string, start: number): number {
+  let i = start;
+  while (i < masked.length) {
+    const ch = masked[i];
+    if (',;)]}'.includes(ch)) return i;
+    if ('([{'.includes(ch)) {
+      i = closingEnd(masked, i);
+      continue;
+    }
+    if (ch === '\n' && !/[=,:?&|+*/<%^~!.-]\s*$|=>\s*$/.test(masked.slice(Math.max(start, i - 100), i))
+      && !/^\s*(?:[,.?:&|+*/<>%^=([`-]|$)/.test(masked.slice(i, i + 200)) && masked.slice(start, i).trim()) return i;
+    i++;
+  }
+  return i;
+}
+
+/** Whether a destructuring pattern or object literal at `start` has `name`; for an object, only as a key of its own. */
+function bracesHold(masked: string, start: number, name: string, keysOnly: boolean): boolean {
+  const end = closingEnd(masked, start);
+  // `.name` is a property of something else, `...name` is not.
+  if (!keysOnly) return containsSymbol(masked.slice(start, end).replace(/(?<!\.)\.\s*[\w$]+/g, ''), name);
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const key = new RegExp(`^\\s*(?:(?:async|get|set)\\s+|\\*\\s*)*\\[?\\s*["']?${escaped}["']?\\s*\\]?\\s*(?:[:(]|$)`);
+  let i = start + 1;
+  while (i < end - 1) {
+    const next = valueEnd(masked, i);
+    if (key.test(masked.slice(i, next))) return true;
+    i = next + 1;
+  }
+  return false;
+}
+
+/**
+ * The JavaScript forms that need their brackets counted: a module.exports
+ * or default-exported object with functions in it, destructuring, a second declarator, and what
+ * is taken from a dynamic import.
+ */
+function scriptImportsOrExports(masked: string, name: string): boolean {
+  for (const match of masked.matchAll(/(?:\bmodule\.exports\s*=\s*(?:[\w$]+\s*=\s*)*|(?<![\w$.])export\s+default\s+)(?:[\w$.]+\s*(?=\())?/g)) {
+    const at = match.index + match[0].length;
+    if (masked[at] === '{' && bracesHold(masked, at, name, true)) return true;
+    if (masked[at] !== '(') continue;
+    // Object.freeze({ ... }), Object.assign(base, { ... })
+    const end = closingEnd(masked, at);
+    if (/^\s*=>/.test(masked.slice(end, end + 50))) continue; // the parameters of a function
+    for (let i = at + 1; i < end - 1; i = valueEnd(masked, i) + 1) {
+      const brace = i + masked.slice(i, end).search(/\S/);
+      if (masked[brace] === '{' && bracesHold(masked, brace, name, true)) return true;
+    }
+  }
+
+  for (const match of masked.matchAll(/(?<![\w$.])(export\s+(?:declare\s+)?)?(?:const|let|var)\s+(?!enum\b)/g)) {
+    let i = match.index + match[0].length;
+    for (;;) {
+      i += masked.slice(i).search(/\S|$/);
+      const pattern = masked[i] === '{' || masked[i] === '[';
+      const end = valueEnd(masked, i);
+      const nameEnd = pattern ? closingEnd(masked, i) : i + (masked.slice(i, end).match(/^[^\s:=!]*/)?.[0].length ?? 0);
+      // Without `=` or `:` after it, it is a type: `Record<string, { a: 1 }>`.
+      const holds = pattern ? /^\s*[=:]/.test(masked.slice(nameEnd, end)) && bracesHold(masked, i, name, false) : masked.slice(i, nameEnd) === name;
+      if (holds && (match[1]
+        || /^[^=]*=\s*\(*\s*(?:await\s+)?(?:[\w$]+\(\s*)?(?:require|import)\s*\(/.test(masked.slice(nameEnd, end)))) return true;
+      if (masked[end] !== ',') break;
+      i = end + 1;
+    }
+  }
+
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  for (const match of masked.matchAll(/(?<![\w$.])import\s*(?=\()/g)) {
+    const after = closingEnd(masked, match.index + match[0].length);
+    // (await import('./a')).name
+    if (new RegExp(`^\\s*\\)\\s*\\??\\.\\s*${escaped}(?![\\w$])`).test(masked.slice(after))) return true;
+    const then = masked.slice(after).match(/^\s*\.\s*then\s*\(\s*/);
+    if (!then) continue;
+    const start = after + then[0].length;
+    const callback = masked.slice(start, closingEnd(masked, start - then[0].length + then[0].indexOf('(')));
+    const param = callback.match(/^(?:async\s+)?(?:function\b[^(]*)?\(?\s*(\{|[\w$]+)/);
+    if (!param) continue;
+    if (param[1] === '{'
+      ? bracesHold(callback, param[0].length - 1, name, false)
+      : new RegExp(`(?<![\\w$.])${param[1].replace(/\$/g, '\\$&')}\\s*\\??\\.\\s*${escaped}(?![\\w$])`).test(callback)) return true;
+  }
+  return false;
+}
+
 /**
  * Whether `text` imports or exports `name`, in the statement forms of the
  * languages a rename covers. Such a file breaks when the name changes
@@ -205,8 +302,6 @@ export function importsOrExportsSymbol(text: string, name: string): boolean {
   const statements = [
     // import a, { b } from; import a.b.C; also a braces list over several lines
     /^[ \t]*import\b(?!\s*[(.])[^\n;'"({]*(?:\{[^}]*\})?/gm,
-    // Python: from a import b, (c, d)
-    /^[ \t]*from\s+[\w.]+\s+import\s*(?:\([^)]*\)|[^\n;]*)/gm,
     // Rust, PHP, C#, C++
     /^[ \t]*(?:pub(?:\([^)\n]*\))?\s+)?(?:use|using)\s[^\n;'"{(=]*(?:\{[^;]*;)?/gm,
     /^[ \t]*export\s+(?:type\s+)?\{[^}]*\}/gm,
@@ -216,9 +311,17 @@ export function importsOrExportsSymbol(text: string, name: string): boolean {
     /^[ \t]*(?:const|let|var)\s+(?:\{[^}]*\}|[^\s=]+)\s*=\s*(?:await\s+)?(?:require|import)\s*\(/gm,
     /\brequire\([^)\n]*\)\.[^\s.()[\];,]+/g,
     /\bexports\.[^\s.()[\];,=]+(?=\s*=)/g,
+    /(?:\bexports\s*\[|\bdefineProperty\(\s*(?:module\.)?exports\s*,)\s*["'][^"'\n]+["']/g,
     /\bmodule\.exports\s*=\s*(?:\{[^{}().]*\}|[^\s.()[\];,{]+)/g,
   ];
-  return statements.some(pattern => (text.match(pattern) ?? []).some(statement => containsSymbol(statement, name)));
+  // Python: from a import b, (c, d)
+  const pythonImport = /^[ \t]*from\s+[\w.]+\s+import\s*(?:\([^)]*\)|(?:\\\r?\n|[^\n;])*)/gm;
+  const finds = (source: string, pattern: RegExp) => (source.match(pattern) ?? []).some(statement => containsSymbol(statement, name));
+  // A comment in a list may hold the bracket that would end it.
+  const masked = maskScript(text);
+  return statements.some(pattern => finds(text, pattern) || finds(masked, pattern))
+    || finds(text, pythonImport) || finds(text.replace(/#[^\n]*/g, ''), pythonImport)
+    || scriptImportsOrExports(masked, name);
 }
 
 /**

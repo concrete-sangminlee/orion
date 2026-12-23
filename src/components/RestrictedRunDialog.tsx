@@ -18,6 +18,15 @@ export default function RestrictedRunDialog({ folder, script, scripts, onRun, on
   const dialogRef = useRef<HTMLDivElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
 
+  // On the window: a key pressed while the focus is not in the dialog must not
+  // reach the app behind it either.
+  const onKeyDownRef = useRef<(e: KeyboardEvent) => void>(() => {})
+  useLayoutEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => onKeyDownRef.current(e)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [])
+
   // At once: a key pressed meanwhile would still reach the editor.
   useLayoutEffect(() => {
     const before = document.activeElement as HTMLElement | null
@@ -32,7 +41,7 @@ export default function RestrictedRunDialog({ folder, script, scripts, onRun, on
     .map((name) => scripts.find((s) => s.name === name))
     .filter((s): s is TaskScript => s !== undefined)
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
+  onKeyDownRef.current = (e) => {
     // The app's shortcuts stay quiet behind the dialog; preventDefault also
     // keeps them from the native menu. Copying the command still works.
     e.stopPropagation()
@@ -43,9 +52,14 @@ export default function RestrictedRunDialog({ folder, script, scripts, onRun, on
       e.preventDefault()
       const buttons = Array.from(dialogRef.current?.querySelectorAll('button') ?? [])
       const at = buttons.indexOf(document.activeElement as HTMLButtonElement)
-      buttons[(at + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length]?.focus()
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() !== 'c') {
+      // On the dialog itself (its text was clicked) `at` is -1.
+      const next = e.shiftKey ? (at <= 0 ? buttons.length - 1 : at - 1) : (at + 1) % buttons.length
+      buttons[next]?.focus()
+    } else if (e.ctrlKey || e.metaKey) {
+      if (e.key.toLowerCase() !== 'c') e.preventDefault()
+    } else if (!dialogRef.current?.contains(e.target as Node)) {
       e.preventDefault()
+      cancelRef.current?.focus()
     }
   }
 
@@ -61,7 +75,6 @@ export default function RestrictedRunDialog({ folder, script, scripts, onRun, on
         position: 'fixed', inset: 0, zIndex: 10001, background: 'rgba(0,0,0,0.5)',
         display: 'flex', alignItems: 'center', justifyContent: 'center',
       }}
-      onKeyDown={handleKeyDown}
       onClick={onCancel}
     >
       <div
@@ -70,9 +83,11 @@ export default function RestrictedRunDialog({ folder, script, scripts, onRun, on
         aria-modal="true"
         aria-labelledby="restricted-run-title"
         aria-describedby="restricted-run-text"
+        // Its text can be selected: clicking it must not drop the focus.
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
         style={{
-          width: 480, maxWidth: '90vw', padding: 18, borderRadius: 8, fontSize: 13,
+          width: 480, maxWidth: '90vw', padding: 18, outline: 'none', borderRadius: 8, fontSize: 13,
           background: 'var(--bg-secondary)', color: 'var(--text-primary)',
           border: '1px solid var(--border)', boxShadow: '0 8px 24px rgba(0,0,0,0.4)',
         }}
