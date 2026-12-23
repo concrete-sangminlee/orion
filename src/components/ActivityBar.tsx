@@ -457,6 +457,8 @@ export default function ActivityBar({ activeView, onViewChange, onSettingsClick 
         className="activity-bar shrink-0 flex flex-col items-center"
         style={{
           width: 50,
+          // Down to the status bar, with Settings at the bottom.
+          height: '100%',
           background: 'var(--bg-tertiary)',
           borderRight: '1px solid var(--border)',
           paddingTop: 6,

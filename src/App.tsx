@@ -984,7 +984,7 @@ export default function App() {
           aria-hidden={zenMode}
           style={{
             overflow: 'hidden',
-            maxWidth: zenMode ? 0 : 48,
+            maxWidth: zenMode ? 0 : 50,
             opacity: zenMode ? 0 : 1,
             transition: 'max-width 0.3s ease, opacity 0.2s ease',
           }}
