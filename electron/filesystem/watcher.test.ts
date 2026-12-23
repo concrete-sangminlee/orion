@@ -18,7 +18,7 @@ vi.mock('chokidar', () => {
 })
 vi.mock('../ipc/typed-ipc', () => ({ emit: (...args: unknown[]) => emitted.push(args) }))
 
-const { moveKnownContent, recordKnownContent, startWatching, stopWatching } = await import('./watcher')
+const { moveKnownContent, recordKnownContent, startWatching, stopWatching, trackSave } = await import('./watcher')
 
 let dir: string
 const at = (...parts: string[]) => path.join(dir, ...parts)
@@ -62,5 +62,49 @@ describe('renaming a folder with files the editor knows', () => {
     await settle()
 
     expect(externalChanges()).toEqual([{ path: at('b.ts').replace(/\\/g, '/'), type: 'add' }])
+  })
+})
+
+describe('a changed file', () => {
+  it('is reported without being read when the editor does not know it', async () => {
+    await fs.writeFile(at('server.log'), 'a line')
+    const readFile = vi.spyOn(fs, 'readFile')
+    try {
+      listeners.get('change')!(at('server.log'))
+      await settle()
+      expect(readFile).not.toHaveBeenCalled()
+    } finally {
+      readFile.mockRestore()
+    }
+    expect(externalChanges()).toEqual([{ path: at('server.log').replace(/\\/g, '/'), type: 'change' }])
+  })
+
+  it('is still told apart by content when the editor knows it', async () => {
+    await fs.writeFile(at('a.ts'), 'saved')
+    recordKnownContent(at('a.ts'), 'saved')
+    listeners.get('change')!(at('a.ts'))
+    await settle()
+    expect(externalChanges()).toEqual([])
+
+    await fs.writeFile(at('a.ts'), 'edited elsewhere')
+    listeners.get('change')!(at('a.ts'))
+    await settle()
+    expect(externalChanges()).toHaveLength(1)
+  })
+
+  it('is not reported while its first save is still being written', async () => {
+    let finish = () => {}
+    const saving = trackSave(at('new.ts'), Buffer.from('all of it'), async () => {
+      await fs.writeFile(at('new.ts'), 'all')
+      await new Promise<void>((resolve) => { finish = resolve })
+      await fs.writeFile(at('new.ts'), 'all of it')
+    })
+    listeners.get('add')!(at('new.ts'))
+    await settle()
+    expect(externalChanges()).toEqual([])
+    finish()
+    await saving
+    await settle()
+    expect(externalChanges()).toEqual([])
   })
 })

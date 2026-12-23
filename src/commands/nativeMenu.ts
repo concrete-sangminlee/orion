@@ -6,6 +6,7 @@
  * Each one runs the same command as the palette and the title bar.
  */
 import type { ElectronAPI } from '@/types/electron'
+import { modalDialogOpen } from '@/utils/modalDialog'
 import { runCommand } from './registry'
 import './appCommands'
 
@@ -19,16 +20,9 @@ const SIDEBAR_VIEW_COMMANDS: Record<string, string> = {
 /** The palette keys still work over a dialog, as they do from the keyboard (App.tsx). */
 const ALLOWED_OVER_DIALOG = new Set(['view.commandPalette', 'go.file'])
 
-/**
- * Behind an open modal dialog the app's commands stay quiet. A menu
- * accelerator arrives here even when the page swallowed the key on some
- * platforms, and Ctrl+W typed in Settings must not close the tab underneath.
- */
-function modalDialogOpen(): boolean {
-  return document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]') !== null
-}
-
 function runMenuCommand(id: string) {
+  // A menu accelerator arrives here even when the page swallowed the key on
+  // some platforms.
   if (!ALLOWED_OVER_DIALOG.has(id) && modalDialogOpen()) return
   runCommand(id)
 }

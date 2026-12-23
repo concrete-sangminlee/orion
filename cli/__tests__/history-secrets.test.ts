@@ -23,6 +23,17 @@ describe('maskSecretArgs', () => {
     [['run', `deploy --password ${SECRET}`]],
     [['run', `curl -H 'X-Thing: ${SECRET}' -d '{"a":"${SECRET}"}' https://x.io`]],
     [['run', `curl -u me:${SECRET} https://x.io`]],
+    [['run', `curl -uadmin:${SECRET} http://h/`]],
+    [['run', `curl -sSuadmin:${SECRET} http://h/`]],
+    [['run', `curl -sSu admin:${SECRET} http://h/`]],
+    [['run', `curl -uuu:${SECRET} http://h/`]],
+    [['run', `curl -u"me:my ${SECRET}" http://h/`]],
+    [['run', `curl -u'me:my ${SECRET}' http://h/`]],
+    [['run', `curl -ume:"my ${SECRET}" http://h/`]],
+    [['run', `curl -dfoo=${SECRET} http://h/`]],
+    [['run', `curl -dfoo="a ${SECRET}" http://h/`]],
+    [['run', `curl -d@${SECRET} http://h/`]],
+    [['run', `curl -H"X: ${SECRET}" http://h/`]],
     [['ask', `why is {"password": "${SECRET}"} refused?`]],
     [['ask', `what is sk-ant-${SECRET}`]],
   ])('masks %j', (args) => {
@@ -35,6 +46,9 @@ describe('maskSecretArgs', () => {
   it('keeps what identifies the command', () => {
     expect(maskSecretArgs(['http', 'GET', 'https://me:pw@x.io/a?page=2&token=abc', '-H', 'Accept: text/html']))
       .toEqual(['http', 'GET', 'https://***@x.io/a?page=2&token=***', '-H', 'Accept: ***']);
+    expect(maskSecretArgs(['run', 'curl -XPOST -uadmin:pw -d@file http://h/a?b=c -o out']))
+      .toEqual(['run', 'curl -XPOST -u*** -d*** http://h/a?b=c -o out']);
+    expect(maskSecretArgs(['run', 'wget -nu http://h/a --depth 3'])).toEqual(['run', 'wget -nu http://h/a --depth 3']);
     const plain = ['fix', 'src/a.ts', '--auto', '--max-iterations', '5'];
     expect(maskSecretArgs(plain)).toEqual(plain);
     const text = ['search', 'a=b keyword=x design=1 https://x.io/@scope/pkg'];

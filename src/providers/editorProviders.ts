@@ -9,6 +9,7 @@ import type { Monaco } from '@monaco-editor/react'
 import type { editor as MonacoEditor, languages } from 'monaco-editor'
 import { useEditorStore } from '@/store/editor'
 import { registerSnippetCompletionProvider } from '@/store/snippets'
+import { BREADCRUMB_SYMBOL_MAX_CHARS, BREADCRUMB_SYMBOL_MAX_LINES } from '@/utils/breadcrumbSymbols'
 import { registerCodeActionProviders } from './codeActions'
 import { registerColorProviders } from './colors'
 
@@ -74,6 +75,13 @@ function registerReactSnippets(monaco: Monaco): void {
 const CL_FUNC_DEF = /^[ \t]*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\s+(\w+)|(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s+)?(?:\(|(?:\w+)\s*=>)|class\s+(\w+))/
 const CL_IFACE = /^[ \t]*(?:export\s+)?(?:interface|type)\s+(\w+)/
 const CL_EXPORT = /^[ \t]*export\s+(?:default\s+)?(?:function|const|let|var|class|interface|type|enum|abstract)\s+(\w+)/
+
+/**
+ * Past this many definitions, or the size limits of the breadcrumbs, a file
+ * (a generated one) gets no lenses at all: Monaco lays them all out again on
+ * every keystroke, and stopping halfway would look like a fault.
+ */
+export const CODE_LENS_MAX_DEFINITIONS = 1000
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
@@ -235,6 +243,8 @@ function registerCodeLens(monaco: Monaco): void {
   for (const lang of JS_TS_LANGUAGES) {
     monaco.languages.registerCodeLensProvider(lang, {
       provideCodeLenses: (model) => {
+        const none = { lenses: [], dispose: () => {} }
+        if (model.getValueLength() > BREADCRUMB_SYMBOL_MAX_CHARS || model.getLineCount() > BREADCRUMB_SYMBOL_MAX_LINES) return none
         const lenses: languages.CodeLens[] = []
         const uri = model.uri.toString()
         const definitions: { name: string; line: number; kind: 'function' | 'class' | 'interface' | 'type' | 'export' }[] = []
@@ -252,6 +262,8 @@ function registerCodeLens(monaco: Monaco): void {
             definitions.push({ name, line: lineNum, kind: CL_EXPORT.test(lineContent) ? 'export' : funcMatch[3] ? 'class' : 'function' })
           }
         }
+
+        if (definitions.length > CODE_LENS_MAX_DEFINITIONS) return none
 
         const texts = definitions.length > 0 ? openTexts(monaco) : []
         for (const def of definitions) {

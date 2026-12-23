@@ -40,6 +40,7 @@ export function fakeModel(path: string, text: string, languageId = 'typescript')
   const model = {
     uri: { scheme: 'file', path, toString: () => `file://${path}` },
     getValue: () => value,
+    getValueLength: () => value.length,
     getVersionId: () => version,
     getLanguageId: () => languageId,
     getLineCount: () => lines().length,

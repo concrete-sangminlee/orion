@@ -6,6 +6,7 @@ import { useThemeStore } from '@/store/theme'
 import { useRecentFilesStore } from '@/store/recentFiles'
 import FileIcon from '@/components/FileIcon'
 import { openFileInEditor } from '@/utils/openFileInEditor'
+import { formatKeybinding } from '@/utils/keybindings'
 import { listCommands, runCommand } from '@/commands/registry'
 import type { PaletteMode } from '@/commands/appCommands'
 import '@/commands/appCommands'
@@ -991,7 +992,7 @@ export default function CommandPalette({ open, mode = 'files', onClose }: Props)
                       </span>
                     )}
                     {item.shortcut && (
-                      <span className="kbd">{item.shortcut}</span>
+                      <span className="kbd">{formatKeybinding(item.shortcut)}</span>
                     )}
                   </div>
                 )

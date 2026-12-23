@@ -159,7 +159,12 @@ function sendDebouncedChange(
 
   const timer = setTimeout(async () => {
     pendingChanges.delete(normalized)
-    if (changeType !== 'delete') {
+    if (changeType === 'delete') {
+      ownWrites.forget(filePath)
+      knownPaths.delete(path.resolve(filePath))
+    } else if (ownWrites.has(filePath) || savesInFlight.has(path.resolve(filePath))) {
+      // Only then can the change be the app's own. Any other file is reported
+      // unread: a log of gigabytes was read whole each time a line was added.
       try {
         // The file now holds exactly what the app saved: our own write.
         const bytes = await readSettled(filePath, () => fs.readFile(filePath))
@@ -167,9 +172,6 @@ function sendDebouncedChange(
       } catch {
         // Unreadable (e.g. removed meanwhile): report the change.
       }
-    } else {
-      ownWrites.forget(filePath)
-      knownPaths.delete(path.resolve(filePath))
     }
     emit(getWindow(), IPC.FS_EXTERNAL_CHANGE, { path: normalized, type: changeType })
   }, DEBOUNCE_MS)

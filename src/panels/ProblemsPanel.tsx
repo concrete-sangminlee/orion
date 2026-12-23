@@ -10,6 +10,7 @@ import {
   type ProblemSeverity, type Problem,
 } from '@/store/problems'
 import { useEditorStore } from '@/store/editor'
+import { formatKeybinding } from '@/utils/keybindings'
 
 /* ── Types ─────────────────────────────────────────────── */
 
@@ -916,7 +917,7 @@ function CtxMenuOverlay({ x, y, problem, onCopy, onNav, onClose }: {
       </div>
 
       <CtxItem icon={<ChevronRight size={12} />} label="Go to Problem" shortcut="Enter" onClick={onNav} />
-      <CtxItem icon={<Copy size={12} />} label="Copy Problem Text" shortcut="Ctrl+C" onClick={onCopy} />
+      <CtxItem icon={<Copy size={12} />} label="Copy Problem Text" shortcut={formatKeybinding('Ctrl+C')} onClick={onCopy} />
     </div>
   )
 }

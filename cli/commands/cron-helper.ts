@@ -395,6 +395,18 @@ async function showNextExecutions(cronExpr: string, count: number): Promise<void
   console.log();
 }
 
+/**
+ * The schedule in a line that may go on with a command, as in a crontab
+ * (`0 5 * * * /usr/bin/backup`, `@daily backup`). A sixth word that could be a
+ * cron field (seconds first, or a year last) is not a command.
+ */
+function scheduleOf(line: string): string {
+  const words = line.trim().split(/\s+/);
+  if (words[0].startsWith('@')) return words[0];
+  const isField = /^(?:[\d*,\-/?#LW]|(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC|SUN|MON|TUE|WED|THU|FRI|SAT)(?![a-z]))+$/i;
+  return words.length > 5 && !isField.test(words[5]) ? words.slice(0, 5).join(' ') : line.trim();
+}
+
 async function explainCron(cronExpr: string): Promise<void> {
   console.log(commandHeader('Orion Cron Helper', [
     ['Mode', 'Explain'],
@@ -403,13 +415,15 @@ async function explainCron(cronExpr: string): Promise<void> {
   console.log();
 
   // First show local computation of next executions
+  const expression = scheduleOf(cronExpr);
   let schedule: CronSchedule | null = null;
   try {
-    schedule = parseCronExpression(cronExpr);
+    schedule = parseCronExpression(expression);
   } catch (err: any) {
     // Quartz and other dialects have more (`?`, `L`, `W`, `#`, a year field):
-    // no local preview for those, but the AI can explain them.
-    if (!/[?#]|(?:^|\s)L|\dL|\dW|^@reboot$/i.test(cronExpr.trim())) {
+    // no local preview for those, nor for `@every 5m` (Go, Kubernetes), but the
+    // AI can explain them.
+    if (!/[?#]|(?:^|\s)L|\dL|\dW|^@(?:reboot|every)$/i.test(expression)) {
       printInvalidCron(cronExpr, err.message);
       return;
     }

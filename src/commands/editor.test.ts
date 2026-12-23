@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const { monaco } = vi.hoisted(() => ({ monaco: { current: null as unknown } }))
 vi.mock('@monaco-editor/react', () => ({ loader: { __getMonacoInstance: () => monaco.current } }))
 
-import { activeCodeEditor, runEditCommand, runEditorAction, runEditorActionAtSymbol } from './editor'
+import { activeCodeEditor, activeFileEditor, runEditCommand, runEditorAction, runEditorActionAtSymbol } from './editor'
 import { listenForSymbolRequests } from './useCommandBridges'
 import { useEditorStore } from '@/store/editor'
 import { useToastStore } from '@/store/toast'
@@ -71,6 +71,29 @@ describe('activeCodeEditor', () => {
 
   it('is null before Monaco has loaded', () => {
     expect(activeCodeEditor()).toBeNull()
+  })
+})
+
+describe('activeFileEditor', () => {
+  const useLast = (editor: unknown) => provideTargetEditor(() => editor as ReturnType<typeof activeCodeEditor>)
+
+  it('is the pane used last when both show the active file, as the chat sends its selection', () => {
+    const pane1 = fakeEditor('/ws/b.ts')
+    const pane2 = fakeEditor('/ws/b.ts')
+    useEditors(pane1, pane2)
+    const remove = useLast(pane2)
+    expect(activeFileEditor()).toBe(pane2)
+    remove()
+    expect(activeFileEditor()).toBe(pane1)
+  })
+
+  it('is the one with the active file when the pane used last shows another', () => {
+    const other = fakeEditor('/ws/a.ts')
+    const active = fakeEditor('/ws/b.ts')
+    useEditors(other, active)
+    const remove = useLast(other)
+    expect(activeFileEditor()).toBe(active)
+    remove()
   })
 })
 
@@ -148,6 +171,18 @@ describe('symbol actions from the Outline panel', () => {
     await runEditorActionAtSymbol('editor.action.rename', 'Rename Symbol', 'answer', 1)
     expect(b.action.run).not.toHaveBeenCalled()
     expect(lastToast()).toBe('Rename Symbol: answer is no longer on line 1')
+  })
+
+  it("acts in the active file's editor, not in the pane used last (split view)", async () => {
+    const a = fakeEditor('/ws/a.ts')
+    const b = fakeEditor('/ws/b.ts')
+    useEditors(b, a)
+    const remove = provideTargetEditor(() => a as unknown as ReturnType<typeof activeCodeEditor>)
+    await runEditorActionAtSymbol('editor.action.rename', 'Rename Symbol', 'answer', 1)
+    remove()
+    expect(b.action.run).toHaveBeenCalledTimes(1)
+    expect(a.action.run).not.toHaveBeenCalled()
+    expect(a.setSelection).not.toHaveBeenCalled()
   })
 
   it('handles the orion:peek-references and orion:rename-symbol events', async () => {

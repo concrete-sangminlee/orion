@@ -88,3 +88,55 @@ describe('settings of one folder', () => {
     expect(fresh.useWorkspaceStore.getState().settings.excludePatterns).toEqual(DEFAULT_WORKSPACE_SETTINGS.excludePatterns)
   })
 })
+
+describe('recent folders', () => {
+  const paths = () => useWorkspaceStore.getState().recentWorkspaces.map((r) => r.roots[0])
+  const { rememberWorkspace, forgetWorkspace, clearRecentWorkspaces } = useWorkspaceStore.getState()
+  beforeEach(() => clearRecentWorkspaces())
+
+  it('are kept most recent first, once each, up to a limit', () => {
+    rememberWorkspace('/w/a')
+    rememberWorkspace('/w/b')
+    rememberWorkspace('/w/a/')
+    expect(paths()).toEqual(['/w/a/', '/w/b'])
+    expect(useWorkspaceStore.getState().recentWorkspaces[0].label).toBe('a')
+    rememberWorkspace('C:\\Work\\App')
+    rememberWorkspace('c:\\work\\app')
+    expect(paths()).toEqual(['c:\\work\\app', '/w/a/', '/w/b'])
+    for (let i = 0; i < 20; i++) rememberWorkspace(`/many/${i}`)
+    expect(paths()).toHaveLength(10)
+    expect(paths()[0]).toBe('/many/19')
+  })
+
+  it('survive a restart, and a forgotten one stays forgotten', async () => {
+    rememberWorkspace('/w/a')
+    rememberWorkspace('/w/b')
+    forgetWorkspace('/w/b')
+    vi.resetModules()
+    const fresh = await import('./workspace')
+    expect(fresh.useWorkspaceStore.getState().recentWorkspaces.map((r) => r.roots)).toEqual([['/w/a']])
+  })
+
+  it('ignore a corrupt stored list', async () => {
+    localStorage.setItem('orion-recent-workspaces', JSON.stringify([null, { id: 'x' }, 'y']))
+    vi.resetModules()
+    const fresh = await import('./workspace')
+    expect(fresh.useWorkspaceStore.getState().recentWorkspaces).toEqual([])
+  })
+})
+
+describe('trust', () => {
+  it('is undecided until the user answers, and the answer survives a restart', async () => {
+    const { trustDecision, isRestricted, setTrust } = useWorkspaceStore.getState()
+    expect(trustDecision('/t')).toBeNull()
+    expect(isRestricted('/t')).toBe(false)
+    setTrust('/t', 'restricted')
+    expect(isRestricted('/t')).toBe(true)
+    vi.resetModules()
+    const fresh = (await import('./workspace')).useWorkspaceStore.getState()
+    expect(fresh.isRestricted('/t')).toBe(true)
+    expect(fresh.isRestricted('/other')).toBe(false)
+    fresh.setTrust('/t', 'trusted')
+    expect(fresh.isRestricted('/t')).toBe(false)
+  })
+})

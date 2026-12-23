@@ -57,6 +57,11 @@ describe.runIf(fs.existsSync(CLI))('CLI command dispatch', () => {
     expect(code).toBe(1)
   })
 
+  it('names the entry file as the CLI path, not the chunk that prints it', () => {
+    const { output } = orion('info', '--json')
+    expect(JSON.parse(output).cliPath).toBe(fs.realpathSync(CLI))
+  })
+
   it('prints only JSON on stdout under --json, with the rest on stderr', () => {
     fs.writeFileSync(path.join(home, 'todo-sample.ts'), '// TODO: check the json output\n')
     const result = spawnSync(process.execPath, [CLI, '--json', 'todo'], {

@@ -85,3 +85,16 @@ describe('CommandPalette', () => {
     expect(onClose).toHaveBeenCalled()
   })
 })
+
+describe('CommandPalette shortcuts on macOS', () => {
+  it('are shown with Cmd', () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+    try {
+      render(<CommandPalette open mode="commands" onClose={() => {}} />)
+      fireEvent.change(input(), { target: { value: '>View: Show Chat' } })
+      expect(screen.getByText('Cmd+L')).toBeTruthy()
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+})

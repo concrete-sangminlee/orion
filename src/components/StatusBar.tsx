@@ -3,11 +3,13 @@ import { useAgentStore } from '@/store/agents'
 import { useEditorStore } from '@/store/editor'
 import { useChatStore } from '@/store/chat'
 import { useFileStore } from '@/store/files'
+import { useWorkspaceStore } from '@/store/workspace'
 import { useToastStore } from '@/store/toast'
 import { useCompletionStore } from '@/store/completion'
 import { getProblemsCount, useProblemsStore } from '@/store/problems'
 import NotificationCenter from '@/components/NotificationCenter'
 import { ipcErrorMessage } from '@/utils/ipcResult'
+import { formatKeybinding } from '@/utils/keybindings'
 import { runCommand } from '@/commands/registry'
 import { checkoutTargetFor } from '@/commands/gitCheckout'
 import type { GitBranch as BranchInfo } from '@shared/ipc-contract'
@@ -31,6 +33,7 @@ import {
   Check,
   Cpu,
   Files,
+  ShieldAlert,
 } from 'lucide-react'
 
 interface Props {
@@ -47,9 +50,23 @@ interface StatusItemProps {
   hasPopup?: 'listbox' | 'menu' | 'dialog' | boolean
   /** For items that open a popup: whether it is open now. */
   expanded?: boolean
+  /** Left out in a window narrower than the class says (see NARROW_CSS). */
+  className?: string
 }
 
-const StatusItem = React.memo(function StatusItem({ children, style, onClick, title, hasPopup, expanded }: StatusItemProps) {
+/**
+ * The bar is as wide as the window and needs about 1110px for everything. In a
+ * narrower one the least needed items go, so that the rest is not cut off.
+ */
+const NARROW_CSS = `
+@media (max-width: 1110px) { .status-from-1110 { display: none !important; } }
+@media (max-width: 930px) { .status-from-930 { display: none !important; } }
+`
+
+/** A group that is cut short when even that is not enough (long branch or model names). */
+const GIVES_WAY: React.CSSProperties = { height: '100%', minWidth: 0, overflow: 'hidden' }
+
+const StatusItem = React.memo(function StatusItem({ children, style, onClick, title, hasPopup, expanded, className }: StatusItemProps) {
   const [hovered, setHovered] = useState(false)
   const baseStyle: React.CSSProperties = {
     height: '100%',
@@ -65,7 +82,7 @@ const StatusItem = React.memo(function StatusItem({ children, style, onClick, ti
     return (
       <button
         type="button"
-        className="flex items-center"
+        className={`flex items-center ${className ?? ''}`}
         title={title}
         aria-label={title || undefined}
         aria-haspopup={hasPopup}
@@ -88,7 +105,7 @@ const StatusItem = React.memo(function StatusItem({ children, style, onClick, ti
   }
   return (
     <div
-      className="flex items-center"
+      className={`flex items-center ${className ?? ''}`}
       title={title}
       style={{ ...baseStyle, ...style }}
       onMouseEnter={() => setHovered(true)}
@@ -330,6 +347,7 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
   )
   const model = useChatStore((s) => s.selectedModel)
   const rootPath = useFileStore((s) => s.rootPath)
+  const restricted = useWorkspaceStore((s) => rootPath !== null && s.isRestricted(rootPath))
   const activeAgents = agents.filter((a) => a.status !== 'idle').length
   // The editor's problems (what the Problems panel lists), not agent log lines.
   const problems = useProblemsStore((s) => s.problems)
@@ -361,6 +379,8 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
   const [notifCenterOpen, setNotifCenterOpen] = useState(false)
   const bellRef = useRef<HTMLDivElement>(null)
   const [gitInfo, setGitInfo] = useState<GitInfo | null>(null)
+  /** Why git status failed, while there is no earlier state to show instead. */
+  const [gitError, setGitError] = useState<string | null>(null)
   const [cursorInfo, setCursorInfo] = useState({ line: 1, column: 1, selectedChars: 0, selectedLines: 0, totalLines: 0 })
 
   // Dropdown states
@@ -370,6 +390,8 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
   const [indentDropdownOpen, setIndentDropdownOpen] = useState(false)
   const [eolDropdownOpen, setEolDropdownOpen] = useState(false)
   const [indentConfig, setIndentConfig] = useState({ useSpaces: true, size: 2 })
+  const [trustDropdownOpen, setTrustDropdownOpen] = useState(false)
+  const trustRef = useRef<HTMLDivElement>(null)
   const [eolSequence, setEolSequence] = useState<'LF' | 'CRLF'>('LF')
 
   // Refs for dropdown anchoring
@@ -379,14 +401,28 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
   const eolRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
+    // Not the last folder's branch while (or if ever) this one cannot be read.
+    setGitInfo(null)
+    setGitError(null)
     if (!rootPath) return
+    let current = true
     const fetchGit = async () => {
       try {
         const info = await window.api?.gitStatus(rootPath)
-        if (info) setGitInfo(info)
-      } catch {}
+        if (info && current) {
+          setGitInfo(info)
+          setGitError(null)
+        }
+      } catch (err) {
+        // git failed this time (busy, timed out): keep showing the last state, if any.
+        if (current) setGitError(ipcErrorMessage(err))
+      }
     }
-    return startVisiblePoll(fetchGit, 5000)
+    const stop = startVisiblePoll(fetchGit, 5000)
+    return () => {
+      current = false
+      stop()
+    }
   }, [rootPath])
 
   // Listen for cursor changes in the pane that this bar's commands act on
@@ -539,8 +575,11 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
     }
     useScmStore.getState().notifyChanged()
     try {
-      setGitInfo(await window.api.gitStatus(rootPath))
-    } catch {}
+      const info = await window.api.gitStatus(rootPath)
+      if (useFileStore.getState().rootPath === rootPath) setGitInfo(info)
+    } catch {
+      // Keep the last state; the next poll updates it.
+    }
   }, [rootPath, branches, addToast, gitInfo])
 
   // ── Language mode action ──────────────────
@@ -620,6 +659,16 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
       ].filter(Boolean).join(' ')
     : ''
 
+  let branchLabel = 'No repo'
+  let branchTitle = 'Not a git repository'
+  if (gitInfo?.isRepo) {
+    branchLabel = gitInfo.branch
+    branchTitle = `Branch: ${gitInfo.branch} (click to switch)`
+  } else if (rootPath && !gitInfo) {
+    branchLabel = gitError === null ? '\u2026' : 'Git status unavailable'
+    branchTitle = gitError === null ? 'Reading the git status' : `Git status unavailable: ${gitError}`
+  }
+
   return (
     <footer
       className="shrink-0 flex items-center select-none"
@@ -630,10 +679,13 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
         fontSize: 11,
         color: 'var(--text-muted)',
         letterSpacing: '0.01em',
+        // One line high: an item that wraps loses its second line.
+        whiteSpace: 'nowrap',
       }}
     >
+      <style>{NARROW_CSS}</style>
       {/* LEFT SECTION */}
-      <div className="flex items-center" style={{ height: '100%' }}>
+      <div className="flex items-center" style={GIVES_WAY}>
         {/* Brand badge */}
         <div
           className="flex items-center justify-center"
@@ -654,17 +706,44 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
           Orion
         </div>
 
+        {/* The user answered Don't Trust for this folder; here it can be changed. */}
+        {restricted && rootPath && (
+          <div ref={trustRef} style={{ display: 'flex', alignItems: 'center', height: '100%' }}>
+            <StatusItem
+              title="Restricted: Orion asks before running this folder's package.json scripts (click to change)"
+              onClick={() => setTrustDropdownOpen((open) => !open)}
+              hasPopup="listbox"
+              expanded={trustDropdownOpen}
+              style={{ color: 'var(--accent-orange, #cca700)' }}
+            >
+              <ShieldAlert size={11} />
+              <span>Restricted</span>
+            </StatusItem>
+            {trustDropdownOpen && (
+              <StatusDropdown
+                items={[
+                  { id: 'restricted', label: 'Restricted (ask before scripts)', active: true },
+                  { id: 'trusted', label: 'Trust This Folder' },
+                ]}
+                onSelect={(id) => { if (id === 'trusted') useWorkspaceStore.getState().setTrust(rootPath, 'trusted') }}
+                onClose={() => setTrustDropdownOpen(false)}
+                anchorRef={trustRef}
+              />
+            )}
+          </div>
+        )}
+
         {/* Branch info with click-to-switch */}
         <div ref={branchRef} style={{ display: 'flex', alignItems: 'center', height: '100%' }}>
           <StatusItem
-            title={gitInfo?.isRepo ? `Branch: ${gitInfo.branch} (click to switch)` : 'Not a git repository'}
+            title={branchTitle}
             onClick={handleBranchClick}
             hasPopup={gitInfo?.isRepo ? 'listbox' : undefined}
             expanded={gitInfo?.isRepo ? branchDropdownOpen : undefined}
           >
             <GitBranch size={11} style={{ color: 'var(--text-secondary)' }} />
-            <span style={{ color: 'var(--text-secondary)' }}>
-              {gitInfo?.isRepo ? gitInfo.branch : 'No repo'}
+            <span style={{ color: 'var(--text-secondary)', maxWidth: '20vw', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {branchLabel}
             </span>
             {aheadBehindLabel && (
               <span style={{ color: 'var(--text-muted)', fontSize: 10, marginLeft: 2 }}>
@@ -750,13 +829,13 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
       {/* SPACER pushes right section to the end */}
       <div className="flex-1" />
 
-      {/* RIGHT SECTION */}
-      <div className="flex items-center" style={{ height: '100%' }}>
+      {/* RIGHT SECTION: about the file */}
+      <div className="flex items-center" style={GIVES_WAY}>
         {activeFile && (
           <>
             {/* Cursor position - clickable to trigger Go to Line */}
             <StatusItem
-              title={cursorInfo.selectedChars > 0 ? `${cursorInfo.selectedChars} characters selected across ${cursorInfo.selectedLines} line(s) - Click to Go to Line` : `Line ${cursorInfo.line}, Column ${cursorInfo.column} - Click to Go to Line (Ctrl+G)`}
+              title={cursorInfo.selectedChars > 0 ? `${cursorInfo.selectedChars} characters selected across ${cursorInfo.selectedLines} line(s) - Click to Go to Line` : `Line ${cursorInfo.line}, Column ${cursorInfo.column} - Click to Go to Line (${formatKeybinding('Ctrl+G')})`}
               onClick={() => runCommand('go.line')}
             >
               <span style={{ padding: '0 4px', fontSize: 11 }}>
@@ -775,7 +854,7 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
             </StatusItem>
 
             {/* Indentation indicator */}
-            <div ref={indentRef} style={{ display: 'flex', alignItems: 'center', height: '100%' }}>
+            <div ref={indentRef} className="status-from-930" style={{ display: 'flex', alignItems: 'center', height: '100%' }}>
               <StatusItem
                 title="Indentation settings (click to change)"
                 onClick={() => setIndentDropdownOpen((v) => !v)}
@@ -865,7 +944,7 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
         {/* ── Performance indicators ── */}
 
         {/* Open files / editor performance */}
-        <StatusItem title={`${openFilesCount} file(s) open${cursorInfo.totalLines > 0 ? `, ${cursorInfo.totalLines} lines in current file` : ''}`}>
+        <StatusItem className="status-from-1110" title={`${openFilesCount} file(s) open${cursorInfo.totalLines > 0 ? `, ${cursorInfo.totalLines} lines in current file` : ''}`}>
           <Files size={10} style={{ color: 'var(--text-muted)' }} />
           <span style={{ color: 'var(--text-muted)', fontSize: 10 }}>
             {openFilesCount} file{openFilesCount !== 1 ? 's' : ''}
@@ -879,7 +958,7 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
 
         {/* Memory usage */}
         {memoryMB !== null && (
-          <StatusItem title={`Renderer memory: ${memoryMB} MB`}>
+          <StatusItem className="status-from-1110" title={`Renderer memory: ${memoryMB} MB`}>
             <Cpu size={10} style={{ color: getMemoryColor(memoryMB) }} />
             <span style={{ color: getMemoryColor(memoryMB), fontSize: 10 }}>
               {memoryMB} MB
@@ -893,9 +972,12 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
           onClick={() => setCompletionEnabled(!completionEnabled)}
         >
           <Sparkles size={12} style={{ animation: completionLoading ? 'pulse 1s infinite' : 'none', opacity: completionEnabled ? 1 : 0.5 }} />
-          <span style={{ opacity: completionEnabled ? 1 : 0.5 }}>Copilot</span>
+          <span className="status-from-1110" style={{ opacity: completionEnabled ? 1 : 0.5 }}>Copilot</span>
         </StatusItem>
+      </div>
 
+      {/* Always there and whole: they have no other place for the mouse */}
+      <div className="flex items-center" style={{ height: '100%', flexShrink: 0 }}>
         {/* Divider before bell */}
         <div className="status-divider" />
 
@@ -942,13 +1024,15 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
         />
 
         {/* Toggle buttons */}
-        <StatusItem onClick={onToggleTerminal} title="Toggle Terminal (Ctrl+`)">
+        <StatusItem onClick={onToggleTerminal} title={`Toggle Terminal (${formatKeybinding('Ctrl+`')})`}>
           <Terminal size={11} />
         </StatusItem>
-        <StatusItem onClick={onToggleChat} title="Toggle Chat (Ctrl+L)">
+        <StatusItem onClick={onToggleChat} title={`Toggle Chat (${formatKeybinding('Ctrl+L')})`}>
           <MessageSquare size={11} />
         </StatusItem>
+      </div>
 
+      <div className="flex items-center" style={GIVES_WAY}>
         {/* AI model */}
         <StatusItem>
           <Zap size={9} />
@@ -956,10 +1040,10 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
         </StatusItem>
 
         {/* Divider */}
-        <div className="status-divider" />
+        <div className="status-divider status-from-930" />
 
         {/* Feedback button */}
-        <StatusItem title="Send feedback" onClick={() => runCommand('help.reportIssue')}>
+        <StatusItem className="status-from-930" title="Send feedback" onClick={() => runCommand('help.reportIssue')}>
           <span style={{ fontSize: 10 }}>Feedback</span>
         </StatusItem>
 
@@ -982,7 +1066,7 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
         )}
 
         {/* Status */}
-        <StatusItem>
+        <StatusItem className="status-from-1110">
           <CheckCircle2 size={10} style={{ color: 'var(--accent-green)' }} />
           <span style={{ color: 'var(--accent-green)' }}>Ready</span>
         </StatusItem>

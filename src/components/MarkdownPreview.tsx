@@ -3,6 +3,7 @@ import { anchorTargetId, headingId, resolveMarkdownLink } from '@/utils/markdown
 import { filePathToFileUrl } from '@/utils/pathSegments'
 import { escapeHtml, highlightCode } from '@/utils/highlightCode'
 import { isFenceOpening, readFencedBlock } from '@shared/markdown-fences'
+import { formatKeybinding } from '@/utils/keybindings'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -165,7 +166,8 @@ function extractToc(content: string): TocEntry[] {
   const entries: TocEntry[] = []
   // Strip frontmatter first
   const body = withLf(content).replace(/^---\n[\s\S]*?\n---\n/, '')
-  const lines = body.split('\n')
+  // A `# comment` inside a code block is not a heading.
+  const lines = replaceFencedBlocks(body, () => '').split('\n')
   for (const line of lines) {
     const m = line.match(/^(#{1,6})\s+(.+)$/)
     if (m) {
@@ -359,8 +361,23 @@ function renderPieSvg(code: string): string {
 
 // ─── Markdown Parser ─────────────────────────────────────────────────────────
 
-/** `> ` and list markers before a fence that opens on the same line. */
-const FENCE_CONTAINER = /^\s*(?:(?:>|[-*+]|\d{1,9}[.)])\s+)+/
+/** `>` (with or without a space) and list markers before a fence that opens on the same line. */
+const FENCE_CONTAINER = /^(?:\s*>\s?|\s*(?:[-*+]|\d{1,9}[.)])\s+)+/
+/** A list item's marker, and whether it is a task item. */
+const LIST_ITEM = /^(\s*(?:[-*+]|\d{1,9}\.)\s+)(\[[ x]\]\s)?/i
+
+/**
+ * Index in `out` of the list item that a fence indented by `indent` right
+ * after it belongs to, or -1. On a line of its own the block would end the
+ * list, and the next step would start a new one. Not task items: their text
+ * is styled as a whole when ticked.
+ */
+function owningItem(out: readonly string[], indent: number): number {
+  let last = out.length - 1
+  while (last >= 0 && out[last].trim() === '') last--
+  const item = last >= 0 ? LIST_ITEM.exec(out[last]) : null
+  return item && !item[2] && indent >= item[1].length ? last : -1
+}
 
 /** `source` with each fenced block swapped for what `render` returns, kept in its quote or list item. */
 function replaceFencedBlocks(source: string, render: (lang: string, code: string) => string): string {
@@ -385,9 +402,89 @@ function replaceFencedBlocks(source: string, render: (lang: string, code: string
     // In a list item the code is indented as far as the fence.
     lines[i] = ' '.repeat(prefix.length) + lines[i].slice(prefix.length)
     const block = readFencedBlock(lines, i)!
-    out.push((prefix || /^\s*/.exec(lines[i])![0]) + render(block.language, block.code))
+    const indent = /^\s*/.exec(lines[i])![0]
+    const owner = prefix ? -1 : owningItem(out, indent.length)
+    if (owner >= 0) out[owner] += ' ' + render(block.language, block.code)
+    else out.push((prefix || indent) + render(block.language, block.code))
     i = block.next
   }
+  return out.join('\n')
+}
+
+/** An item line as parseMarkdown writes it: class, indent, number (of an ordered item), content. */
+const ITEM_LINE = /^<li class="(md-[^"]*)" data-i="(\d+)"(?: data-n="(\d+)")?>([^\n]*)<\/li>$/
+
+/** A list being written: its tag, the indent of its last item and that item's number. */
+interface OpenList { tag: 'ul' | 'ol'; indent: number; n: number }
+
+const indentWidth = (space: string) => space.replace(/\t/g, '    ').length
+
+/** The item lines in `html` put into lists, an item indented by two or more in a list within the item above it. */
+function nestLists(html: string): string {
+  const out: string[] = []
+  const open: OpenList[] = []
+  // The lists, outermost first, that only indented lines (more of their last items) have interrupted.
+  let ended: OpenList[] = []
+  // Items of one list are joined into its line, which later passes leave alone.
+  let run = ''
+
+  const closeTo = (depth: number) => {
+    while (open.length > depth) run += `</li></${open.pop()!.tag}>`
+  }
+  const endRun = () => {
+    if (open.length === 0) return
+    ended.push(...open)
+    closeTo(0)
+    out.push(run)
+    run = ''
+  }
+
+  for (const line of html.split('\n')) {
+    const item = ITEM_LINE.exec(line)
+    if (!item) {
+      endRun()
+      if (/^\S/.test(line)) ended = []
+      else if (line.trim() !== '') {
+        // Text of an outer item ends the lists within that item.
+        const width = indentWidth(/^\s*/.exec(line)![0])
+        while (ended.length > 1 && width < ended[ended.length - 1].indent + 2) ended.pop()
+      }
+      out.push(line)
+      continue
+    }
+    const [, className, indentText, number, content] = item
+    const indent = Number(indentText)
+    const tag = number === undefined ? 'ul' : 'ol'
+    // Written further out than the list being written, which is more of an item
+    // of an interrupted one: this item goes on from there, not from here.
+    if (ended.length > 0 && indent < ended[ended.length - 1].indent + 2) closeTo(0)
+    // Up to the list this item is in, or whose last item it is under.
+    while (open.length > 1 && indent < open[open.length - 2].indent + 2) closeTo(open.length - 1)
+    let list = open.at(-1)
+    if (list && indent < list.indent + 2 && list.tag !== tag) {
+      closeTo(open.length - 1)
+      list = undefined
+    }
+    if (list && indent < list.indent + 2) {
+      run += '</li>\n'
+      list.indent = indent
+      list.n++
+    } else {
+      // An ordered list goes on from its own number after what interrupted it.
+      // Where every item is written `1.`, that is the number after the last one.
+      let n = Number(number ?? 1)
+      if (open.length === 0) {
+        let before: OpenList | undefined
+        while (ended.length > 0 && indent < ended[ended.length - 1].indent + 2) before = ended.pop()
+        if (before?.tag === 'ol' && tag === 'ol' && n === 1) n = before.n + 1
+      }
+      const start = tag === 'ol' && n !== 1 ? ` start="${n}"` : ''
+      run += `<${tag} class="md-${tag}"${start}>`
+      open.push({ tag, indent, n })
+    }
+    run += `<li class="${className}">${content}`
+  }
+  endRun()
   return out.join('\n')
 }
 
@@ -484,8 +581,10 @@ export function parseMarkdown(content: string, options: ParseMarkdownOptions = {
   })
 
   // Blockquotes (handle nested with >>)
-  html = html.replace(/^&gt;\s?&gt;\s+(.+)$/gm, '<blockquote class="md-blockquote"><blockquote class="md-blockquote"><p>$1</p></blockquote></blockquote>')
-  html = html.replace(/^&gt;\s+(.+)$/gm, '<blockquote class="md-blockquote"><p>$1</p></blockquote>')
+  // Only spaces, not line breaks, between the markers: a bare `>` is an empty quoted line.
+  html = html.replace(/^&gt;[ \t]*$/gm, '<blockquote class="md-blockquote"></blockquote>')
+  html = html.replace(/^&gt;[ \t]?&gt;[ \t]*(.+)$/gm, '<blockquote class="md-blockquote"><blockquote class="md-blockquote"><p>$1</p></blockquote></blockquote>')
+  html = html.replace(/^&gt;[ \t]*(.+)$/gm, '<blockquote class="md-blockquote"><p>$1</p></blockquote>')
   html = html.replace(/<\/blockquote>\n<blockquote class="md-blockquote">/g, '')
 
   // Horizontal rules
@@ -496,20 +595,15 @@ export function parseMarkdown(content: string, options: ParseMarkdownOptions = {
   // Definition lists (term\n: definition)
   html = html.replace(/^(.+)\n:\s+(.+)$/gm, '<dl class="md-dl"><dt class="md-dt">$1</dt><dd class="md-dd">$2</dd></dl>')
 
-  // Task lists (before general lists)
-  html = html.replace(/^[\s]*[-*+]\s+\[x\]\s+(.+)$/gim, '<li class="md-li md-task-li"><input type="checkbox" checked disabled class="md-checkbox" /><span>$1</span></li>')
-  html = html.replace(/^[\s]*[-*+]\s+\[ \]\s+(.+)$/gm, '<li class="md-li md-task-li"><input type="checkbox" disabled class="md-checkbox" /><span>$1</span></li>')
-
-  // Unordered lists
-  html = html.replace(/^[\s]*[-*+]\s+(.+)$/gm, (match) => {
-    if (match.includes('md-task-li')) return match
-    return match.replace(/^[\s]*[-*+]\s+(.+)$/gm, '<li class="md-li">$1</li>')
+  // Lists. The blank lines before an item go with it, so a loose list is one list.
+  html = html.replace(/^(?:[^\S\n]*\n)*([^\S\n]*)([-*+]|\d{1,9}\.)\s+([^\n]+)$/gm, (_, indent: string, marker: string, text: string) => {
+    const width = indentWidth(indent)
+    if (/\d/.test(marker)) return `<li class="md-oli" data-i="${width}" data-n="${Number.parseInt(marker, 10)}">${text}</li>`
+    const task = /^\[([ x])\]\s+([^\n]+)$/i.exec(text)
+    if (!task) return `<li class="md-li" data-i="${width}">${text}</li>`
+    return `<li class="md-li md-task-li" data-i="${width}"><input type="checkbox"${task[1] === ' ' ? '' : ' checked'} disabled class="md-checkbox" /><span>${task[2]}</span></li>`
   })
-  html = html.replace(/(<li class="md-li[^"]*">.*<\/li>\n?)+/g, '<ul class="md-ul">$&</ul>')
-
-  // Ordered lists
-  html = html.replace(/^[\s]*\d+\.\s+(.+)$/gm, '<li class="md-oli">$1</li>')
-  html = html.replace(/(<li class="md-oli">.*<\/li>\n?)+/g, '<ol class="md-ol">$&</ol>')
+  html = nestLists(html)
 
   // Tables with alignment support and striped rows
   const tableRegex = /^\|(.+)\|\n\|([-| :]+)\|\n((?:\|.+\|\n?)*)/gm
@@ -1129,7 +1223,7 @@ export default function MarkdownPreview({ content, style, customCSS = '', onNavi
             <button
               className={`md-toolbar-btn ${showSearch ? 'md-btn-active' : ''}`}
               onClick={() => setShowSearch(!showSearch)}
-              title="Search in preview (Ctrl+F)"
+              title={`Search in preview (${formatKeybinding('Ctrl+F')})`}
             >
               <ToolbarIcon d="M11.5 7a4.499 4.499 0 11-8.998 0A4.499 4.499 0 0111.5 7zm-.82 4.74a6 6 0 111.06-1.06l3.04 3.04a.75.75 0 11-1.06 1.06l-3.04-3.04z" />
             </button>
@@ -1146,17 +1240,17 @@ export default function MarkdownPreview({ content, style, customCSS = '', onNavi
 
           {/* Zoom controls */}
           <div className="md-zoom-controls">
-            <button className="md-toolbar-btn" onClick={zoomOut} title="Zoom out (Ctrl+-)">
+            <button className="md-toolbar-btn" onClick={zoomOut} title={`Zoom out (${formatKeybinding('Ctrl+-')})`}>
               <ToolbarIcon d="M2 7.75A.75.75 0 012.75 7h10.5a.75.75 0 010 1.5H2.75A.75.75 0 012 7.75z" />
             </button>
             <button
               className="md-zoom-label"
               onClick={zoomReset}
-              title="Reset zoom (Ctrl+0)"
+              title={`Reset zoom (${formatKeybinding('Ctrl+0')})`}
             >
               {zoom}%
             </button>
-            <button className="md-toolbar-btn" onClick={zoomIn} title="Zoom in (Ctrl+=)">
+            <button className="md-toolbar-btn" onClick={zoomIn} title={`Zoom in (${formatKeybinding('Ctrl+=')})`}>
               <ToolbarIcon d="M7.75 2a.75.75 0 01.75.75V7h4.25a.75.75 0 010 1.5H8.5v4.25a.75.75 0 01-1.5 0V8.5H2.75a.75.75 0 010-1.5H7V2.75A.75.75 0 017.75 2z" />
             </button>
           </div>
@@ -1420,6 +1514,9 @@ const markdownBodyStyles = `
 
 /* Lists */
 .markdown-preview .md-ul, .markdown-preview .md-ol { padding-left: 2em; margin: 0 0 16px; }
+.markdown-preview .md-ul { list-style: disc; }
+.markdown-preview .md-ol, .markdown-preview .md-footnote-list { list-style: decimal; }
+.markdown-preview li > .md-ul, .markdown-preview li > .md-ol { margin: 0; }
 .markdown-preview .md-li, .markdown-preview .md-oli { margin: 4px 0; padding-left: 4px; }
 .markdown-preview .md-li::marker { color: var(--text-muted); }
 .markdown-preview .md-oli::marker { color: var(--text-muted); font-weight: 500; }
@@ -1429,9 +1526,13 @@ const markdownBodyStyles = `
   list-style: none;
   margin-left: -1.5em;
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
-  gap: 4px;
+  column-gap: 4px;
 }
+.markdown-preview .md-task-li > span { flex: 1; min-width: 0; }
+/* A list in a task goes on a line of its own, under the task's text. */
+.markdown-preview .md-task-li > .md-ul, .markdown-preview .md-task-li > .md-ol { flex-basis: 100%; padding-left: 3.4em; }
 .markdown-preview .md-checkbox {
   margin: 4px 6px 0 0;
   width: 14px;
@@ -1439,7 +1540,7 @@ const markdownBodyStyles = `
   accent-color: var(--accent-blue, #388bfd);
   flex-shrink: 0;
 }
-.markdown-preview .md-task-li:has(input:checked) span {
+.markdown-preview .md-checkbox:checked + span {
   text-decoration: line-through;
   color: var(--text-muted);
 }

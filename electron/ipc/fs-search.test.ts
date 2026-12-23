@@ -1,7 +1,8 @@
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>()
 
@@ -12,7 +13,7 @@ vi.mock('./typed-ipc', () => ({
 }))
 
 const { registerFilesystemHandlers, SEARCH_MAX_FILE_BYTES } = await import('./filesystem')
-const { createRegexMatcher } = await import('./search-matcher')
+const { searchWorkspace } = await import('./search-matcher')
 const { setProjectPath } = await import('../workspace/project-path')
 
 type SearchResult = { matches: { file: string; line: number; content: string }[]; truncated: boolean }
@@ -158,10 +159,68 @@ describe('fs:search', () => {
   })
 })
 
-describe('createRegexMatcher', () => {
+describe('fs:search on many files', () => {
+  it('does not open files one by one through promises in the main process', async () => {
+    const open = vi.spyOn(fs, 'open')
+    try {
+      expect(rel(await search('goldfish'))).toEqual(['skip/small.txt:1'])
+      expect(rel(await search('gold(fish)', { regex: true }))).toEqual(['skip/small.txt:1'])
+      expect(open).not.toHaveBeenCalled()
+    } finally {
+      open.mockRestore()
+    }
+  })
+
+  it.runIf(process.platform !== 'win32')('skips a named pipe, which would block the search for good', async () => {
+    const pipe = path.join(root, 'skip', 'pipe.txt')
+    execFileSync('mkfifo', [pipe])
+    try {
+      expect(rel(await search('goldfish'))).toEqual(['skip/small.txt:1'])
+    } finally {
+      await fs.rm(pipe)
+    }
+  })
+})
+
+describe('searchWorkspace', () => {
+  let dir: string
+  const slow = `${'a'.repeat(60)}!`
+  const options = (pattern: RegExp) => ({
+    root: dir, pattern, regex: true, include: [], exclude: [], extensions: [], ignore: [],
+    maxResults: 200, maxFileBytes: SEARCH_MAX_FILE_BYTES, binarySniffBytes: 8192,
+  })
+
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orion-search-worker-'))
+  })
+
+  afterEach(async () => {
+    await fs.rm(dir, { recursive: true, force: true })
+  })
+
   it('gives up on a file that takes too long, with a reason', async () => {
-    const matcher = createRegexMatcher(/^(a+)+$/, new AbortController().signal, 200)
-    await expect(matcher.match(`${'a'.repeat(60)}!`, 10)).rejects.toThrow('takes too long')
-    matcher.dispose()
+    await fs.writeFile(path.join(dir, 'evil.txt'), slow)
+    await expect(searchWorkspace(options(/^(a+)+$/), new AbortController().signal, 200)).rejects.toThrow('takes too long')
+  })
+
+  it('limits the time of each file, not of the whole search', async () => {
+    for (let i = 0; i < 60; i++) await fs.writeFile(path.join(dir, `${i}.txt`), `${'a'.repeat(21)}!`)
+    // How long a file takes depends on the machine (and the first match is
+    // several times slower), so the limit is set from the time all of them take.
+    const start = performance.now()
+    await searchWorkspace(options(/^(a+)+$/), new AbortController().signal, 600_000)
+    const limit = (performance.now() - start) / 2
+    const result = await searchWorkspace(options(/^(a+)+$/), new AbortController().signal, limit)
+    expect(result).toEqual({ matches: [], truncated: false })
+  }, 60_000)
+
+  it('returns what it found before it was aborted', async () => {
+    await fs.writeFile(path.join(dir, '1.txt'), 'aaa')
+    await fs.writeFile(path.join(dir, '2.txt'), slow)
+    const controller = new AbortController()
+    const running = searchWorkspace(options(/^(a+)+$/), controller.signal, 60_000)
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+    controller.abort()
+    expect(await running).toEqual({ matches: [{ file: path.join(dir, '1.txt'), line: 1, content: 'aaa' }], truncated: true })
   })
 })

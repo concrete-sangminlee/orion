@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- Don't Trust now has an effect: in a folder you do not trust, Run Task and Run Build Task show the exact commands and ask first. The status bar shows Restricted, where you can change your mind. Before, the answer was stored and nothing read it.
+- An API key whose removal could not be saved stays listed as configured, with the reason. It used to disappear from Settings while still in use, and came back after a restart. Without OS encryption, removing a key also deletes its stored copy.
+- `orion history` also masks passwords, bodies and headers written directly after a short curl option (`-uuser:password`, `-dbody`).
 - API keys saved in Settings go only to the provider's own address. With `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL` set in the shell for another tool, the app sent them to that tool's server.
 - Client-data masking finds resident, phone and account numbers next to an underscore (`홍길동_900101-1234567.pdf`) and in more spellings: en dashes and other hyphens, `(010)1234-5678`, `82-10-…`, an account number followed by the bank's name, lowercase passport numbers.
 - Your own masking terms are also found in macOS file names (decomposed Hangul) and in other letter case, and inline edit refuses a selection that cuts one in half.
@@ -94,6 +97,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CodeLens reference counts read each open file once.** They copied and scanned every open model again for each definition in the file; each model's identifier counts are now computed once and kept until it changes.
 
 ### Fixed
+- Rename Symbol (F2) reaches the whole project. Changes to files in background tabs were silently undone, and files that were not open kept the old name. Files that were not open now open as modified tabs, and a message says how many files changed and which could not be checked. Code that uses the symbol through an object keeps working (`module.exports = { fn }` becomes `{ fn: newName }`), and names that are not valid are refused.
+- The title bar menus (File, Edit, View and the others) are visible and can be clicked. They opened behind the title bar's edge and worked only from the keyboard.
+- Typing right after opening Settings no longer goes into the file behind it, and the terminal, Problems and Output shortcuts do nothing while a dialog or the palette is open.
+- Ctrl+L, Ctrl+Shift+F, Ctrl+`, New Terminal and the palette's Find and Replace put the cursor where you expect. It stayed in the editor, so the question or search text was typed into the source file and auto-saved.
+- In split view, a chat question sends the selection and cursor line of the active tab's file, and the Outline's Rename Symbol and Peek References act on the outlined file, not on the pane used last.
+- TypeScript files no longer show red errors for imports, Node or test globals and React APIs that the editor has not loaded.
+- `orion docs` writes only the documented file: an example block, introduction or code fence in the AI's reply could end up in the source, above all in files with Windows line ends. If a line of code is missing from the reply, or the reply is only prose, nothing is written.
+- `orion refactor --rename` no longer refuses a rename because another file uses the same name for something else; it lists those files. Chat `/write` finds a code block indented in a list, `orion csv --convert json` accepts Excel exports with empty columns, `orion cron --explain` accepts lines with a command and `@every`, and `orion diff` works next to very large untracked folders.
+- Source Control no longer shows a repository as clean when git status fails, times out or lists more than 5 MB of changes, and files of the previous folder do not stay listed after switching.
+- Diffs over 5 MB were shown as "No changes detected". They now show their first 2,000 lines, or say that they are too large (over 64 MB).
+- The Search panel, the chat and the title bar fit their space: search option buttons were cut off at the default width, the chat was about 100 px wide next to its History list, and the title covered the menus in a narrow window. The Alt+C, Alt+W and Alt+R keys named in Search work.
+- Spacing is back in the explorer, bottom panel and chat, where a style rule cancelled it.
+- Muted and secondary text is readable in all 18 themes (at least 4.5:1 on the usual backgrounds), and Settings controls have names and states for screen readers.
+- Explorer with a filter: Collapse All works, New File and New Folder show the name box in closed folders, and folders you closed stay closed when files change.
+- Markdown preview: lists show their bullets and numbers, numbered steps keep their numbers around code blocks, quotes without a space after `>` are recognised, and `#` comments in code are not listed as headings.
+- An edit in the JSON tree no longer writes old content back, or into another list item, when the file was reloaded meanwhile. Save, Save All and Close include a value still being typed.
+- In a narrow window the status bar drops its least needed items instead of cutting off the bell and the panel buttons, and the activity bar reaches down to it. Code block buttons in the chat are readable in light themes.
+- `tabSize`, `insertSpaces`, `formatOnSave`, `autoSave` and `searchExcludes` in `.orion/settings.json` are applied. The unused `fileAssociations` key is gone.
+- Column Selection Mode works, Shift+Alt+F formats on Linux, and shortcuts are shown with Cmd and Option on macOS.
+- A growing log or other large file in the workspace is no longer read into memory on every change, and closing the last tab releases its text.
 - Saving one very large file no longer erases the local history of every other file. Versions too big to store are kept until Orion closes and marked "this session only" in the Timeline.
 - `orion profile use` and `orion profile import` no longer lose an API key stored in a profile: a key that is replaced is kept in a copy of the profile. `orion config-export --import` no longer marks a profile active when its settings are not the ones in use.
 - The Linux .deb installs the AppArmor profile and sandbox settings that Ubuntu 24.04 needs to start the app; the package's own scripts had replaced the ones that do so.
@@ -373,6 +396,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `CHANGELOG.md` and `SECURITY.md` are now shipped in the published npm tarball via the `files` manifest.
 
 ### Changed
+- Orion reopens the last folder and its tabs at startup (Settings › General turns it off), and the welcome page lists recent folders.
+- Search in Files is about ten times faster or more in large folders: 0.3 s instead of 4 to 9 s for plain text in 50,000 files.
+- Source Control lists 500 files at a time with a Show more button and stays responsive with thousands of changes. Long chats and folders with thousands of files redraw only what changed.
+- The `orion` command starts about twice as fast: the package holds one entry file and the parts each command loads.
+- Release tags must match the version in `package.json`, and releases carry installers for Windows, macOS and Linux (not code-signed).
+- Updated dependencies: Anthropic and OpenAI SDKs, Vite, zustand, marked, lucide-react, typescript-eslint and others. TypeScript stays on 6.0 until typescript-eslint accepts 7.
 - Explorer exclude patterns read regular-expression characters such as `(js|map)` literally; `[ab]` still works. Plain names are case-sensitive.
 - In split view, Ctrl+W closes the file in the pane used last.
 - The Linux .deb links `orion-ide` from `/usr/bin` instead of `/usr/local/bin`.

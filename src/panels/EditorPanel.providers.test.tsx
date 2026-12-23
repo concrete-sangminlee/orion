@@ -4,7 +4,7 @@
  * global providers are registered once however often <Editor> remounts, and
  * the Problems store is fed from Monaco's markers.
  */
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OpenFile } from '@shared/types'
 import { useEditorStore } from '@/store/editor'
@@ -12,6 +12,7 @@ import { useFileStore } from '@/store/files'
 import { useProblemsStore } from '@/store/problems'
 import { DEFAULT_USER_SETTINGS, SETTINGS_STORAGE_KEYS } from '@/store/settingsPersistence'
 import { useToastStore } from '@/store/toast'
+import { useWorkspaceStore } from '@/store/workspace'
 import { createFakeMonaco, fakeModel } from '@/providers/__tests__/fakeMonaco'
 
 interface MountedEditor {
@@ -19,6 +20,9 @@ interface MountedEditor {
   value: string
   decorations: Array<{ options?: { after?: { content?: string }; linesDecorationsClassName?: string } }>
   actions: string[]
+  /** Actions Monaco still holds. */
+  liveActions: Set<string>
+  keybindings: Record<string, unknown>
   runAction: (id: string) => void
 }
 
@@ -52,7 +56,7 @@ vi.mock('@monaco-editor/react', async () => {
 
   function Editor(props: MountedEditor['props']) {
     const ref = React.useRef<MountedEditor | null>(null)
-    if (!ref.current) ref.current = { props, value: props.value ?? '', decorations: [], actions: [], runAction: () => {} }
+    if (!ref.current) ref.current = { props, value: props.value ?? '', decorations: [], actions: [], liveActions: new Set(), keybindings: {}, runAction: () => {} }
     const mounted = ref.current
     mounted.props = props
     React.useEffect(() => {
@@ -63,15 +67,19 @@ vi.mock('@monaco-editor/react', async () => {
         setValue: (v: string) => { mounted.value = v },
       })
       let disposed = false
+      const onDispose: Array<() => void> = []
       const api = withFallback({
         getModel: () => model,
         hasTextFocus: () => false,
         getAction: () => null,
-        addAction: ({ id, run }: { id: string; run: (editor: unknown) => void }) => {
+        onDidDispose: (listener: () => void) => { onDispose.push(listener); return { dispose() {} } },
+        addAction: ({ id, run, keybindings }: { id: string; run: (editor: unknown) => void; keybindings?: unknown }) => {
           mounted.actions.push(id)
+          mounted.liveActions.add(id)
+          mounted.keybindings[id] = keybindings
           const previous = mounted.runAction
           mounted.runAction = (wanted) => (wanted === id ? run(api) : previous(wanted))
-          return { dispose() {} }
+          return { dispose: () => { mounted.liveActions.delete(id) } }
         },
         getSelection: () => ({}),
         // A disposed Monaco editor ignores decoration changes.
@@ -92,6 +100,7 @@ vi.mock('@monaco-editor/react', async () => {
       else mount()
       return () => {
         disposed = true
+        onDispose.forEach((listener) => listener())
         fake.editors.splice(fake.editors.indexOf(mounted), 1)
       }
     }, [])
@@ -146,6 +155,7 @@ beforeEach(() => {
   writeFile = vi.fn().mockResolvedValue({ success: true })
   ;(window as unknown as { api: unknown }).api = { writeFile, readFile: vi.fn(), saveFileDialog: vi.fn() }
   useToastStore.setState({ toasts: [] })
+  useWorkspaceStore.setState({ workspaceOverrides: {} })
   useProblemsStore.setState({ problems: [] })
   useEditorStore.setState({ openFiles: [file('/w/a.ts', 'let x = 1   ')], activeFilePath: '/w/a.ts', previewPath: null, pinnedTabs: [], tabHistory: [] })
 })
@@ -336,5 +346,66 @@ describe('AI: Explain Selection', () => {
     fake.editors[0].runAction('orion-ai-explain')
     window.removeEventListener('orion:ai-context-action', listener)
     expect(details).toEqual([expect.objectContaining({ action: 'explain', filePath: '/w/b.py', language: 'python' })])
+  })
+})
+
+describe('workspace settings (.orion/settings.json)', () => {
+  it("go over the user's own, only where valid, and are never saved as theirs", async () => {
+    localStorage.setItem(SETTINGS_STORAGE_KEYS.editor, JSON.stringify({ tabSize: 8 }))
+    const saved = localStorage.getItem(SETTINGS_STORAGE_KEYS.editor)
+    await act(async () => { render(<EditorPanel />) })
+    await act(async () => { useWorkspaceStore.setState({ workspaceOverrides: { tabSize: 4, insertSpaces: false } }) })
+    expect(lastOptions()).toMatchObject({ tabSize: 4, insertSpaces: false })
+
+    await act(async () => { useWorkspaceStore.setState({ workspaceOverrides: { tabSize: '4', insertSpaces: 1 } }) })
+    expect(lastOptions()).toMatchObject({ tabSize: 8, insertSpaces: true })
+    expect(localStorage.getItem(SETTINGS_STORAGE_KEYS.editor)).toBe(saved)
+  })
+})
+
+describe('editor actions', () => {
+  it('are all released when an editor goes away, in both panes', async () => {
+    useEditorStore.setState({ openFiles: [file('/w/a.ts', 'a'), file('/w/b.ts', 'b')] })
+    await act(async () => { render(<EditorPanel />) })
+    await dispatch('orion:split-editor-right')
+    const panes = [...fake.editors]
+    expect(panes).toHaveLength(2)
+    expect(panes[0].liveActions.size).toBeGreaterThan(30)
+    for (const pane of panes) {
+      expect([...pane.liveActions]).toEqual(expect.arrayContaining(['emmet.wrapWithAbbreviation', 'orion-format-document']))
+    }
+    await act(async () => { useEditorStore.setState({ openFiles: [], activeFilePath: null }) })
+    expect(panes.map((pane) => [...pane.liveActions])).toEqual([[], []])
+  })
+
+  it('bind Format Document to the Shift+Alt+F the app shows, which Monaco does not on Linux', async () => {
+    const base = monacoFake.monaco
+    fake.monaco = deepFallback({ ...base, KeyMod: { CtrlCmd: 2048, Shift: 1024, Alt: 512, chord: () => 0 }, KeyCode: { KeyF: 36 } })
+    await act(async () => { render(<EditorPanel />) })
+    expect(fake.editors[0].keybindings['orion-format-document']).toEqual([1024 | 512 | 36])
+  })
+
+  it('Column Selection Mode switches both panes and says so', async () => {
+    useEditorStore.setState({ openFiles: [file('/w/a.ts', 'a'), file('/w/b.ts', 'b')] })
+    await act(async () => { render(<EditorPanel />) })
+    await dispatch('orion:split-editor-right')
+    expect(lastOptions().columnSelection).toBe(false)
+    await dispatch('orion:column-select')
+    expect(fake.editors.map((e) => e.props.options!.columnSelection)).toEqual([true, true])
+    expect(useToastStore.getState().toasts.at(-1)?.message).toBe('Column selection mode is on')
+    await dispatch('orion:column-select')
+    expect(lastOptions().columnSelection).toBe(false)
+  })
+})
+
+describe('dropping a folder', () => {
+  it('records it as a recent folder', async () => {
+    const rememberWorkspace = vi.fn()
+    useWorkspaceStore.setState({ rememberWorkspace, loadWorkspaceSettings: async () => {} })
+    Object.assign(window.api, { pathForDroppedFile: () => '/dropped', openWorkspace: async () => [], watchStart: vi.fn() })
+    const { container } = render(<EditorPanel />)
+    const dropped = new File([], 'dropped')
+    await act(async () => { fireEvent.drop(container.firstElementChild!, { dataTransfer: { files: [dropped], types: ['Files'] } }) })
+    expect(rememberWorkspace).toHaveBeenCalledWith('/dropped')
   })
 })

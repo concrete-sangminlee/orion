@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { createContext, useState, useEffect, useCallback, useContext, useId, useRef } from 'react'
 import { X, Check, Eye, EyeOff, ShieldCheck, Sparkles, Code, Palette, Plus, Trash2, Terminal, Keyboard, Settings, User, Download, Upload, Pencil, Copy, FileText, Info, RotateCcw } from 'lucide-react'
 import { useThemeStore } from '@/store/theme'
 import { useWorkspaceStore, DEFAULT_WORKSPACE_SETTINGS } from '@/store/workspace'
@@ -12,9 +12,12 @@ import {
   type AiSettings, type AutoSaveMode, type CursorBlinking, type EditorCursorStyle, type EditorSettings,
   type LineNumbersMode, type MinimapSide, type RenderWhitespace, type TerminalSettings, type WordWrapMode,
 } from '@/store/settingsPersistence'
+import { RESTORE_SESSION_KEY } from '@/hooks/useSessionRestore'
 import { cleanApiKeyInput, saveApiKeys } from '@/utils/apiKeys'
 import { ipcErrorMessage } from '@/utils/ipcResult'
+import { formatKeybinding } from '@/utils/keybindings'
 import { PROJECT_LINKS } from '@/utils/projectLinks'
+import { shortcutEntries } from './KeyboardShortcuts'
 import PrivacySettingsPanel from './PrivacySettingsPanel'
 
 interface Props {
@@ -70,16 +73,44 @@ const TERMINAL_FONTS = [
   'Ubuntu Mono',
 ]
 
+/* ---- Setting Row Component ---- */
+/** The id of the row's label, which names the control in it for screen readers. */
+const SettingLabelId = createContext<string | undefined>(undefined)
+
+const SettingRow = ({ label, description, children }: { label: string; description?: string; children: React.ReactNode }) => {
+  const labelId = useId()
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 0', borderBottom: '1px solid var(--border)', gap: 16 }}>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div id={labelId} style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-primary)' }}>{label}</div>
+        {description && <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2, lineHeight: 1.4 }}>{description}</div>}
+      </div>
+      <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
+        <SettingLabelId.Provider value={labelId}>{children}</SettingLabelId.Provider>
+      </div>
+    </div>
+  )
+}
+
 /* ---- Toggle Component ---- */
+/** A switch, named by the SettingRow it is in. */
 const Toggle = ({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) => (
   <button
+    type="button"
+    role="switch"
+    aria-checked={checked}
+    aria-labelledby={useContext(SettingLabelId)}
     onClick={() => onChange(!checked)}
     style={{
       width: 36,
       height: 20,
+      // The app-wide 32px button minimum stretched it to a block.
+      minHeight: 20,
       borderRadius: 10,
       border: 'none',
       background: checked ? 'var(--accent-blue, #388bfd)' : 'var(--bg-tertiary, #2d333b)',
+      // Outlined while off: in light themes the white knob on a near-white track showed nothing.
+      boxShadow: checked ? 'none' : 'inset 0 0 0 1px var(--text-muted)',
       cursor: 'pointer',
       position: 'relative',
       transition: 'background 0.2s',
@@ -91,7 +122,7 @@ const Toggle = ({ checked, onChange }: { checked: boolean; onChange: (v: boolean
         width: 14,
         height: 14,
         borderRadius: '50%',
-        background: '#fff',
+        background: checked ? '#fff' : 'var(--text-muted)',
         position: 'absolute',
         top: 3,
         left: checked ? 19 : 3,
@@ -99,19 +130,6 @@ const Toggle = ({ checked, onChange }: { checked: boolean; onChange: (v: boolean
       }}
     />
   </button>
-)
-
-/* ---- Setting Row Component ---- */
-const SettingRow = ({ label, description, children }: { label: string; description?: string; children: React.ReactNode }) => (
-  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 0', borderBottom: '1px solid var(--border)', gap: 16 }}>
-    <div style={{ flex: 1, minWidth: 0 }}>
-      <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-primary)' }}>{label}</div>
-      {description && <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2, lineHeight: 1.4 }}>{description}</div>}
-    </div>
-    <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
-      {children}
-    </div>
-  </div>
 )
 
 /* ---- Section Header Component ---- */
@@ -168,8 +186,9 @@ const NumberField = ({ label, value, onChange, min, max, width }: { label: strin
 }
 
 const NumberStepper = ({ value, onChange, min, max, step = 1 }: { value: number; onChange: (v: number) => void; min: number; max: number; step?: number }) => (
-  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+  <div role="group" aria-labelledby={useContext(SettingLabelId)} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
     <button
+      aria-label="Decrease"
       onClick={() => onChange(Math.max(min, value - step))}
       style={{
         width: 26, height: 26, borderRadius: 6,
@@ -180,6 +199,7 @@ const NumberStepper = ({ value, onChange, min, max, step = 1 }: { value: number;
     >-</button>
     <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', minWidth: 28, textAlign: 'center' }}>{value}</span>
     <button
+      aria-label="Increase"
       onClick={() => onChange(Math.min(max, value + step))}
       style={{
         width: 26, height: 26, borderRadius: 6,
@@ -194,6 +214,7 @@ const NumberStepper = ({ value, onChange, min, max, step = 1 }: { value: number;
 /* ---- Select Dropdown Component ---- */
 const SelectDropdown = ({ value, onChange, options }: { value: string; onChange: (v: string) => void; options: { value: string; label: string }[] }) => (
   <select
+    aria-labelledby={useContext(SettingLabelId)}
     value={value}
     onChange={(e) => onChange(e.target.value)}
     style={{
@@ -215,9 +236,10 @@ const SelectDropdown = ({ value, onChange, options }: { value: string; onChange:
 
 /* ---- Pill Toggle Component ---- */
 const PillToggle = ({ value, onChange, options }: { value: number; onChange: (v: number) => void; options: number[] }) => (
-  <div style={{ display: 'flex', gap: 4 }}>
+  <div role="group" aria-labelledby={useContext(SettingLabelId)} style={{ display: 'flex', gap: 4 }}>
     {options.map(n => (
       <button key={n}
+        aria-pressed={value === n}
         onClick={() => onChange(n)}
         style={{
           width: 32, height: 26, borderRadius: 6, fontSize: 12, fontWeight: 600,
@@ -264,9 +286,17 @@ export default function SettingsModal({ open, onClose }: Props) {
       setKeyStatus(null)
     }
   }, [])
-  const removeApiKey = async (provider: string) => {
-    await window.api.omoSetApiKeys({ [provider]: null } as ApiKeyPatch)
-    setKeys((prev) => ({ ...prev, [provider]: '' }))
+  const removeApiKey = async (provider: ApiKeyProvider) => {
+    let problem: string | undefined
+    try {
+      const result = await window.api.omoSetApiKeys({ [provider]: null } as ApiKeyPatch)
+      if (!result?.success) problem = `Not removed: ${result?.error || 'the key is still stored'}`
+      else if (result.persisted === false) problem = 'Removed until Orion quits. A copy saved earlier may still be on disk and come back after a restart.'
+    } catch (err) {
+      problem = `Not removed: ${ipcErrorMessage(err)}`
+    }
+    setKeyErrors((prev) => ({ ...prev, [provider]: problem }))
+    if (!problem?.startsWith('Not removed')) setKeys((prev) => ({ ...prev, [provider]: '' }))
     await refreshKeyStatus()
   }
   const [systemPrompt, setSystemPrompt] = useState('')
@@ -274,12 +304,13 @@ export default function SettingsModal({ open, onClose }: Props) {
   const [saved, setSaved] = useState(false)
   // Why the last Save or Reset did not fully apply; shown in the footer.
   const [saveError, setSaveError] = useState<string | null>(null)
-  // Per provider: why its typed key was not saved (the input keeps the key).
+  // Per provider: why its typed key was not saved (the input keeps the key), or its saved key not removed.
   const [keyErrors, setKeyErrors] = useState<Partial<Record<ApiKeyProvider, string>>>({})
   const [editorSettings, setEditorSettings] = useState<EditorSettings>(DEFAULT_USER_SETTINGS.editor)
   const [aiSettings, setAiSettings] = useState<AiSettings>(DEFAULT_USER_SETTINGS.ai)
   const [terminalSettings, setTerminalSettings] = useState<TerminalSettings>(DEFAULT_USER_SETTINGS.terminal)
   const [newRuler, setNewRuler] = useState('')
+  const [restoreSession, setRestoreSession] = useState(true)
 
   // Reset confirmation
   const [showResetConfirm, setShowResetConfirm] = useState(false)
@@ -304,6 +335,7 @@ export default function SettingsModal({ open, onClose }: Props) {
     setAiSettings(stored.ai)
     setSystemPrompt(stored.prompts.systemPrompt)
     setUserTemplate(stored.prompts.userPromptTemplate)
+    setRestoreSession(localStorage.getItem(RESTORE_SESSION_KEY) !== 'false')
   }, [])
 
   useEffect(() => {
@@ -351,7 +383,7 @@ export default function SettingsModal({ open, onClose }: Props) {
     const enteredKeys = Object.fromEntries(Object.entries(keys).filter(([, value]) => cleanApiKeyInput(value)))
     if (Object.keys(enteredKeys).length > 0) {
       const errors = await saveApiKeys(enteredKeys)
-      setKeyErrors(errors)
+      setKeyErrors(Object.fromEntries(Object.entries(errors).map(([provider, reason]) => [provider, `Not saved: ${reason}`])))
       // Clear the saved inputs; a rejected key stays so it can be corrected.
       setKeys((prev) => Object.fromEntries(Object.entries(prev).map(([provider, value]) => [provider, provider in errors ? value : ''])))
       const rejected = providers.filter((p) => p.key in errors).map((p) => p.label)
@@ -360,6 +392,7 @@ export default function SettingsModal({ open, onClose }: Props) {
     }
 
     try {
+      localStorage.setItem(RESTORE_SESSION_KEY, String(restoreSession))
       await applyUserSettings({
         editor: editorSettings,
         terminal: terminalSettings,
@@ -389,13 +422,22 @@ export default function SettingsModal({ open, onClose }: Props) {
     setAiSettings(defaults.ai)
     setSystemPrompt(defaults.prompts.systemPrompt)
     setUserTemplate(defaults.prompts.userPromptTemplate)
+    setRestoreSession(true)
     try {
+      localStorage.removeItem(RESTORE_SESSION_KEY)
       await applyUserSettings(defaults)
       setSaveError(null)
     } catch (err) {
       setSaveError(`Reset not applied: ${ipcErrorMessage(err)}`)
     }
   }
+
+  // Take the focus on opening: left in the editor, typed text went into the
+  // file behind the dialog. App gives it back on closing.
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (open) dialogRef.current?.focus()
+  }, [open])
 
   if (!open) return null
 
@@ -410,13 +452,16 @@ export default function SettingsModal({ open, onClose }: Props) {
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        // Focusable, so that clicking its text keeps the focus inside.
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-modal-title"
         className="anim-scale-in"
         onClick={(e) => e.stopPropagation()}
         style={{
-          width: 720, maxHeight: '85vh',
+          width: 720, maxHeight: '85vh', outline: 'none',
           background: 'var(--bg-secondary)',
           border: '1px solid var(--border)',
           borderRadius: 12,
@@ -493,6 +538,12 @@ export default function SettingsModal({ open, onClose }: Props) {
             {/* ---- GENERAL ---- */}
             {activeCategory === 'general' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <SectionHeader title="Startup" />
+
+                <SettingRow label="Reopen the last folder on startup" description="When off, Orion starts without a folder">
+                  <Toggle checked={restoreSession} onChange={setRestoreSession} />
+                </SettingRow>
+
                 <SectionHeader title="Auto Save" />
 
                 <SettingRow label="Auto Save Mode" description="Controls when files are automatically saved">
@@ -540,6 +591,7 @@ export default function SettingsModal({ open, onClose }: Props) {
                     Instructions that define how the AI behaves. Leave empty to use default.
                   </div>
                   <textarea
+                    aria-label="System Prompt"
                     value={systemPrompt}
                     onChange={(e) => setSystemPrompt(e.target.value)}
                     placeholder={DEFAULT_SYSTEM_PROMPT}
@@ -568,6 +620,7 @@ export default function SettingsModal({ open, onClose }: Props) {
                     }}>{'{message}'}</code> in it to place your message somewhere else.
                   </div>
                   <textarea
+                    aria-label="User Prompt Template"
                     value={userTemplate}
                     onChange={(e) => setUserTemplate(e.target.value)}
                     placeholder={DEFAULT_USER_TEMPLATE}
@@ -616,6 +669,7 @@ export default function SettingsModal({ open, onClose }: Props) {
                       }}>
                         {pat}
                         <button
+                          aria-label={`Remove exclude pattern ${pat}`}
                           onClick={() => setWsLocal(s => ({
                             ...s,
                             excludePatterns: s.excludePatterns.filter(p => p !== pat),
@@ -632,6 +686,7 @@ export default function SettingsModal({ open, onClose }: Props) {
                   </div>
                   <div style={{ display: 'flex', gap: 6 }}>
                     <input
+                      aria-label="New exclude pattern"
                       value={newExclude}
                       onChange={(e) => setNewExclude(e.target.value)}
                       placeholder="e.g. *.log, build, .cache"
@@ -866,6 +921,7 @@ if (a === b && c >= d) {
                     }}>
                       {col}
                       <button
+                        aria-label={`Remove ruler ${col}`}
                         onClick={() => setEditorSettings(s => ({ ...s, rulers: s.rulers.filter(r => r !== col) }))}
                         style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: 0, display: 'flex' }}
                       >
@@ -879,6 +935,7 @@ if (a === b && c >= d) {
                 </div>
                 <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
                   <input
+                    aria-label="New ruler column"
                     value={newRuler}
                     onChange={(e) => setNewRuler(e.target.value)}
                     placeholder="Column (e.g. 80)"
@@ -1052,13 +1109,14 @@ if (a === b && c >= d) {
                     }}>
                       <input
                         type={showKey[key] ? 'text' : 'password'}
+                        aria-label={`${label} API key`}
                         value={keys[key] || ''}
                         onChange={(e) => setKeys({ ...keys, [key]: e.target.value })}
                         placeholder={saved ? 'Saved — paste a new key to replace it' : placeholder}
                         autoComplete="off"
                         spellCheck={false}
                         style={{
-                          flex: 1, padding: '8px 12px',
+                          flex: 1, minWidth: 0, padding: '8px 12px',
                           background: 'transparent', border: 'none', outline: 'none',
                           fontSize: 12, color: 'var(--text-primary)',
                           fontFamily: 'var(--font-mono, monospace)',
@@ -1066,6 +1124,7 @@ if (a === b && c >= d) {
                       />
                       <button
                         onClick={() => setShowKey({ ...showKey, [key]: !showKey[key] })}
+                        aria-label={`${showKey[key] ? 'Hide' : 'Show'} ${label} API key`}
                         style={{ padding: '8px 10px', color: 'var(--text-muted)', background: 'transparent', border: 'none', cursor: 'pointer' }}
                       >
                         {showKey[key] ? <EyeOff size={13} /> : <Eye size={13} />}
@@ -1083,15 +1142,20 @@ if (a === b && c >= d) {
                     </div>
                     {keyError && (
                       <div role="alert" style={{ fontSize: 11, color: 'var(--accent-red, #f85149)', marginTop: 4 }}>
-                        Not saved: {keyError}
+                        {keyError}
                       </div>
                     )}
                   </div>
                   )
                 })}
                 {/* Earlier versions offered a Custom Provider key that nothing ever used; it can still be removed. */}
-                {keyStatus?.configured.custom && (
+                {(keyStatus?.configured.custom || keyErrors.custom) && (
                   <SettingRow label="Old Custom Provider key" description="Saved by an earlier version of Orion. Nothing uses it.">
+                    {keyErrors.custom && (
+                      <span role="alert" style={{ fontSize: 11, color: 'var(--accent-red, #f85149)', marginRight: 8, maxWidth: 240 }}>
+                        {keyErrors.custom}
+                      </span>
+                    )}
                     <button
                       onClick={() => void removeApiKey('custom')}
                       aria-label="Remove saved Custom Provider key"
@@ -1232,36 +1296,15 @@ if (a === b && c >= d) {
                   Default keyboard shortcuts. Custom keybinding support coming soon.
                 </p>
 
-                {([
-                  ['Ctrl+Shift+P', 'Command Palette'],
-                  ['Ctrl+P', 'Quick Open File'],
-                  ['Ctrl+,', 'Open Settings'],
-                  ['Ctrl+B', 'Toggle Sidebar'],
-                  ['Ctrl+J', 'Toggle Panel'],
-                  ['Ctrl+`', 'Toggle Terminal'],
-                  ['Ctrl+Shift+E', 'Focus Explorer'],
-                  ['Ctrl+Shift+F', 'Focus Search'],
-                  ['Ctrl+Shift+G', 'Focus Source Control'],
-                  ['Ctrl+S', 'Save File'],
-                  ['Ctrl+W', 'Close Tab'],
-                  ['Ctrl+Tab', 'Switch Tab'],
-                  ['Ctrl+/', 'Toggle Line Comment'],
-                  ['Ctrl+Shift+K', 'Delete Line'],
-                  ['Alt+Up', 'Move Line Up'],
-                  ['Alt+Down', 'Move Line Down'],
-                  ['Ctrl+D', 'Select Next Occurrence'],
-                  ['Ctrl+Shift+L', 'Select All Occurrences'],
-                  ['F2', 'Rename Symbol'],
-                  ['F12', 'Go to Definition'],
-                  ['Ctrl+Z', 'Undo'],
-                  ['Ctrl+Shift+Z', 'Redo'],
-                ] as const).map(([shortcut, action]) => (
-                  <div key={shortcut} style={{
+                {shortcutEntries().map(({ id, category, title, keybinding }) => (
+                  <div key={id} data-testid="settings-shortcut" style={{
                     display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                     padding: '8px 0',
                     borderBottom: '1px solid var(--border)',
                   }}>
-                    <span style={{ fontSize: 12, color: 'var(--text-primary)' }}>{action}</span>
+                    <span style={{ fontSize: 12, color: 'var(--text-primary)' }}>
+                      <span style={{ color: 'var(--text-muted)' }}>{category}: </span>{title}
+                    </span>
                     <kbd style={{
                       fontSize: 11,
                       fontFamily: 'var(--font-mono, monospace)',
@@ -1270,7 +1313,7 @@ if (a === b && c >= d) {
                       border: '1px solid var(--border)',
                       borderRadius: 4,
                       color: 'var(--text-secondary)',
-                    }}>{shortcut}</kbd>
+                    }}>{formatKeybinding(keybinding)}</kbd>
                   </div>
                 ))}
               </div>
@@ -1398,7 +1441,7 @@ if (a === b && c >= d) {
             </button>
           ) : (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginRight: 'auto' }}>
-              <span style={{ fontSize: 11, color: 'var(--accent-red, #f85149)', fontWeight: 600 }}>Reset editor, terminal, completion and prompt settings?</span>
+              <span style={{ fontSize: 11, color: 'var(--accent-red, #f85149)', fontWeight: 600 }}>Reset startup, editor, terminal, completion and prompt settings?</span>
               <button
                 onClick={() => void handleResetAll()}
                 style={{
@@ -1571,6 +1614,7 @@ function ProfilesPanel({ onProfileSwitched }: { onProfileSwitched: () => void })
               {isRenaming ? (
                 <input
                   autoFocus
+                  aria-label="Profile name"
                   value={renameValue}
                   onChange={(e) => setRenameValue(e.target.value)}
                   onKeyDown={(e) => {
@@ -1704,6 +1748,7 @@ function ProfilesPanel({ onProfileSwitched }: { onProfileSwitched: () => void })
 
       <div style={{ display: 'flex', gap: 6 }}>
         <input
+          aria-label="New profile name"
           value={newName}
           onChange={(e) => setNewName(e.target.value)}
           placeholder="Profile name..."
@@ -1747,6 +1792,7 @@ function ProfilesPanel({ onProfileSwitched }: { onProfileSwitched: () => void })
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <textarea
+            aria-label="Profile JSON"
             value={importJson}
             onChange={(e) => setImportJson(e.target.value)}
             placeholder="Paste exported profile JSON here..."

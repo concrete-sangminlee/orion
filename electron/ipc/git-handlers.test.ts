@@ -79,7 +79,55 @@ describe.runIf(hasGit())('git IPC handlers against a real repository', () => {
     git(['clean', '-qfd'])
   })
 
+  describe('a change with a diff over 5 MB', () => {
+    it('is shown and marked in the gutter, tracked or not', async () => {
+      const text = (word: string) => `${`${word} ${'x'.repeat(98)}\n`.repeat(40_000)}`
+      fs.writeFileSync(path.join(work, 'data.json'), text('old'))
+      git(['add', 'data.json'])
+      git(['commit', '-q', '-m', 'data'])
+      try {
+        fs.writeFileSync(path.join(work, 'data.json'), text('new'))
+        fs.writeFileSync(path.join(work, 'fresh.json'), text('one') + text('two'))
+        expect((await call<string>('git:diff', 'data.json')).length).toBeGreaterThan(8_000_000)
+        expect((await call<string>('git:diff', 'fresh.json')).length).toBeGreaterThan(8_000_000)
+        const hunk = { type: 'modified', startLine: 1, count: 40_000 }
+        expect(await call('git:diff-file', 'data.json')).toEqual([hunk])
+        expect(await call('git:file-diff', 'data.json')).toEqual([hunk])
+      } finally {
+        git(['reset', '-q', '--hard', 'HEAD~1'])
+      }
+    }, 30_000)
+  })
+
   describe('git:status', () => {
+    it('rejects when git cannot read the repository, instead of reporting no changes', async () => {
+      const index = path.join(work, '.git', 'index')
+      const intact = fs.readFileSync(index)
+      fs.writeFileSync(index, 'not an index')
+      try {
+        await expect(call('git:status')).rejects.toThrow('index')
+      } finally {
+        fs.writeFileSync(index, intact)
+      }
+    })
+
+    it('says a plain folder is no repository, and keeps the branch of a bare one', async () => {
+      const plain = path.join(root, 'plain')
+      fs.mkdirSync(plain)
+      const statusIn = async (dir: string) => {
+        setProjectPath(dir)
+        return (await handlers.get('git:status')!({}, dir)) as GitStatusResult
+      }
+      try {
+        expect(await statusIn(plain)).toMatchObject({ isRepo: false, branch: '', files: [] })
+        const bare = await statusIn(remote)
+        expect(bare).toMatchObject({ isRepo: true, files: [] })
+        expect(bare.branch).not.toBe('')
+      } finally {
+        setProjectPath(work)
+      }
+    })
+
     it('reports the branch and its upstream', async () => {
       const status = await call<GitStatusResult>('git:status')
       expect(status).toMatchObject({ isRepo: true, branch: 'main', detached: false, head: '', upstream: 'upstream/main' })

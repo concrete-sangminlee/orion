@@ -5,8 +5,10 @@ import { modelPathFor, monaco } from '@/monaco/setup'
 import { useEditorStore } from '@/store/editor'
 import { useFileStore } from '@/store/files'
 import { useToastStore } from '@/store/toast'
+import { useWorkspaceStore } from '@/store/workspace'
 import { isImeComposing } from '@/utils/ime'
 import { ipcErrorMessage, writeFileChecked } from '@/utils/ipcResult'
+import { formatKeybinding } from '@/utils/keybindings'
 import { openFileInEditor } from '@/utils/openFileInEditor'
 import {
   buildSearchPattern,
@@ -130,12 +132,13 @@ function addToHistory(history: string[], query: string): string[] {
 
 // Styles as constants to reduce inline noise
 const inputStyle: React.CSSProperties = {
-  flex: 1, padding: '6px 10px', background: 'transparent',
+  // Without minWidth 0 an input keeps its intrinsic width and pushes the buttons beside it out of the panel.
+  flex: 1, minWidth: 0, padding: '6px 10px', background: 'transparent',
   border: 'none', outline: 'none', fontSize: 12, color: 'var(--text-primary)',
 }
 
 const filterInputStyle: React.CSSProperties = {
-  flex: 1, padding: '4px 10px', background: 'transparent',
+  flex: 1, minWidth: 0, padding: '4px 10px', background: 'transparent',
   border: 'none', outline: 'none', fontSize: 11, color: 'var(--text-primary)',
 }
 
@@ -145,14 +148,20 @@ const inputWrapStyle: React.CSSProperties = {
   borderRadius: 'var(--radius-md)', overflow: 'hidden',
 }
 
+// The app-wide 32px button minimum does not fit these rows in a 260px sidebar.
+const compactBtn: React.CSSProperties = { minWidth: 22, minHeight: 22 }
+
 const toggleBtnBase: React.CSSProperties = {
+  ...compactBtn,
   padding: '2px 4px', borderRadius: 3, fontSize: 11, fontWeight: 700,
   fontFamily: 'var(--font-mono)', border: 'none', cursor: 'pointer',
 }
 
 const iconBtnStyle: React.CSSProperties = {
+  ...compactBtn,
   padding: 2, borderRadius: 3, color: 'var(--text-muted)',
-  background: 'transparent', border: 'none', cursor: 'pointer', display: 'flex',
+  background: 'transparent', border: 'none', cursor: 'pointer',
+  display: 'flex', alignItems: 'center', justifyContent: 'center',
 }
 
 const chipBtnBase: React.CSSProperties = {
@@ -204,6 +213,18 @@ async function openResult(filePath: string, line?: number): Promise<boolean> {
   return true
 }
 
+// Whether Search was asked for and not focused yet. True at first: this module
+// is loaded when Search is first opened, after the event that opened it.
+let focusRequested = true
+window.addEventListener('orion:show-search', () => { focusRequested = true })
+
+const NO_EXCLUDES: string[] = []
+
+/** A hand-written list, or none if it is not one. Returns the same array each time, as a store selector must. */
+function validPatterns(value: unknown): string[] {
+  return Array.isArray(value) && value.every((pattern) => typeof pattern === 'string') ? value : NO_EXCLUDES
+}
+
 export default function SearchPanel() {
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<GroupedResult[]>([])
@@ -238,6 +259,8 @@ export default function SearchPanel() {
   const openFile = useEditorStore((s) => s.openFile)
   const rootPath = useFileStore((s) => s.rootPath)
   const addToast = useToastStore((s) => s.addToast)
+  // Only what .orion/settings.json says: the main process has its own default excludes.
+  const workspaceExcludes = useWorkspaceStore((s) => validPatterns(s.workspaceOverrides.searchExcludes))
 
   // Build a flat list of all match refs for keyboard navigation
   const flatMatches = useMemo(() => {
@@ -258,11 +281,18 @@ export default function SearchPanel() {
     if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current)
   }, [])
 
-  // Focus input on Ctrl+Shift+F
+  // Focus the input on Ctrl+Shift+F, also when that is what opened this panel:
+  // the event is over by the time it mounts, and the query was typed into the
+  // code. Coming back with the sidebar (Ctrl+B, leaving Zen Mode) does not take
+  // the focus from an editor or terminal in use.
   useEffect(() => {
-    const handler = () => inputRef.current?.focus()
-    window.addEventListener('orion:show-search', handler)
-    return () => window.removeEventListener('orion:show-search', handler)
+    const focusInput = () => {
+      focusRequested = false
+      inputRef.current?.focus()
+    }
+    if (focusRequested || !document.activeElement?.closest('.monaco-editor, .xterm')) focusInput()
+    window.addEventListener('orion:show-search', focusInput)
+    return () => window.removeEventListener('orion:show-search', focusInput)
   }, [])
 
   // Close history dropdown on outside click
@@ -300,7 +330,7 @@ export default function SearchPanel() {
   }, [flatMatches, activeMatchIndex])
 
   // What a search run now would be run with.
-  const inputsKey = JSON.stringify([rootPath, query, caseSensitive, useRegex, wholeWord, searchOpenOnly, includePattern, excludePattern, [...selectedChips].sort()])
+  const inputsKey = JSON.stringify([rootPath, query, caseSensitive, useRegex, wholeWord, searchOpenOnly, includePattern, excludePattern, [...selectedChips].sort(), workspaceExcludes])
 
   const handleSearch = useCallback(async ({ remember = true }: { remember?: boolean } = {}) => {
     // Any search supersedes one the typing pause still has scheduled, which
@@ -325,7 +355,7 @@ export default function SearchPanel() {
     }
 
     const flags: SearchFlags = { caseSensitive, regex: useRegex, wholeWord }
-    const filters = { include: splitPatterns(includePattern), exclude: splitPatterns(excludePattern), extensions: [...selectedChips] }
+    const filters = { include: splitPatterns(includePattern), exclude: [...splitPatterns(excludePattern), ...workspaceExcludes], extensions: [...selectedChips] }
     try {
       let matches: FileSearchMatch[]
       let truncated = false
@@ -357,7 +387,7 @@ export default function SearchPanel() {
       setSearchError(ipcErrorMessage(err))
     }
     setSearching(false)
-  }, [query, caseSensitive, useRegex, wholeWord, rootPath, includePattern, excludePattern, searchOpenOnly, selectedChips, inputsKey])
+  }, [query, caseSensitive, useRegex, wholeWord, rootPath, includePattern, excludePattern, searchOpenOnly, selectedChips, workspaceExcludes, inputsKey])
 
   handleSearchRef.current = handleSearch
 
@@ -375,6 +405,14 @@ export default function SearchPanel() {
     }
     if (e.key === 'Escape') {
       setShowHistoryDropdown(false)
+    }
+    // The keys the three buttons name. By position: Option+C types a "ç" on macOS.
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      const toggle = { KeyC: setCaseSensitive, KeyW: setWholeWord, KeyR: setUseRegex }[e.code]
+      if (toggle) {
+        e.preventDefault()
+        toggle((on) => !on)
+      }
     }
   }
 
@@ -697,7 +735,7 @@ export default function SearchPanel() {
         SEARCH
         {totalMatches > 0 && (
           <span style={{
-            marginLeft: 6, fontSize: 10, color: 'var(--text-muted)',
+            marginLeft: 6, fontSize: 10, color: 'var(--text-secondary)',
             background: 'var(--bg-active)', padding: '0 5px', borderRadius: 8,
           }}>
             {totalMatches}
@@ -712,7 +750,7 @@ export default function SearchPanel() {
             onClick={() => setShowReplace(!showReplace)}
             title={showReplace ? 'Hide Replace' : 'Show Replace'}
             style={{
-              width: 20, height: 28, display: 'flex', alignItems: 'center', justifyContent: 'center',
+              ...compactBtn, width: 22, height: 28, display: 'flex', alignItems: 'center', justifyContent: 'center',
               borderRadius: 3, color: showReplace ? 'var(--accent)' : 'var(--text-muted)',
               background: 'transparent', border: 'none', cursor: 'pointer', flexShrink: 0,
               transition: 'color 0.1s',
@@ -720,7 +758,7 @@ export default function SearchPanel() {
           >
             <ChevronRight size={12} style={{ transform: showReplace ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s' }} />
           </button>
-          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
             {/* Search input with history dropdown */}
             <div style={{ position: 'relative' }} ref={historyDropdownRef}>
               <div style={inputWrapStyle}>
@@ -753,13 +791,13 @@ export default function SearchPanel() {
                   style={inputStyle}
                 />
                 <div style={{ display: 'flex', gap: 1, padding: '0 4px' }}>
-                  <button onClick={() => setCaseSensitive(!caseSensitive)} title="Match Case (Alt+C)"
+                  <button onClick={() => setCaseSensitive(!caseSensitive)} title={`Match Case (${formatKeybinding('Alt+C')})`}
                     style={toggleBtnStyle(caseSensitive)}>Aa</button>
-                  <button onClick={() => setWholeWord(!wholeWord)} title="Match Whole Word (Alt+W)"
+                  <button onClick={() => setWholeWord(!wholeWord)} title={`Match Whole Word (${formatKeybinding('Alt+W')})`}
                     style={{ ...toggleBtnStyle(wholeWord), letterSpacing: '-0.5px' }}>
                     <span style={{ borderRight: '2px solid currentColor', paddingRight: 1 }}>ab</span>
                   </button>
-                  <button onClick={() => setUseRegex(!useRegex)} title="Use Regular Expression (Alt+R)"
+                  <button onClick={() => setUseRegex(!useRegex)} title={`Use Regular Expression (${formatKeybinding('Alt+R')})`}
                     style={toggleBtnStyle(useRegex)}>.*</button>
                 </div>
               </div>
@@ -964,13 +1002,13 @@ export default function SearchPanel() {
         {!searching && activeResults.length > 0 && (
           <div style={{
             padding: '4px 12px', color: 'var(--text-muted)', fontSize: 11,
-            display: 'flex', alignItems: 'center', borderBottom: '1px solid var(--border)',
+            display: 'flex', flexWrap: 'wrap', alignItems: 'center', borderBottom: '1px solid var(--border)',
           }}>
             <span style={{ fontWeight: 500 }}>
               <span style={{ color: 'var(--text-primary)' }}>{totalMatches}</span> result{totalMatches !== 1 ? 's' : ''} in{' '}
               <span style={{ color: 'var(--text-primary)' }}>{activeResults.length}</span> file{activeResults.length !== 1 ? 's' : ''}
             </span>
-            <div style={{ marginLeft: 'auto', display: 'flex', gap: 2 }}>
+            <div style={{ marginLeft: 'auto', display: 'flex', flexWrap: 'wrap', gap: 2 }}>
               <button onClick={copyResultsToClipboard} title="Copy Results to Clipboard" style={iconBtnStyle}>
                 <Copy size={12} />
               </button>
@@ -1054,7 +1092,7 @@ export default function SearchPanel() {
                 <FileText size={12} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
                 <span className="truncate" style={{ flex: 1, display: 'flex', alignItems: 'baseline', gap: 6 }}>
                   <span>{result.fileName}</span>
-                  <span style={{ fontSize: 10, color: 'var(--text-muted)', opacity: 0.7 }}>
+                  <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>
                     {(() => {
                       const normalized = result.filePath.replace(/\\/g, '/')
                       const parts = normalized.split('/')
@@ -1081,7 +1119,7 @@ export default function SearchPanel() {
                   <X size={10} />
                 </button>
                 <span style={{
-                  fontSize: 10, color: 'var(--text-muted)', background: 'var(--bg-active)',
+                  fontSize: 10, color: 'var(--text-secondary)', background: 'var(--bg-active)',
                   padding: '0 5px', borderRadius: 8, fontWeight: 500,
                 }}>
                   {visibleMatches.length}
@@ -1189,7 +1227,7 @@ export default function SearchPanel() {
         {!searching && !query && (
           <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 12, lineHeight: 1.6 }}>
             <div>Type to search across all files in the workspace</div>
-            <div style={{ marginTop: 8, fontSize: 10, color: 'var(--text-muted)', opacity: 0.7 }}>
+            <div style={{ marginTop: 8, fontSize: 10, color: 'var(--text-muted)' }}>
               <kbd style={{ padding: '1px 4px', borderRadius: 3, background: 'var(--bg-active)', border: '1px solid var(--border)', fontSize: 10 }}>F4</kbd> Next match{' '}
               <kbd style={{ padding: '1px 4px', borderRadius: 3, background: 'var(--bg-active)', border: '1px solid var(--border)', fontSize: 10 }}>Shift+F4</kbd> Previous match{' '}
               <kbd style={{ padding: '1px 4px', borderRadius: 3, background: 'var(--bg-active)', border: '1px solid var(--border)', fontSize: 10 }}>Enter</kbd> Open match

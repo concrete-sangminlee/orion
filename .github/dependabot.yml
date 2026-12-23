@@ -17,6 +17,12 @@ updates:
       types:
         patterns:
           - '@types/*'
+    ignore:
+      # typescript-eslint 8 does not accept TypeScript 7, and that package no
+      # longer has the compiler API our scripts use. Remove once it does.
+      - dependency-name: typescript
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: github-actions
     directory: /

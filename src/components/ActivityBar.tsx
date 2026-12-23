@@ -4,6 +4,7 @@ import { useEditorStore } from '@/store/editor'
 import { useFileStore } from '@/store/files'
 import { useProblemsStore, getProblemsCount } from '@/store/problems'
 import type { FileNode, OpenFile } from '@shared/types'
+import { formatKeybinding } from '@/utils/keybindings'
 
 // Run and Debug, AI Agents, Extensions and Testing were removed: each was a
 // simulation (timers, hard-coded catalogues, random test results) with no
@@ -94,7 +95,7 @@ function Tooltip({ label, shortcut, visible, anchorRect }: {
       }}
     >
       <span className="activity-tooltip-label">{label}</span>
-      {shortcut && <span className="activity-tooltip-shortcut">{shortcut}</span>}
+      {shortcut && <span className="activity-tooltip-shortcut">{formatKeybinding(shortcut)}</span>}
     </div>
   )
 }
@@ -291,23 +292,6 @@ export default function ActivityBar({ activeView, onViewChange, onSettingsClick 
   const problems = useProblemsStore((s) => s.problems)
   const problemsCounts = useMemo(() => getProblemsCount(problems), [problems])
 
-  // Search result badge, reported by the search panel.
-  const [searchResultCount, setSearchResultCount] = useState(0)
-
-  // Listen for external events to update badge state
-  useEffect(() => {
-    const onSearchResults = (e: Event) => {
-      const detail = (e as CustomEvent).detail
-      setSearchResultCount(typeof detail?.count === 'number' ? detail.count : 0)
-    }
-
-    window.addEventListener('orion:search-results', onSearchResults)
-    return () => {
-      window.removeEventListener('orion:search-results', onSearchResults)
-    }
-  }, [])
-
-
   const gitChangedCount = useMemo(() => {
     const treeCount = countGitFiles(fileTree)
     if (treeCount > 0) return treeCount
@@ -320,12 +304,10 @@ export default function ActivityBar({ activeView, onViewChange, onSettingsClick 
         return gitChangedCount
       case 'problems':
         return problemsCounts.errors + problemsCounts.warnings
-      case 'search':
-        return searchResultCount
       default:
         return 0
     }
-  }, [gitChangedCount, problemsCounts, searchResultCount])
+  }, [gitChangedCount, problemsCounts])
 
   // Visible items (filtered by hidden set)
   const visibleItems = useMemo(
@@ -475,6 +457,8 @@ export default function ActivityBar({ activeView, onViewChange, onSettingsClick 
         className="activity-bar shrink-0 flex flex-col items-center"
         style={{
           width: 50,
+          // Down to the status bar, with Settings at the bottom.
+          height: '100%',
           background: 'var(--bg-tertiary)',
           borderRight: '1px solid var(--border)',
           paddingTop: 6,

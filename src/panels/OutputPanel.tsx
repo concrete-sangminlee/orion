@@ -10,6 +10,7 @@ import {
   ChevronDown, ChevronUp, Trash2, Copy, WrapText, FileOutput,
   Pin, PinOff, Clock, Search, X, Filter, ExternalLink,
 } from 'lucide-react'
+import { formatKeybinding } from '@/utils/keybindings'
 
 /* ══════════════════════════════════════════════════════════════
    Constants & helpers
@@ -663,7 +664,7 @@ export default function OutputPanel() {
           <input
             ref={searchRef}
             type="text"
-            placeholder="Search output... (Ctrl+F)"
+            placeholder={`Search output... (${formatKeybinding('Ctrl+F')})`}
             value={searchText}
             onChange={(e) => { setSearchText(e.target.value); setSearchMatchIdx(0) }}
             style={{
@@ -1192,7 +1193,7 @@ function Toolbar(props: ToolbarProps) {
 
       {/* ── Search toggle (Ctrl+F) ───────────────────────────── */}
       <ToolbarButton
-        title={searchOpen ? 'Close search (Esc)' : 'Search output (Ctrl+F)'}
+        title={searchOpen ? 'Close search (Esc)' : `Search output (${formatKeybinding('Ctrl+F')})`}
         active={searchOpen}
         onClick={onToggleSearch}
       >

@@ -3,7 +3,7 @@
  * Refactor / Add Comments / Fix Issues actions. The edit itself comes from the
  * main process over `ai:edit` (electron/ai/inline-edit.ts).
  */
-import type { editor as MonacoEditor, IRange } from 'monaco-editor'
+import type { editor as MonacoEditor, IDisposable, IRange } from 'monaco-editor'
 import type { InlineEditRequest, InlineEditResult } from '@shared/ipc-contract'
 import { ipcErrorMessage } from './ipcResult'
 
@@ -33,13 +33,13 @@ export interface InlineEditHandlers {
   submit: (instruction: string) => void
 }
 
-/** Register Ctrl+K and the context-menu edits on a Monaco editor. */
+/** Register the widget's shortcut and the context-menu edits on a Monaco editor. */
 export function registerInlineEditActions(
   editor: Pick<MonacoEditor.IStandaloneCodeEditor, 'addAction'>,
   shortcut: number,
   handlers: InlineEditHandlers,
-): void {
-  editor.addAction({
+): IDisposable[] {
+  const inlineEdit = editor.addAction({
     id: 'orion-inline-edit',
     label: 'Edit with AI (Ctrl+I)',
     keybindings: [shortcut],
@@ -47,7 +47,7 @@ export function registerInlineEditActions(
       handlers.open(ed)
     },
   })
-  CONTEXT_EDIT_ACTIONS.forEach(({ id, label, instruction }, index) => {
+  return [inlineEdit, ...CONTEXT_EDIT_ACTIONS.map(({ id, label, instruction }, index) =>
     editor.addAction({
       id,
       label,
@@ -59,8 +59,7 @@ export function registerInlineEditActions(
         if (!selection || !ed.getModel()?.getValueInRange(selection).trim()) return
         if (handlers.open(ed)) handlers.submit(instruction)
       },
-    })
-  })
+    }))]
 }
 
 /** The command palette's "AI: Inline Edit" entry dispatches this. */

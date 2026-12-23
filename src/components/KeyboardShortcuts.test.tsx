@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import KeyboardShortcuts, { shortcutEntries } from './KeyboardShortcuts'
 import { getCommand } from '@/commands/registry'
 
@@ -26,5 +26,13 @@ describe('KeyboardShortcuts', () => {
     render(<KeyboardShortcuts open onClose={() => {}} />)
     fireEvent.change(screen.getByPlaceholderText('Search by command or key'), { target: { value: 'ctrl+k ctrl+s' } })
     expect(screen.getAllByTestId('shortcut-row').map((row) => row.firstChild?.textContent)).toEqual(['Keyboard Shortcuts'])
+  })
+
+  it('shows and finds the macOS keys on macOS', () => {
+    const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+    render(<KeyboardShortcuts open onClose={() => {}} />)
+    fireEvent.change(screen.getByPlaceholderText('Search by command or key'), { target: { value: 'cmd+k cmd+s' } })
+    expect(screen.getAllByTestId('shortcut-row').map((row) => row.textContent)).toEqual(['Keyboard ShortcutsCmd+KCmd+S'])
+    platform.mockRestore()
   })
 })

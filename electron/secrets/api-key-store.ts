@@ -92,7 +92,10 @@ export interface SecretStore<P extends string> {
   keys(): Partial<Record<P, string>>
   configured(): Record<P, boolean>
   encryptionAvailable(): boolean
-  /** Apply a validated patch; `persisted` is false when only kept in memory. */
+  /**
+   * Apply a validated patch; `persisted` is false when a key is only kept in
+   * memory. Rejects, with nothing changed, when it cannot be saved.
+   */
   update(patch: Partial<Record<P, string | null>>): Promise<{ persisted: boolean }>
 }
 
@@ -113,7 +116,8 @@ export function createSecretStore<P extends string>(providers: readonly P[], { c
   let cache: Partial<Record<P, string>> = {}
   let available = false
   let loading: Promise<void> | null = null
-  // Writes run one after another, so an older key set never lands last.
+  // Updates run one after another, each on the outcome of the one before, so
+  // an older key set never lands last.
   let writes: Promise<unknown> = Promise.resolve()
 
   const persist = async (keys: Partial<Record<P, string>>): Promise<boolean> => {
@@ -126,8 +130,25 @@ export function createSecretStore<P extends string>(providers: readonly P[], { c
     io.write(JSON.stringify(file, null, 2))
     return true
   }
-  const queuePersist = (keys: Partial<Record<P, string>>): Promise<boolean> => {
-    const run = writes.then(() => persist(keys))
+  /**
+   * Without OS encryption the stored keys can neither be read nor written
+   * again, but a removed one must not come back once encryption works.
+   */
+  const dropStored = (removed: readonly P[]): void => {
+    const contents = io.read()
+    if (!contents) return
+    let parsed: KeyFile
+    try {
+      parsed = JSON.parse(contents)
+    } catch {
+      return // Holds no usable key.
+    }
+    if (!removed.some((provider) => parsed?.keys?.[provider] !== undefined)) return
+    for (const provider of removed) delete parsed.keys[provider]
+    io.write(JSON.stringify(parsed, null, 2))
+  }
+  const enqueue = <T>(step: () => Promise<T>): Promise<T> => {
+    const run = writes.then(step)
     writes = run.catch(() => {})
     return run
   }
@@ -165,7 +186,7 @@ export function createSecretStore<P extends string>(providers: readonly P[], { c
       }
     }
     if (reEncrypt) {
-      await queuePersist({ ...cache }).catch((err) => onWarning(`Could not re-encrypt stored API keys: ${(err as Error).message}`))
+      await enqueue(() => persist({ ...cache })).catch((err) => onWarning(`Could not re-encrypt stored API keys: ${(err as Error).message}`))
     }
   }
 
@@ -176,15 +197,31 @@ export function createSecretStore<P extends string>(providers: readonly P[], { c
     encryptionAvailable: () => available,
     update: async (patch) => {
       await (loading ??= load())
-      const next = { ...cache }
-      for (const provider of providers) {
-        if (!(provider in patch)) continue
-        const value = patch[provider]
-        if (value === null || value === undefined) delete next[provider]
-        else next[provider] = value
-      }
-      cache = next
-      return { persisted: await queuePersist(next) }
+      return enqueue(async () => {
+        const next = { ...cache }
+        const removed: P[] = []
+        let added = false
+        for (const provider of providers) {
+          if (!(provider in patch)) continue
+          const value = patch[provider]
+          if (value === null || value === undefined) {
+            delete next[provider]
+            removed.push(provider)
+          } else {
+            next[provider] = value
+            added = true
+          }
+        }
+        let persisted = await persist(next)
+        if (!persisted) {
+          dropStored(removed)
+          persisted = removed.length > 0 && !added
+        }
+        // Only now: a key whose removal could not be saved is still in use
+        // and still in the file, and must not be shown as gone.
+        cache = next
+        return { persisted }
+      })
     },
   }
 }

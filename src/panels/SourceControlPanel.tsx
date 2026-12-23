@@ -7,22 +7,13 @@ import { pullCurrentBranch, pushCurrentBranch, stashChanges } from '@/hooks/useG
 import { openFileInEditor } from '@/utils/openFileInEditor'
 import { ipcErrorMessage } from '@/utils/ipcResult'
 import type { GitBranch as GitBranchInfo, GitPickKind } from '@shared/ipc-contract'
-import { GitBranch, Check, Plus, Minus, RotateCw, FileText, Trash2, ChevronRight, ChevronDown, X, Clock, GitCommit, ArrowUp, ArrowDown, Download, Archive, AlertTriangle, Package, Play, XCircle, Tag, GitMerge, Copy, Bookmark, BookmarkPlus, Square, CheckSquare, List } from 'lucide-react'
+import { GitBranch, Check, Plus, Minus, RotateCw, FileText, Trash2, ChevronRight, ChevronDown, X, Clock, GitCommit, ArrowUp, ArrowDown, Download, Archive, AlertTriangle, Package, Play, XCircle, Tag, GitMerge, Copy, CheckSquare } from 'lucide-react'
 import { checkoutTargetFor, type CheckoutTarget } from '@/commands/gitCheckout'
 import { startVisiblePoll } from '@/utils/visiblePoll'
-
-interface GitFile {
-  path: string
-  state: 'modified' | 'added' | 'deleted' | 'untracked' | 'renamed'
-  /** For a rename, the path it came from. */
-  origPath?: string
-}
-
-function sameFiles(a: GitFile[], b: GitFile[]): boolean {
-  return a.length === b.length && a.every((f, i) => f.path === b[i].path && f.state === b[i].state && f.origPath === b[i].origPath)
-}
-
-const inlineDiffKey = (filePath: string, isStaged: boolean) => `${isStaged ? 'staged' : 'unstaged'}:${filePath}`
+import { ChangeRow } from './sourceControl/ChangeRow'
+import { CommitBox, createCommitDraft } from './sourceControl/CommitBox'
+import { dirName, fileName, inlineDiffKey, sameFiles, type GitFile, ROWS_PER_PAGE } from './sourceControl/files'
+import { inlineDiffMessage, parseInlineDiff, type InlineDiffContent } from './sourceControl/inlineDiff'
 
 function checkoutTitle(branch: GitBranchInfo, target: CheckoutTarget): string | undefined {
   if (!branch.remote) return undefined
@@ -57,19 +48,6 @@ interface CommitDetail {
   summary: string
 }
 
-interface DiffHunk {
-  header: string
-  lines: string[]
-  startLine: number
-  endLine: number
-}
-
-interface CommitTemplate {
-  id: string
-  name: string
-  template: string
-}
-
 interface GitTag {
   name: string
   hash: string
@@ -81,17 +59,9 @@ interface GitTag {
   isAnnotated?: boolean
 }
 
-const CONVENTIONAL_COMMIT_TYPES = [
-  { type: 'feat', label: 'feat:', description: 'A new feature', color: '#3fb950' },
-  { type: 'fix', label: 'fix:', description: 'A bug fix', color: '#f85149' },
-  { type: 'refactor', label: 'refactor:', description: 'Code refactoring', color: '#d2a8ff' },
-  { type: 'docs', label: 'docs:', description: 'Documentation changes', color: '#388bfd' },
-  { type: 'test', label: 'test:', description: 'Adding/updating tests', color: '#d29922' },
-  { type: 'chore', label: 'chore:', description: 'Maintenance tasks', color: '#8b949e' },
-  { type: 'style', label: 'style:', description: 'Code style changes', color: '#f78166' },
-  { type: 'perf', label: 'perf:', description: 'Performance improvements', color: '#7ee787' },
-  { type: 'ci', label: 'ci:', description: 'CI/CD changes', color: '#a5d6ff' },
-] as const
+
+const sameStashes = (a: StashEntry[], b: StashEntry[]): boolean =>
+  a.length === b.length && a.every((s, i) => s.index === b[i].index && s.hash === b[i].hash && s.message === b[i].message)
 
 const BRANCH_COLORS = [
   '#388bfd', '#3fb950', '#d29922', '#f85149', '#d2a8ff',
@@ -106,67 +76,10 @@ const getBranchColor = (name: string): string => {
   return BRANCH_COLORS[Math.abs(hash) % BRANCH_COLORS.length]
 }
 
-const parseDiffIntoHunks = (diff: string): DiffHunk[] => {
-  const hunks: DiffHunk[] = []
-  const lines = diff.split('\n')
-  // An untracked folder's diff covers several files: name the file in each
-  // hunk header, and keep the next file's headers out of the previous hunk.
-  const multiFile = lines.filter((line) => line.startsWith('diff --git ')).length > 1
-  let file = ''
-  let currentHunk: DiffHunk | null = null
-
-  for (const line of lines) {
-    if (line.startsWith('diff --git ')) {
-      if (currentHunk) hunks.push(currentHunk)
-      currentHunk = null
-      file = ''
-    } else if (!currentHunk && (line.startsWith('--- ') || line.startsWith('+++ '))) {
-      // "+++ b/<path>", or "--- a/<path>" when the file was deleted.
-      const name = line.slice(4)
-      if (name !== '/dev/null') file = name.replace(/^[ab]\//, '')
-    } else if (line.startsWith('@@')) {
-      if (currentHunk) hunks.push(currentHunk)
-      const match = line.match(/@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/)
-      const header = multiFile && file ? `${file} ${line}` : line
-      currentHunk = {
-        header,
-        lines: [header],
-        startLine: match ? parseInt(match[1]) : 0,
-        endLine: match ? parseInt(match[1]) + parseInt(match[2] || '1') : 0,
-      }
-    } else if (currentHunk && /^([ +\-\\]|$)/.test(line)) {
-      currentHunk.lines.push(line)
-    } else if (currentHunk) {
-      // Not a diff line (e.g. main's "N more untracked files not shown"):
-      // show it as a heading, not as a line of the file above.
-      hunks.push(currentHunk, { header: line, lines: [line], startLine: 0, endLine: 0 })
-      currentHunk = null
-    }
-  }
-  if (currentHunk) hunks.push(currentHunk)
-  return hunks
-}
-
-const STATUS_COLORS: Record<GitFile['state'], string> = {
-  modified: '#d29922',
-  added: '#3fb950',
-  deleted: '#f85149',
-  untracked: '#8b949e',
-  renamed: '#d2a8ff',
-}
-
-const STATUS_LABELS: Record<GitFile['state'], string> = {
-  modified: 'M',
-  added: 'A',
-  deleted: 'D',
-  untracked: 'U',
-  renamed: 'R',
-}
-
 type ActiveTab = 'changes' | 'history'
 
 export default function SourceControlPanel() {
-  const [commitMessage, setCommitMessage] = useState('')
+  const [commitDraft] = useState(createCommitDraft)
   // A commit runs hooks and holds .git/index.lock: a second click or
   // Ctrl+Enter meanwhile started a second commit that failed on the lock.
   const [committing, setCommitting] = useState(false)
@@ -182,6 +95,12 @@ export default function SourceControlPanel() {
   const [unstagedFiles, setUnstagedFiles] = useState<GitFile[]>([])
   const [stagedExpanded, setStagedExpanded] = useState(true)
   const [changesExpanded, setChangesExpanded] = useState(true)
+  // Until the first answer, and after a failed one, the lists say nothing
+  // about the repository: an empty one must not read as "no changes".
+  const [statusLoaded, setStatusLoaded] = useState(false)
+  const [statusError, setStatusError] = useState<string | null>(null)
+  const [stagedLimit, setStagedLimit] = useState(ROWS_PER_PAGE)
+  const [changesLimit, setChangesLimit] = useState(ROWS_PER_PAGE)
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [ahead, setAhead] = useState(0)
   const [behind, setBehind] = useState(0)
@@ -221,18 +140,9 @@ export default function SourceControlPanel() {
   const [pickBusy, setPickBusy] = useState(false)
   const [conflictFiles, setConflictFiles] = useState<string[]>([])
 
-  // Conventional commits & templates state
-  const [showCommitTypes, setShowCommitTypes] = useState(false)
-  const [savedTemplates, setSavedTemplates] = useState<CommitTemplate[]>([])
-  const [showTemplates, setShowTemplates] = useState(false)
-  const [showSaveTemplate, setShowSaveTemplate] = useState(false)
-  const [templateName, setTemplateName] = useState('')
-  const commitTypesRef = useRef<HTMLDivElement>(null)
-  const templatesRef = useRef<HTMLDivElement>(null)
-
   // Interactive staging state
   const [selectedFileChecks, setSelectedFileChecks] = useState<Set<string>>(new Set())
-  const [inlineDiffs, setInlineDiffs] = useState<Record<string, string>>({})
+  const [inlineDiffs, setInlineDiffs] = useState<Record<string, InlineDiffContent>>({})
   const [expandedFiles, setExpandedFiles] = useState<Set<string>>(new Set())
   const [loadingInlineDiffs, setLoadingInlineDiffs] = useState<Set<string>>(new Set())
 
@@ -258,13 +168,16 @@ export default function SourceControlPanel() {
   // files, which stage and discard then sent to the new folder.
   const statusSeqRef = useRef(0)
   const refreshStatus = useCallback(async () => {
-    if (!rootPath) return
+    // An action that finishes after a folder switch refreshes the folder it ran
+    // in: its answer must not replace the current folder's.
+    if (!rootPath || rootPath !== useFileStore.getState().rootPath) return
     const seq = ++statusSeqRef.current
-    setIsRefreshing(true)
     try {
       const status = await window.api.gitStatus(rootPath)
       if (seq !== statusSeqRef.current) return
       if (status) {
+        setStatusLoaded(true)
+        setStatusError(null)
         setIsRepo(status.isRepo !== false)
         // Unchanged lists keep their identity, so a poll that found nothing
         // new does not re-render every row.
@@ -302,18 +215,50 @@ export default function SourceControlPanel() {
         if (summary && summary !== lastStatusSummaryRef.current) appendOutput('Git', summary, 'info')
         lastStatusSummaryRef.current = summary
       }
-    } catch (err: any) {
+    } catch (err) {
       if (seq !== statusSeqRef.current) return
-      appendOutput('Git', `[status] Error: ${err?.message || 'Failed to refresh'}`, 'error')
+      const reason = ipcErrorMessage(err) || 'Failed to refresh'
+      setStatusError(reason)
+      // Once per failure, not on every poll (see above).
+      const summary = `[status] Error: ${reason}`
+      if (summary === lastStatusSummaryRef.current) return
+      lastStatusSummaryRef.current = summary
+      appendOutput('Git', summary, 'error')
       console.error('Failed to refresh git status:', err)
-    } finally {
-      if (seq === statusSeqRef.current) setIsRefreshing(false)
     }
   }, [rootPath, appendOutput])
 
+  // Only a refresh the user asked for spins the button: for the 5-second poll
+  // it re-rendered the whole panel twice although nothing had changed.
+  const handleManualRefresh = async () => {
+    setIsRefreshing(true)
+    try {
+      await refreshStatus()
+    } finally {
+      setIsRefreshing(false)
+    }
+  }
+
   // A new folder starts with nothing checked, expanded or selected, and
-  // without the previous folder's stashes: Drop would hit this one's.
+  // without the previous folder's stashes: Drop would hit this one's. The same
+  // goes for its files: when the new folder's status fails, Stage and Discard
+  // would act on the old paths in the new folder.
   useEffect(() => {
+    statusSeqRef.current++
+    setStatusLoaded(false)
+    setStatusError(null)
+    lastStatusSummaryRef.current = ''
+    setIsRepo(true)
+    setBranch('')
+    setDetached(false)
+    setHead('')
+    setAhead(0)
+    setBehind(0)
+    setStagedFiles([])
+    setUnstagedFiles([])
+    setConflictFiles([])
+    setStagedLimit(ROWS_PER_PAGE)
+    setChangesLimit(ROWS_PER_PAGE)
     setStashes([])
     setIsMerging(false)
     setPicking(null)
@@ -333,9 +278,9 @@ export default function SourceControlPanel() {
     const seq = ++stashSeqRef.current
     try {
       const list = await window.api.gitStashList(rootPath)
-      if (seq === stashSeqRef.current) setStashes(list || [])
+      if (seq === stashSeqRef.current) setStashes((prev) => sameStashes(prev, list || []) ? prev : list || [])
     } catch {
-      if (seq === stashSeqRef.current) setStashes([])
+      if (seq === stashSeqRef.current) setStashes((prev) => (prev.length === 0 ? prev : []))
     }
   }, [rootPath])
 
@@ -425,7 +370,8 @@ export default function SourceControlPanel() {
   }, [showBranchPicker])
 
   const handleCommit = async () => {
-    if (!commitMessage.trim() || !rootPath || committingRef.current) return
+    const message = commitDraft.getState().message.trim()
+    if (!message || !rootPath || committingRef.current) return
     if (
       detached &&
       !window.confirm(
@@ -434,7 +380,6 @@ export default function SourceControlPanel() {
     ) {
       return
     }
-    const message = commitMessage.trim()
     committingRef.current = true
     setCommitting(true)
     appendOutput('Git', `[commit] Committing: "${message}"`, 'info')
@@ -443,7 +388,7 @@ export default function SourceControlPanel() {
       appendOutput('Git', `[commit] Success: "${message}"`, 'success')
       addToast({ type: 'success', message: 'Changes committed successfully' })
       // Keep anything typed into the box while the commit ran.
-      setCommitMessage((current) => (current.trim() === message ? '' : current))
+      if (commitDraft.getState().message.trim() === message) commitDraft.setState({ message: '' })
       // HEAD moved without touching any file: tell the editor's git gutter.
       useScmStore.getState().notifyChanged()
     } catch (err: any) {
@@ -455,7 +400,8 @@ export default function SourceControlPanel() {
     }
   }
 
-  const handleStage = async (filePath: string) => {
+  // Stable, so that a memoized row re-renders only when its own state changes.
+  const handleStage = useCallback(async (filePath: string) => {
     if (!rootPath) return
     try {
       await window.api.gitStage(rootPath, filePath)
@@ -465,9 +411,9 @@ export default function SourceControlPanel() {
       appendOutput('Git', `[stage] Failed to stage ${filePath}: ${err?.message}`, 'error')
       addToast({ type: 'error', message: err?.message || 'Failed to stage file' })
     }
-  }
+  }, [rootPath, refreshStatus, appendOutput, addToast])
 
-  const handleUnstage = async (filePath: string, origPath?: string) => {
+  const handleUnstage = useCallback(async (filePath: string, origPath?: string) => {
     if (!rootPath) return
     try {
       await window.api.gitUnstage(rootPath, filePath, origPath)
@@ -477,14 +423,13 @@ export default function SourceControlPanel() {
       appendOutput('Git', `[unstage] Failed to unstage ${filePath}: ${err?.message}`, 'error')
       addToast({ type: 'error', message: err?.message || 'Failed to unstage file' })
     }
-  }
+  }, [rootPath, refreshStatus, appendOutput, addToast])
 
-  const handleDiscard = async (file: GitFile) => {
+  const handleDiscard = useCallback(async (filePath: string, state: GitFile['state']) => {
     if (!rootPath) return
-    const filePath = file.path
     // Discarding cannot be undone, and for an untracked row (which may be a
     // whole new folder) it deletes from disk.
-    const question = file.state === 'untracked'
+    const question = state === 'untracked'
       ? `Permanently delete the untracked ${filePath.endsWith('/') ? 'folder' : 'file'} ${filePath}? This cannot be undone.`
       : `Discard your changes to ${filePath}? This cannot be undone.`
     if (!window.confirm(question)) return
@@ -499,7 +444,7 @@ export default function SourceControlPanel() {
       // Some of an untracked folder may be gone all the same.
       refreshStatus()
     }
-  }
+  }, [rootPath, refreshStatus, appendOutput, addToast])
 
   const handleCommitClick = async (fullHash: string, shortHash: string) => {
     if (!rootPath) return
@@ -519,13 +464,6 @@ export default function SourceControlPanel() {
       if (seq === detailSeqRef.current) setCommitDetail(null)
     } finally {
       if (seq === detailSeqRef.current) setIsLoadingDetail(false)
-    }
-  }
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-      e.preventDefault()
-      handleCommit()
     }
   }
 
@@ -766,76 +704,26 @@ export default function SourceControlPanel() {
     void openFileInEditor(rootPath + '/' + filePath)
   }
 
-  // Load saved templates from localStorage
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem('orion-commit-templates')
-      if (saved) setSavedTemplates(JSON.parse(saved))
-    } catch { /* ignore */ }
-  }, [])
-
-  // Save templates to localStorage when they change
-  const persistTemplates = useCallback((templates: CommitTemplate[]) => {
-    setSavedTemplates(templates)
-    try { localStorage.setItem('orion-commit-templates', JSON.stringify(templates)) } catch { /* ignore */ }
-  }, [])
-
-  const handleSaveTemplate = () => {
-    if (!templateName.trim() || !commitMessage.trim()) return
-    const newTemplate: CommitTemplate = {
-      id: Date.now().toString(),
-      name: templateName.trim(),
-      template: commitMessage.trim(),
-    }
-    persistTemplates([...savedTemplates, newTemplate])
-    setTemplateName('')
-    setShowSaveTemplate(false)
-    addToast({ type: 'success', message: `Template "${newTemplate.name}" saved` })
-  }
-
-  const handleDeleteTemplate = (id: string) => {
-    persistTemplates(savedTemplates.filter(t => t.id !== id))
-  }
-
-  const handleApplyTemplate = (template: string) => {
-    setCommitMessage(template)
-    setShowTemplates(false)
-  }
-
-  const handleConventionalCommitType = (type: string) => {
-    const current = commitMessage.trim()
-    // Check if already has a conventional type prefix
-    const prefixMatch = current.match(/^(feat|fix|refactor|docs|test|chore|style|perf|ci):\s*/)
-    if (prefixMatch) {
-      setCommitMessage(`${type}: ${current.slice(prefixMatch[0].length)}`)
-    } else {
-      setCommitMessage(`${type}: ${current}`)
-    }
-    setShowCommitTypes(false)
-  }
-
-  // Click outside for commit types dropdown
+  // Click outside for the merge picker
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
-      if (commitTypesRef.current && !commitTypesRef.current.contains(e.target as Node)) setShowCommitTypes(false)
-      if (templatesRef.current && !templatesRef.current.contains(e.target as Node)) setShowTemplates(false)
       if (mergePickerRef.current && !mergePickerRef.current.contains(e.target as Node)) setShowMergePicker(false)
     }
-    if (showCommitTypes || showTemplates || showMergePicker) {
+    if (showMergePicker) {
       document.addEventListener('mousedown', handleClick)
     }
     return () => document.removeEventListener('mousedown', handleClick)
-  }, [showCommitTypes, showTemplates, showMergePicker])
+  }, [showMergePicker])
 
   // Interactive staging: toggle file checkbox
-  const toggleFileCheck = (path: string) => {
+  const toggleFileCheck = useCallback((path: string) => {
     setSelectedFileChecks(prev => {
       const next = new Set(prev)
       if (next.has(path)) next.delete(path)
       else next.add(path)
       return next
     })
-  }
+  }, [])
 
   // Stage all checked files
   const handleStageChecked = async () => {
@@ -868,9 +756,9 @@ export default function SourceControlPanel() {
   // Inline diff toggle for a file. A file can be both staged and changed, so
   // each list keeps its own diff (index vs HEAD, or worktree vs index). It is
   // fetched on every expand: the file may have changed since the last one.
-  const toggleInlineDiff = async (filePath: string, isStaged: boolean) => {
+  const toggleInlineDiff = useCallback(async (filePath: string, isStaged: boolean, isExpanded: boolean) => {
     const key = inlineDiffKey(filePath, isStaged)
-    if (expandedFiles.has(key)) {
+    if (isExpanded) {
       setExpandedFiles(prev => {
         const next = new Set(prev)
         next.delete(key)
@@ -882,10 +770,10 @@ export default function SourceControlPanel() {
     setLoadingInlineDiffs(prev => new Set(prev).add(key))
     try {
       const diff = await window.api.gitDiff(rootPath, filePath, isStaged)
-      setInlineDiffs(prev => ({ ...prev, [key]: diff || 'No changes detected' }))
+      setInlineDiffs(prev => ({ ...prev, [key]: parseInlineDiff(diff) }))
       setExpandedFiles(prev => new Set(prev).add(key))
     } catch {
-      setInlineDiffs(prev => ({ ...prev, [key]: 'Failed to load diff' }))
+      setInlineDiffs(prev => ({ ...prev, [key]: inlineDiffMessage('Failed to load diff') }))
       setExpandedFiles(prev => new Set(prev).add(key))
     } finally {
       setLoadingInlineDiffs(prev => {
@@ -894,7 +782,7 @@ export default function SourceControlPanel() {
         return next
       })
     }
-  }
+  }, [rootPath])
 
   // Branch management: delete branch
   const handleDeleteBranch = async (branchName: string) => {
@@ -992,322 +880,58 @@ export default function SourceControlPanel() {
     }
   }, [activeTab, fetchTags])
 
-  const fileName = (filePath: string) => {
-    const parts = filePath.split('/')
-    return parts[parts.length - 1]
-  }
-
-  const dirName = (filePath: string) => {
-    const parts = filePath.split('/')
-    if (parts.length <= 1) return ''
-    return parts.slice(0, -1).join('/') + '/'
-  }
-
   const totalChanges = stagedFiles.length + unstagedFiles.length
 
-  const getDiffLineStyle = (line: string): React.CSSProperties => {
-    if (line.startsWith('@@')) {
-      return {
-        background: 'rgba(130, 100, 210, 0.12)',
-        color: '#b392f0',
-      }
-    }
-    if (line.startsWith('+')) {
-      return {
-        background: 'rgba(63, 185, 80, 0.1)',
-        color: '#3fb950',
-      }
-    }
-    if (line.startsWith('-')) {
-      return {
-        background: 'rgba(248, 81, 73, 0.1)',
-        color: '#f85149',
-      }
-    }
-    return {}
-  }
-
-  const renderFileItem = (file: GitFile, isStaged: boolean) => {
-    const color = STATUS_COLORS[file.state]
-    const label = STATUS_LABELS[file.state]
-    const diffKey = inlineDiffKey(file.path, isStaged)
-    const isExpanded = expandedFiles.has(diffKey)
-    const isLoadingDiff = loadingInlineDiffs.has(diffKey)
-    const isChecked = selectedFileChecks.has(file.path)
-    const fileKey = `${isStaged ? 'staged' : 'unstaged'}-${file.path}`
-
-    return (
-      <div key={fileKey}>
-        <div
+  /** The first `limit` rows: thousands of rows froze the panel. Counts, Stage All and the selection use the full list. */
+  const renderFileRows = (
+    files: GitFile[],
+    isStaged: boolean,
+    limit: number,
+    setLimit: React.Dispatch<React.SetStateAction<number>>,
+  ) => (
+    <>
+      {files.slice(0, limit).map((file) => {
+        const key = inlineDiffKey(file.path, isStaged)
+        return (
+          <ChangeRow
+            key={key}
+            path={file.path}
+            state={file.state}
+            origPath={file.origPath}
+            isStaged={isStaged}
+            isChecked={!isStaged && selectedFileChecks.has(file.path)}
+            isExpanded={expandedFiles.has(key)}
+            isLoadingDiff={loadingInlineDiffs.has(key)}
+            diff={expandedFiles.has(key) ? inlineDiffs[key] : undefined}
+            onToggleDiff={toggleInlineDiff}
+            onToggleCheck={toggleFileCheck}
+            onStage={handleStage}
+            onUnstage={handleUnstage}
+            onDiscard={handleDiscard}
+          />
+        )
+      })}
+      {files.length > limit && (
+        <button
+          onClick={() => setLimit((current) => current + ROWS_PER_PAGE)}
           style={{
-            display: 'flex',
-            alignItems: 'center',
+            width: '100%',
             height: 26,
-            paddingLeft: 8,
-            paddingRight: 8,
+            padding: '0 8px 0 28px',
+            background: 'none',
+            border: 'none',
             fontSize: 12,
+            textAlign: 'left',
+            color: 'var(--accent-blue, #388bfd)',
             cursor: 'pointer',
-            userSelect: 'none',
           }}
           className="source-control-file-item"
-          onClick={() => toggleInlineDiff(file.path, isStaged)}
         >
-          {/* Checkbox for multi-select staging */}
-          {!isStaged && (
-            <div
-              role="checkbox"
-              aria-checked={selectedFileChecks.has(file.path)}
-              aria-label={`Select ${file.path}`}
-              tabIndex={0}
-              onClick={(e) => { e.stopPropagation(); toggleFileCheck(file.path) }}
-              onKeyDown={(e) => {
-                if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); toggleFileCheck(file.path) }
-              }}
-              style={{
-                width: 16,
-                height: 16,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                marginRight: 4,
-                flexShrink: 0,
-                cursor: 'pointer',
-                color: isChecked ? 'var(--accent-blue, #388bfd)' : 'var(--text-disabled, #545d68)',
-              }}
-              title="Select for batch staging"
-            >
-              {isChecked ? <CheckSquare size={13} /> : <Square size={13} />}
-            </div>
-          )}
-          {isStaged && <div style={{ width: 20, flexShrink: 0 }} />}
-
-          {/* Expand/collapse indicator */}
-          <div style={{ width: 14, flexShrink: 0, display: 'flex', alignItems: 'center' }}>
-            {isLoadingDiff ? (
-              <RotateCw size={10} style={{ animation: 'spin 1s linear infinite', opacity: 0.5 }} />
-            ) : isExpanded ? (
-              <ChevronDown size={12} style={{ opacity: 0.5 }} />
-            ) : (
-              <ChevronRight size={12} style={{ opacity: 0.5 }} />
-            )}
-          </div>
-
-          {/* Status dot */}
-          <div
-            style={{
-              width: 6,
-              height: 6,
-              borderRadius: '50%',
-              backgroundColor: color,
-              marginRight: 6,
-              flexShrink: 0,
-            }}
-          />
-
-          {/* File icon */}
-          <FileText size={14} style={{ marginRight: 6, flexShrink: 0, opacity: 0.6 }} />
-
-          {/* File name and path */}
-          <span
-            style={{
-              flex: 1,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
-            title={file.path}
-          >
-            {fileName(file.path)}
-            {dirName(file.path) && (
-              <span style={{ opacity: 0.5, marginLeft: 4 }}>
-                {dirName(file.path)}
-              </span>
-            )}
-          </span>
-
-          {/* Status badge */}
-          <span
-            style={{
-              color,
-              fontWeight: 600,
-              fontSize: 11,
-              marginRight: 4,
-              flexShrink: 0,
-              width: 14,
-              textAlign: 'center',
-            }}
-          >
-            {label}
-          </span>
-
-          {/* Action buttons */}
-          <div
-            style={{ display: 'flex', gap: 2, flexShrink: 0 }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {isStaged ? (
-              <button
-                onClick={() => handleUnstage(file.path, file.origPath)}
-                title="Unstage"
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  cursor: 'pointer',
-                  padding: 2,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  borderRadius: 3,
-                  color: 'var(--text-secondary)',
-                }}
-                className="source-control-action-btn"
-              >
-                <Minus size={14} />
-              </button>
-            ) : (
-              <>
-                <button
-                  onClick={() => handleDiscard(file)}
-                  title={file.state === 'untracked' ? 'Delete Untracked' : 'Discard Changes'}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    cursor: 'pointer',
-                    padding: 2,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    borderRadius: 3,
-                    color: 'var(--text-secondary)',
-                  }}
-                  className="source-control-action-btn"
-                >
-                  <Trash2 size={14} />
-                </button>
-                <button
-                  onClick={() => handleStage(file.path)}
-                  title="Stage"
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    cursor: 'pointer',
-                    padding: 2,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    borderRadius: 3,
-                    color: 'var(--text-secondary)',
-                  }}
-                  className="source-control-action-btn"
-                >
-                  <Plus size={14} />
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Inline diff expansion */}
-        {isExpanded && inlineDiffs[diffKey] && (
-          <div
-            style={{
-              marginLeft: 20,
-              marginRight: 8,
-              marginBottom: 4,
-              borderRadius: 4,
-              border: '1px solid var(--border, #3d444d)',
-              overflow: 'hidden',
-              background: 'var(--bg-primary)',
-            }}
-          >
-            {(() => {
-              const hunks = parseDiffIntoHunks(inlineDiffs[diffKey])
-              if (hunks.length === 0) {
-                return (
-                  <div style={{
-                    padding: '6px 10px',
-                    fontSize: 11,
-                    color: 'var(--text-disabled, #545d68)',
-                    fontFamily: 'var(--font-mono, "Cascadia Code", "Fira Code", Consolas, monospace)',
-                  }}>
-                    {inlineDiffs[diffKey]}
-                  </div>
-                )
-              }
-              return hunks.map((hunk, hunkIdx) => (
-                <div key={hunkIdx}>
-                  {/* Hunk header. No per-hunk staging: no IPC applies a partial patch. */}
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      padding: '2px 8px',
-                      background: 'rgba(130, 100, 210, 0.08)',
-                      borderBottom: '1px solid var(--border, #3d444d)',
-                      fontSize: 11,
-                      fontFamily: 'var(--font-mono, "Cascadia Code", "Fira Code", Consolas, monospace)',
-                      color: '#b392f0',
-                      gap: 6,
-                    }}
-                  >
-                    <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {hunk.header}
-                    </span>
-                  </div>
-                  {/* Hunk lines */}
-                  {hunk.lines.slice(1).map((line, lineIdx) => {
-                    const lineStyle = getDiffLineStyle(line)
-                    return (
-                      <div
-                        key={lineIdx}
-                        style={{
-                          display: 'flex',
-                          minHeight: 18,
-                          fontSize: 11,
-                          fontFamily: 'var(--font-mono, "Cascadia Code", "Fira Code", Consolas, monospace)',
-                          lineHeight: 1.5,
-                          ...lineStyle,
-                        }}
-                      >
-                        <span
-                          style={{
-                            width: 32,
-                            flexShrink: 0,
-                            textAlign: 'right',
-                            paddingRight: 6,
-                            color: 'var(--text-disabled, #545d68)',
-                            userSelect: 'none',
-                            opacity: 0.5,
-                            borderRight: '1px solid var(--border)',
-                            fontSize: 10,
-                          }}
-                        >
-                          {lineIdx + 1}
-                        </span>
-                        <pre
-                          style={{
-                            margin: 0,
-                            paddingLeft: 6,
-                            paddingRight: 6,
-                            whiteSpace: 'pre',
-                            fontFamily: 'inherit',
-                            fontSize: 'inherit',
-                            lineHeight: 'inherit',
-                          }}
-                        >
-                          {line}
-                        </pre>
-                      </div>
-                    )
-                  })}
-                </div>
-              ))
-            })()}
-          </div>
-        )}
-      </div>
-    )
-  }
+          Show more ({(files.length - limit).toLocaleString('en-US')} not shown)
+        </button>
+      )}
+    </>
+  )
 
   // Generate a consistent color from a string (for author avatars)
   const avatarColor = (name: string): string => {
@@ -1460,305 +1084,25 @@ export default function SourceControlPanel() {
         </div>
       )}
 
-      {/* Commit section */}
-      <div
-        style={{
-          padding: '8px 12px',
-          borderBottom: '1px solid var(--border)',
-          flexShrink: 0,
-        }}
-      >
-        {/* Conventional commits & templates toolbar */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginBottom: 4, position: 'relative' }}>
-          {/* Conventional commit type dropdown */}
-          <div ref={commitTypesRef} style={{ position: 'relative' }}>
-            <button
-              onClick={() => { setShowCommitTypes(!showCommitTypes); setShowTemplates(false) }}
-              title="Conventional commit type"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 3,
-                padding: '3px 8px',
-                fontSize: 10,
-                fontWeight: 600,
-                background: 'var(--bg-tertiary, #2d333b)',
-                border: '1px solid var(--border)',
-                borderRadius: 4,
-                color: 'var(--text-secondary)',
-                cursor: 'pointer',
-              }}
-              className="source-control-action-btn"
-            >
-              <List size={11} />
-              Type
-              <ChevronDown size={9} />
-            </button>
-            {showCommitTypes && (
-              <div style={{
-                position: 'absolute',
-                left: 0,
-                top: '100%',
-                marginTop: 2,
-                width: 200,
-                background: 'var(--bg-secondary)',
-                border: '1px solid var(--border)',
-                borderRadius: 6,
-                boxShadow: '0 4px 16px rgba(0,0,0,0.4)',
-                zIndex: 60,
-                padding: 4,
-              }}>
-                {CONVENTIONAL_COMMIT_TYPES.map(ct => (
-                  <div
-                    key={ct.type}
-                    onClick={() => handleConventionalCommitType(ct.type)}
-                    className="source-control-file-item"
-                    style={{
-                      padding: '4px 8px',
-                      fontSize: 11,
-                      cursor: 'pointer',
-                      borderRadius: 3,
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                    }}
-                  >
-                    <span style={{
-                      fontWeight: 700,
-                      color: ct.color,
-                      fontFamily: 'var(--font-mono, "Cascadia Code", "Fira Code", Consolas, monospace)',
-                      fontSize: 10,
-                      minWidth: 55,
-                    }}>
-                      {ct.label}
-                    </span>
-                    <span style={{ color: 'var(--text-disabled, #545d68)', fontSize: 10 }}>
-                      {ct.description}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+      <CommitBox draft={commitDraft} committing={committing} inputRef={commitInputRef} onCommit={handleCommit} />
 
-          {/* Templates dropdown */}
-          <div ref={templatesRef} style={{ position: 'relative' }}>
-            <button
-              onClick={() => { setShowTemplates(!showTemplates); setShowCommitTypes(false) }}
-              title="Saved commit templates"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 3,
-                padding: '3px 8px',
-                fontSize: 10,
-                fontWeight: 600,
-                background: 'var(--bg-tertiary, #2d333b)',
-                border: '1px solid var(--border)',
-                borderRadius: 4,
-                color: 'var(--text-secondary)',
-                cursor: 'pointer',
-              }}
-              className="source-control-action-btn"
-            >
-              <Bookmark size={11} />
-              Templates
-              {savedTemplates.length > 0 && (
-                <span style={{
-                  background: 'var(--accent-blue, #388bfd)',
-                  color: '#fff',
-                  borderRadius: 6,
-                  padding: '0 4px',
-                  fontSize: 9,
-                  lineHeight: '14px',
-                  fontWeight: 700,
-                }}>
-                  {savedTemplates.length}
-                </span>
-              )}
-            </button>
-            {showTemplates && (
-              <div style={{
-                position: 'absolute',
-                left: 0,
-                top: '100%',
-                marginTop: 2,
-                width: 240,
-                background: 'var(--bg-secondary)',
-                border: '1px solid var(--border)',
-                borderRadius: 6,
-                boxShadow: '0 4px 16px rgba(0,0,0,0.4)',
-                zIndex: 60,
-                padding: 4,
-              }}>
-                {savedTemplates.length === 0 ? (
-                  <div style={{ padding: '8px', fontSize: 11, color: 'var(--text-disabled, #545d68)', textAlign: 'center' }}>
-                    No saved templates
-                  </div>
-                ) : (
-                  savedTemplates.map(t => (
-                    <div
-                      key={t.id}
-                      className="source-control-file-item"
-                      style={{
-                        padding: '4px 8px',
-                        fontSize: 11,
-                        cursor: 'pointer',
-                        borderRadius: 3,
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 6,
-                      }}
-                    >
-                      <span
-                        style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                        onClick={() => handleApplyTemplate(t.template)}
-                        title={t.template}
-                      >
-                        <span style={{ fontWeight: 600 }}>{t.name}</span>
-                        <span style={{ opacity: 0.5, marginLeft: 4, fontSize: 10 }}>{t.template.substring(0, 30)}</span>
-                      </span>
-                      <button
-                        onClick={(e) => { e.stopPropagation(); handleDeleteTemplate(t.id) }}
-                        title="Delete template"
-                        style={{
-                          background: 'none',
-                          border: 'none',
-                          cursor: 'pointer',
-                          padding: 2,
-                          color: 'var(--text-disabled, #545d68)',
-                          display: 'flex',
-                          alignItems: 'center',
-                          flexShrink: 0,
-                        }}
-                        className="source-control-action-btn"
-                      >
-                        <X size={11} />
-                      </button>
-                    </div>
-                  ))
-                )}
-                <div style={{ borderTop: '1px solid var(--border)', marginTop: 2, paddingTop: 2 }}>
-                  {!showSaveTemplate ? (
-                    <div
-                      onClick={() => { if (commitMessage.trim()) setShowSaveTemplate(true); else addToast({ type: 'info', message: 'Write a commit message first' }) }}
-                      className="source-control-file-item"
-                      style={{
-                        padding: '4px 8px',
-                        fontSize: 11,
-                        cursor: 'pointer',
-                        borderRadius: 3,
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        color: 'var(--accent-blue, #388bfd)',
-                      }}
-                    >
-                      <BookmarkPlus size={12} />
-                      Save current as template
-                    </div>
-                  ) : (
-                    <div style={{ padding: '4px', display: 'flex', gap: 4 }}>
-                      <input
-                        autoFocus
-                        value={templateName}
-                        onChange={(e) => setTemplateName(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') handleSaveTemplate()
-                          if (e.key === 'Escape') { setShowSaveTemplate(false); setTemplateName('') }
-                        }}
-                        placeholder="Template name..."
-                        style={{
-                          flex: 1,
-                          padding: '3px 6px',
-                          background: 'var(--bg-primary)',
-                          border: '1px solid var(--border)',
-                          borderRadius: 3,
-                          color: 'var(--text-primary)',
-                          fontSize: 10,
-                          outline: 'none',
-                        }}
-                      />
-                      <button
-                        onClick={handleSaveTemplate}
-                        style={{
-                          padding: '3px 6px',
-                          fontSize: 10,
-                          fontWeight: 600,
-                          background: 'var(--accent-blue, #388bfd)',
-                          border: 'none',
-                          borderRadius: 3,
-                          color: '#fff',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        Save
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <span style={{ flex: 1 }} />
-        </div>
-
-        <div style={{ position: 'relative' }}>
-          <textarea
-            ref={commitInputRef}
-            value={commitMessage}
-            onChange={(e) => setCommitMessage(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder="Message (Ctrl+Enter to commit)"
-            rows={2}
-            style={{
-              width: '100%',
-              background: 'var(--bg-primary)',
-              border: '1px solid var(--border)',
-              borderRadius: 6,
-              color: 'var(--text-primary)',
-              fontSize: 12,
-              padding: '6px 8px',
-              resize: 'vertical',
-              fontFamily: 'inherit',
-              outline: 'none',
-              boxSizing: 'border-box',
-              lineHeight: 1.4,
-            }}
-          />
-        </div>
-        <button
-          onClick={handleCommit}
-          disabled={!commitMessage.trim() || committing}
-          aria-busy={committing}
+      {statusError && (
+        <div
+          role="alert"
           style={{
-            width: '100%',
-            marginTop: 6,
-            padding: '5px 12px',
-            borderRadius: 6,
-            border: 'none',
-            fontSize: 12,
-            fontWeight: 600,
-            cursor: commitMessage.trim() && !committing ? 'pointer' : 'default',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 6,
-            background: commitMessage.trim()
-              ? 'var(--accent-green, #3fb950)'
-              : 'var(--bg-tertiary, #2d333b)',
-            color: commitMessage.trim()
-              ? '#fff'
-              : 'var(--text-disabled, #545d68)',
-            opacity: commitMessage.trim() ? 1 : 0.6,
-            transition: 'background 0.15s, opacity 0.15s',
+            padding: '6px 12px',
+            fontSize: 11,
+            color: '#d29922',
+            borderBottom: '1px solid var(--border)',
+            flexShrink: 0,
+            maxHeight: 80,
+            overflowY: 'auto',
+            overflowWrap: 'anywhere',
           }}
         >
-          <Check size={14} />
-          Commit
-        </button>
-      </div>
+          Could not read the git status{totalChanges > 0 ? '; the list below may be out of date' : ''}: {statusError}
+        </div>
+      )}
 
       {/* File lists */}
       <div
@@ -1821,8 +1165,7 @@ export default function SourceControlPanel() {
                 {stagedFiles.length}
               </span>
             </div>
-            {stagedExpanded &&
-              stagedFiles.map((file) => renderFileItem(file, true))}
+            {stagedExpanded && renderFileRows(stagedFiles, true, stagedLimit, setStagedLimit)}
           </div>
         )}
 
@@ -1904,8 +1247,7 @@ export default function SourceControlPanel() {
               {unstagedFiles.length}
             </span>
           </div>
-          {changesExpanded &&
-            unstagedFiles.map((file) => renderFileItem(file, false))}
+          {changesExpanded && renderFileRows(unstagedFiles, false, changesLimit, setChangesLimit)}
         </div>
 
         {/* Stashes Section */}
@@ -2140,8 +1482,8 @@ export default function SourceControlPanel() {
               gap: 8,
             }}
           >
-            <Check size={24} style={{ opacity: 0.4 }} />
-            <span>No changes detected</span>
+            {statusLoaded && !statusError && <Check size={24} style={{ opacity: 0.4 }} />}
+            <span>{statusError ? 'Changes unknown' : statusLoaded || !rootPath ? 'No changes detected' : 'Loading changes...'}</span>
           </div>
         )}
       </div>
@@ -2660,7 +2002,7 @@ export default function SourceControlPanel() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 'auto' }}>
           <button
             onClick={() => {
-              if (activeTab === 'changes') refreshStatus()
+              if (activeTab === 'changes') void handleManualRefresh()
               else fetchLog()
             }}
             title="Refresh"

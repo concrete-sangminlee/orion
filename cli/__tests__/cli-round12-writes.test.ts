@@ -165,15 +165,15 @@ describe('orion refactor --rename', () => {
 
   it.each([
     ['left out', {}],
-    ['returned unchanged', { 'b.ts': 'foo();' }],
+    ['returned unchanged', { 'b.ts': "import { foo } from './a';\nfoo();" }],
     ['emptied', { 'b.ts': '' }],
-  ])('writes nothing when a file that uses the name is %s', async (_what, extra) => {
-    fs.writeFileSync('a.ts', 'let foo = 1;\n');
-    fs.writeFileSync('b.ts', 'foo();\n');
-    mocks.reply = reply({ 'a.ts': 'let bar = 1;', ...extra });
+  ])('writes nothing when a file that imports the name is %s', async (_what, extra) => {
+    fs.writeFileSync('a.ts', 'export let foo = 1;\n');
+    fs.writeFileSync('b.ts', "import { foo } from './a';\nfoo();\n");
+    mocks.reply = reply({ 'a.ts': 'export let bar = 1;', ...extra });
     await run(refactorCommand('.', { rename: ['foo', 'bar'] }));
-    expect(read('a.ts')).toBe('let foo = 1;\n');
-    expect(read('b.ts')).toBe('foo();\n');
+    expect(read('a.ts')).toBe('export let foo = 1;\n');
+    expect(read('b.ts')).toBe("import { foo } from './a';\nfoo();\n");
     expect(process.exitCode).toBe(1);
     expect(human).toContain('b.ts');
   });

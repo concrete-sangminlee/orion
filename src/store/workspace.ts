@@ -33,7 +33,6 @@ export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
   formatOnSave: false,
   tabSize: 2,
   insertSpaces: true,
-  fileAssociations: {},
 }
 
 // ---------------------------------------------------------------------------
@@ -42,6 +41,8 @@ export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
 
 const RECENT_WORKSPACES_KEY = 'orion-recent-workspaces'
 const WORKSPACE_STATE_KEY = 'orion-workspace-state'
+/** Followed by `:<folder>`. */
+const WORKSPACE_TRUST_KEY = 'orion-workspace-trust'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -82,6 +83,8 @@ export interface RecentWorkspace {
   lastOpened: number
 }
 
+export type WorkspaceTrust = 'trusted' | 'restricted'
+
 // Earlier versions copied the last saved folder's merged workspace settings
 // here and applied them to every folder opened later, so one project's
 // exclude patterns leaked into the others. Nothing reads it any more.
@@ -95,8 +98,13 @@ try {
 
 function loadRecentWorkspaces(): RecentWorkspace[] {
   try {
-    const raw = localStorage.getItem(RECENT_WORKSPACES_KEY)
-    if (raw) return JSON.parse(raw)
+    const parsed: unknown = JSON.parse(localStorage.getItem(RECENT_WORKSPACES_KEY) ?? '[]')
+    // The welcome page lists these: a corrupt value must not break it.
+    if (Array.isArray(parsed)) {
+      return parsed.filter((r): r is RecentWorkspace =>
+        !!r && typeof r === 'object' && typeof r.id === 'string' && typeof r.label === 'string'
+        && typeof r.lastOpened === 'number' && isStringArray(r.roots) && r.roots.length > 0)
+    }
   } catch {}
   return []
 }
@@ -154,7 +162,9 @@ function dispatchWorkspaceEvent(name: string, detail?: Record<string, unknown>) 
 // Helpers – settings merge  (default < workspace)
 // ---------------------------------------------------------------------------
 
-const isStringArray = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === 'string')
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+}
 
 /**
  * Defaults overlaid with the overrides whose type is right. The file is
@@ -170,12 +180,6 @@ export function mergeSettings(workspaceOverrides: Record<string, unknown>): Work
   if (typeof o.formatOnSave === 'boolean') merged.formatOnSave = o.formatOnSave
   if (typeof o.tabSize === 'number' && Number.isInteger(o.tabSize) && o.tabSize >= 1 && o.tabSize <= 16) merged.tabSize = o.tabSize
   if (typeof o.insertSpaces === 'boolean') merged.insertSpaces = o.insertSpaces
-  const associations = o.fileAssociations
-  if (associations && typeof associations === 'object' && !Array.isArray(associations)) {
-    merged.fileAssociations = Object.fromEntries(
-      Object.entries(associations).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
-    )
-  }
   return merged
 }
 
@@ -250,6 +254,19 @@ interface WorkspaceStore {
   /** Clear recent workspaces list */
   clearRecentWorkspaces: () => void
   removeRecentWorkspace: (id: string) => void
+  /** Record a folder that was opened: most recent first, once. */
+  rememberWorkspace: (path: string) => void
+  /** Drop a folder from the recent list, e.g. one that no longer opens. */
+  forgetWorkspace: (path: string) => void
+
+  // --- Trust ------------------------------------------------------------------
+  /** Decisions made in this window; the others are read from localStorage. */
+  trustDecisions: Record<string, WorkspaceTrust>
+  /** The user's answer for a folder, or null while the question is open. */
+  trustDecision: (path: string) => WorkspaceTrust | null
+  /** Whether the user chose not to trust the folder: its scripts are then confirmed before they run. */
+  isRestricted: (path: string) => boolean
+  setTrust: (path: string, trust: WorkspaceTrust) => void
 
   // --- Persistence helpers ----------------------------------------------------
   /** Persist the current workspace state to localStorage */
@@ -442,6 +459,39 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     saveRecentWorkspaces(updated)
   },
 
+  rememberWorkspace: (path: string) => updateRecentWorkspaces([path]),
+
+  forgetWorkspace: (path: string) => {
+    const updated = loadRecentWorkspaces().filter((r) => !isFolder(r, path))
+    set({ recentWorkspaces: updated })
+    saveRecentWorkspaces(updated)
+  },
+
+  // --- Trust ------------------------------------------------------------------
+  trustDecisions: {},
+
+  trustDecision: (path: string) => {
+    const decided = get().trustDecisions[path]
+    if (decided) return decided
+    try {
+      const stored = localStorage.getItem(`${WORKSPACE_TRUST_KEY}:${path}`)
+      return stored === 'trusted' || stored === 'restricted' ? stored : null
+    } catch {
+      return null
+    }
+  },
+
+  isRestricted: (path: string) => get().trustDecision(path) === 'restricted',
+
+  setTrust: (path, trust) => {
+    try {
+      localStorage.setItem(`${WORKSPACE_TRUST_KEY}:${path}`, trust)
+    } catch {
+      // Storage full or unavailable: the decision holds for this session.
+    }
+    set((state) => ({ trustDecisions: { ...state.trustDecisions, [path]: trust } }))
+  },
+
   // --- Persistence helpers ----------------------------------------------------
   persistState: () => {
     const { roots, activeRoot, panelStates } = get()
@@ -476,15 +526,25 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
 
 const MAX_RECENT_WORKSPACES = 10
 
+/** The same folder however it was spelled: a trailing separator, or the case of a Windows path. */
+function sameFolderKey(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, '') || path
+  return /^([A-Za-z]:|\\\\)/.test(trimmed) ? trimmed.replace(/\//g, '\\').toLowerCase() : trimmed
+}
+
+function isFolder(recent: RecentWorkspace, path: string): boolean {
+  return recent.roots.length === 1 && sameFolderKey(recent.roots[0]) === sameFolderKey(path)
+}
+
 function updateRecentWorkspaces(roots: string[]) {
   if (roots.length === 0) return
   const id = workspaceId(roots)
   const label = roots.length === 1
-    ? roots[0].split(/[\\/]/).pop() ?? roots[0]
+    ? roots[0].split(/[\\/]/).filter(Boolean).pop() ?? roots[0]
     : `${roots.length} folders`
   const entry: RecentWorkspace = { id, roots, label, lastOpened: Date.now() }
 
-  const existing = loadRecentWorkspaces().filter((r) => r.id !== id)
+  const existing = loadRecentWorkspaces().filter((r) => r.id !== id && !(roots.length === 1 && isFolder(r, roots[0])))
   const updated = [entry, ...existing].slice(0, MAX_RECENT_WORKSPACES)
   saveRecentWorkspaces(updated)
   useWorkspaceStore.setState({ recentWorkspaces: updated })
