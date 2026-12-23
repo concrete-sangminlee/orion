@@ -34,6 +34,14 @@ describe('TitleBar menus', () => {
     expect(save).toMatchObject({ shortcut: getCommand('file.save')!.keybinding })
   })
 
+  it('shows the macOS keys on macOS', () => {
+    const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+    expect(flatten(buildMenus([])[0].items).find((i) => i.type === 'action' && i.label === 'Save')).toMatchObject({ shortcut: 'Cmd+S' })
+    render(<TitleBar />)
+    expect(screen.getByTitle('Go to File (Cmd+P)')).toBeTruthy()
+    platform.mockRestore()
+  })
+
   it('Open Folder asks App to open the folder (it used to discard the chosen path)', () => {
     const openFolder = vi.fn()
     window.addEventListener('orion:open-folder', openFolder)
@@ -130,5 +138,16 @@ describe('TitleBar menu bar keyboard and roles', () => {
     fireEvent.keyDown(file, { key: 'ArrowRight' })
     expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Edit' }))
     expect(screen.queryByRole('menu')).toBeNull()
+  })
+})
+
+describe('TitleBar title', () => {
+  it('gives way to the menus in a narrow window instead of covering them', () => {
+    render(<TitleBar />)
+    const pill = screen.getByTitle('Go to File (Ctrl+P)')
+    for (let el: HTMLElement | null = pill; el && el.tagName !== 'HEADER'; el = el.parentElement) {
+      expect(el.style.position).not.toBe('absolute')
+      expect(el.style.minWidth).toBe('0px')
+    }
   })
 })

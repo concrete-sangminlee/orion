@@ -5,6 +5,7 @@ import { setItemOverHistory, useFileHistoryStore } from '@/store/fileHistory'
 import { ipcErrorMessage, writeFileChecked } from '@/utils/ipcResult'
 import { canAutoSave, needsSaveLocation } from '@/utils/saveGuards'
 import { useFileStore } from '@/store/files'
+import { useWorkspaceStore } from '@/store/workspace'
 import { openWorkspaceFolder } from '@/workspace/opener'
 
 /** Whether `filePath` lies inside `folder` (either separator, case-insensitive on Windows drive paths). */
@@ -421,6 +422,18 @@ export function getAutoSaveSettings(): AutoSaveSettings {
   return { ...DEFAULTS }
 }
 
+/**
+ * The user's mode, unless the open folder's .orion/settings.json sets
+ * `autoSave`: false turns it off, true turns it on for a user who has it off.
+ * Asked for whenever it matters, as the folder can change at any time.
+ */
+function effectiveMode(userMode: AutoSaveMode): AutoSaveMode {
+  const autoSave: unknown = useWorkspaceStore.getState().workspaceOverrides?.autoSave
+  if (autoSave === false) return 'off'
+  if (autoSave === true && userMode === 'off') return 'afterDelay'
+  return userMode
+}
+
 // ── Auto-save status event ──────────────────────────
 function emitAutoSaved() {
   window.dispatchEvent(new CustomEvent('orion:auto-saved'))
@@ -552,14 +565,14 @@ export function useAutoSave() {
     }, RECOVERY_DEBOUNCE))
 
     const { autoSaveMode, autoSaveDelay } = settingsRef.current
-    if (autoSaveMode !== 'afterDelay') return
+    if (effectiveMode(autoSaveMode) !== 'afterDelay') return
 
     const existingTimer = delayTimerRefs.current.get(filePath)
     if (existingTimer) clearTimeout(existingTimer)
 
     const timer = setTimeout(async () => {
       delayTimerRefs.current.delete(filePath)
-      if (settingsRef.current.autoSaveMode !== 'afterDelay') return
+      if (effectiveMode(settingsRef.current.autoSaveMode) !== 'afterDelay') return
       await performSave(filePath, content)
     }, autoSaveDelay)
     delayTimerRefs.current.set(filePath, timer)
@@ -568,7 +581,7 @@ export function useAutoSave() {
   // ── onFocusChange: save when editor blurs ──
   useEffect(() => {
     const handler = () => {
-      if (settingsRef.current.autoSaveMode !== 'onFocusChange') return
+      if (effectiveMode(settingsRef.current.autoSaveMode) !== 'onFocusChange') return
       saveAllModified()
     }
     window.addEventListener('orion:editor-blur', handler)
@@ -578,7 +591,7 @@ export function useAutoSave() {
   // ── onWindowChange: save when window loses focus ──
   useEffect(() => {
     const handler = () => {
-      if (settingsRef.current.autoSaveMode !== 'onWindowChange') return
+      if (effectiveMode(settingsRef.current.autoSaveMode) !== 'onWindowChange') return
       saveAllModified()
     }
     window.addEventListener('blur', handler)

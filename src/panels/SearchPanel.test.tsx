@@ -7,6 +7,7 @@ import type { OpenFile } from '@shared/types'
 import { useEditorStore } from '@/store/editor'
 import { useFileStore } from '@/store/files'
 import { useToastStore } from '@/store/toast'
+import { useWorkspaceStore } from '@/store/workspace'
 
 const monacoEditors = vi.hoisted(() => [] as unknown[])
 vi.mock('@/monaco/setup', () => ({
@@ -80,6 +81,7 @@ beforeEach(() => {
   addToast.mockReset()
   useToastStore.setState({ addToast })
   useFileStore.setState({ rootPath: '/w' })
+  useWorkspaceStore.setState({ workspaceOverrides: {} })
   useEditorStore.setState({ openFiles: [], activeFilePath: null, previewPath: null, pinnedTabs: [] })
   render(<SearchPanel />)
 })
@@ -318,6 +320,15 @@ describe('Undo Last Replace', () => {
 })
 
 describe('Find in Files', () => {
+  it('toggles its options with the keys their tooltips name', async () => {
+    const box = screen.getByPlaceholderText('Search in files...')
+    fireEvent.change(box, { target: { value: 'foo' } })
+    // Option+C types a "ç" on macOS, so the key is known by its position.
+    fireEvent.keyDown(box, { key: 'ç', code: 'KeyC', altKey: true })
+    fireEvent.keyDown(box, { key: 'w', code: 'KeyW', altKey: true })
+    await waitFor(() => expect(api.searchFiles).toHaveBeenLastCalledWith('/w', 'foo', expect.objectContaining({ caseSensitive: true, regex: false, wholeWord: true })))
+  })
+
   it('sends the whole-word flag and file filters to the search', async () => {
     fireEvent.click(screen.getByTitle('Match Whole Word (Alt+W)'))
     fireEvent.click(screen.getByTitle('Show Filters (include/exclude files)'))
@@ -329,6 +340,22 @@ describe('Find in Files', () => {
     expect(api.searchFiles).toHaveBeenCalledWith('/w', 'foo', {
       caseSensitive: false, regex: false, wholeWord: true, include: ['src/**', '*.ts'], exclude: ['gen'], extensions: [],
     })
+  })
+
+  it('leaves out what .orion/settings.json excludes from search, next to the filter', async () => {
+    act(() => useWorkspaceStore.setState({ workspaceOverrides: { searchExcludes: ['vendor'] } }))
+    fireEvent.click(screen.getByTitle('Show Filters (include/exclude files)'))
+    fireEvent.change(screen.getByPlaceholderText('files to exclude (e.g. node_modules, dist)'), { target: { value: 'gen' } })
+    disk = { '/w/a.ts': 'foo\n' }
+    await searchFor('foo')
+    expect(api.searchFiles).toHaveBeenLastCalledWith('/w', 'foo', expect.objectContaining({ exclude: ['gen', 'vendor'] }))
+  })
+
+  it('ignores a searchExcludes that is not a list of patterns', async () => {
+    act(() => useWorkspaceStore.setState({ workspaceOverrides: { searchExcludes: ['vendor', 3] } }))
+    disk = { '/w/a.ts': 'foo\n' }
+    await searchFor('foo')
+    expect(api.searchFiles).toHaveBeenLastCalledWith('/w', 'foo', expect.objectContaining({ exclude: [] }))
   })
 
   it('says when the results stop at the limit, and a replace says it did not cover the rest', async () => {
@@ -435,6 +462,54 @@ describe('Search while typing', () => {
       expect(api.searchFiles).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()
+    }
+  })
+})
+
+describe('Focus', () => {
+  const searchInput = () => screen.getByPlaceholderText('Search in files...')
+  let code: HTMLTextAreaElement
+
+  /** An editor with the caret in it and no Search panel. */
+  beforeEach(() => {
+    cleanup()
+    const editor = document.createElement('div')
+    editor.className = 'monaco-editor'
+    code = editor.appendChild(document.createElement('textarea'))
+    document.body.append(editor)
+    code.focus()
+  })
+  afterEach(() => code.parentElement!.remove())
+
+  it('goes to the query when Ctrl+Shift+F opens the panel, and again when it is open', () => {
+    // The event is over before the panel is there to hear it.
+    window.dispatchEvent(new Event('orion:show-search'))
+    render(<SearchPanel />)
+    expect(document.activeElement).toBe(searchInput())
+
+    code.focus()
+    window.dispatchEvent(new Event('orion:show-search'))
+    expect(document.activeElement).toBe(searchInput())
+  })
+
+  it('stays in the editor when the panel only comes back with the sidebar', () => {
+    render(<SearchPanel />)
+    expect(document.activeElement).toBe(code)
+  })
+})
+
+describe('Layout', () => {
+  it('lets the inputs shrink and keeps the buttons beside them small enough for the default sidebar', async () => {
+    fireEvent.click(screen.getByTitle('Show Filters (include/exclude files)'))
+    disk = { '/w/a.ts': 'foo\n' }
+    await searchFor('foo')
+    fireEvent.click(screen.getByTitle('Show Replace'))
+    for (const input of screen.getAllByRole('textbox')) {
+      expect(input.style.minWidth, input.getAttribute('placeholder')!).toBe('0px')
+    }
+    // globals.css gives every button a 32px minimum, which pushed these out of the panel.
+    for (const title of ['Match Case (Alt+C)', 'Use Regular Expression (Alt+R)', 'Preview Replacements', 'Replace All in All Files', 'Collapse All', 'Clear Results']) {
+      expect(parseInt(screen.getByTitle(title).style.minWidth), title).toBeLessThanOrEqual(24)
     }
   })
 })

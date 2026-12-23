@@ -66,6 +66,21 @@ export function loadEditorConfig(): EditorConfig {
   return DEFAULT_EDITOR_CONFIG
 }
 
+/**
+ * The user's settings with those the open folder's .orion/settings.json sets
+ * laid over them. The file is hand-written: only values of the right type
+ * count. The result is for the editor alone and is never saved as the user's.
+ */
+export function withWorkspaceOverrides(config: EditorConfig, overrides: Record<string, unknown>): EditorConfig {
+  const { tabSize, insertSpaces, formatOnSave } = overrides
+  return {
+    ...config,
+    ...(typeof tabSize === 'number' && Number.isInteger(tabSize) && tabSize >= 1 && tabSize <= 16 ? { tabSize } : {}),
+    ...(typeof insertSpaces === 'boolean' ? { insertSpaces } : {}),
+    ...(typeof formatOnSave === 'boolean' ? { formatOnSave } : {}),
+  }
+}
+
 /** Monaco options for the settings; every Settings > Editor control maps to one here. */
 export function monacoOptionsFor(c: EditorConfig): MonacoEditor.IStandaloneEditorConstructionOptions {
   return {

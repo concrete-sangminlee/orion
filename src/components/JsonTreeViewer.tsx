@@ -226,6 +226,8 @@ function JsonNode({
     if (editEndedRef.current) return
     editEndedRef.current = true
     setEditing(false)
+    // The file was reloaded and this is now an object or array: nothing to replace it with.
+    if (isExpandable) return
     const literal = editedLiteral(value, editValue)
     if (literal !== null) onEdit(segments, literal)
   }
@@ -396,11 +398,18 @@ export default function JsonTreeViewer({
     }
   }, [content])
 
+  // The text of the last render. A row removed by an external reload commits
+  // its open edit while unmounting, through a callback of the render before:
+  // applied to that render's text, the edit put the old file back.
+  const latestRef = useRef({ content, valid: true })
+  latestRef.current = { content, valid: parseError === null }
+
   const handleEdit = useCallback((segments: PathSegment[], literal: string) => {
-    if (!onChange) return
-    const next = replaceJsonValue(content, segments, literal)
-    if (next !== null && next !== content) onChange(next)
-  }, [content, onChange])
+    const { content: current, valid } = latestRef.current
+    if (!onChange || !valid) return
+    const next = replaceJsonValue(current, segments, literal)
+    if (next !== null && next !== current) onChange(next)
+  }, [onChange])
 
   if (parseError) {
     return (

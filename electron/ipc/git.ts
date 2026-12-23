@@ -24,6 +24,7 @@ import { appendGitSequencerOptions, GitSequencerOptions } from './git-sequencer-
 import { GIT_TAG_FORMAT, parseGitTagLine } from './git-tag-format'
 import { parseGitPorcelainStatusZ } from './git-status-parse'
 import { handle } from './typed-ipc'
+import { GIT_DIFF_TOO_LARGE } from '../../shared/git-diff'
 import type { GitBranch, GitPickKind, GitSubmodule } from '../../shared/ipc-contract'
 
 const execFileAsync = promisify(execFile)
@@ -278,6 +279,39 @@ const DIFF_ARGS = ['diff', '--no-ext-diff', '--no-color', '--src-prefix=a/', '--
 /** For line numbers: a textconv filter numbers its converted text instead. */
 const LINE_DIFF_ARGS = [...DIFF_ARGS, '--no-textconv', '-U0'] as const
 
+/** The diff of a lockfile or generated JSON easily exceeds the default limit. */
+const DIFF_MAX_BUFFER = 64 * 1024 * 1024
+
+function isOutputTooLarge(err: any): boolean {
+  return err?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+}
+
+/** A diff to show: '' when it fails, but GIT_DIFF_TOO_LARGE rather than "no changes" when it is too large. */
+async function runGitDiff(cwd: unknown, args: string[]): Promise<string> {
+  try {
+    return await runGitExec(cwd, args, { maxBuffer: DIFF_MAX_BUFFER })
+  } catch (err) {
+    return isOutputTooLarge(err) ? GIT_DIFF_TOO_LARGE : ''
+  }
+}
+
+/**
+ * The status of a repository, as raw porcelain. Rejects when git fails: an
+ * empty status means "nothing changed". Tens of thousands of changed files
+ * list to more than the default limit, and take git a while.
+ *
+ * --no-optional-locks: a status poll must not take .git/index.lock to refresh
+ * the index, which made the user's own `git commit` fail with "index.lock
+ * exists" when the two coincided.
+ */
+async function runGitStatus(cwd: unknown): Promise<string> {
+  return await runGitExec(cwd, ['--no-optional-locks', 'status', '--porcelain=v1', '-z'], {
+    raw: true,
+    maxBuffer: 256 * 1024 * 1024,
+    timeout: 60_000,
+  })
+}
+
 /** An untracked folder is one status row; diffing every file in it could take long. */
 const MAX_UNTRACKED_DIFF_FILES = 20
 
@@ -290,13 +324,19 @@ async function diffUntracked(cwd: unknown, pathspec: string): Promise<string> {
   const listed = await runGitOrEmpty(cwd, ['ls-files', '-z', '--others', '--exclude-standard', '--', pathspec], { raw: true })
   const files = listed.split('\0').filter(Boolean)
   const diffs: string[] = []
+  let size = 0
   for (const file of files.slice(0, MAX_UNTRACKED_DIFF_FILES)) {
     try {
-      diffs.push(await runGitExec(cwd, [...DIFF_ARGS, '--no-index', '--', '/dev/null', file]))
+      diffs.push(await runGitExec(cwd, [...DIFF_ARGS, '--no-index', '--', '/dev/null', file], { maxBuffer: DIFF_MAX_BUFFER }))
     } catch (err: any) {
+      if (isOutputTooLarge(err)) return GIT_DIFF_TOO_LARGE
       // --no-index exits 1 when the inputs differ, which is always the case here.
-      if (err?.code === 1 && typeof err.stdout === 'string') diffs.push(err.stdout.trim())
+      if (err?.code !== 1 || typeof err.stdout !== 'string') continue
+      diffs.push(err.stdout.trim())
     }
+    // The limit is for the whole diff, not for each file of a folder.
+    size += diffs[diffs.length - 1].length
+    if (size > DIFF_MAX_BUFFER) return GIT_DIFF_TOO_LARGE
   }
   const omitted = files.length - MAX_UNTRACKED_DIFF_FILES
   if (omitted > 0) diffs.push(`${omitted} more untracked file${omitted === 1 ? '' : 's'} not shown`)
@@ -345,7 +385,7 @@ export function parseNumstatZ(raw: string): { file: string; changes: string; ins
 
 /** Conflicted files that still hold git's conflict markers. */
 async function filesWithConflictMarkers(cwd: unknown): Promise<string[]> {
-  const raw = await runGitExec(cwd, ['--no-optional-locks', 'status', '--porcelain=v1', '-z'], { raw: true })
+  const raw = await runGitStatus(cwd)
   const { conflicted } = parseGitPorcelainStatusZ(raw, await repoPrefix(cwd))
   if (conflicted.length === 0) return []
   const base = await resolveGitCwd(cwd)
@@ -413,17 +453,17 @@ async function endEmptyPick(cwd: unknown, kind: GitPickKind): Promise<boolean> {
 export function registerGitHandlers() {
   handle('git:status', async (_, cwd: string) => {
     const branch = await runGitOrEmpty(cwd, ['branch', '--show-current'])
-    // --no-optional-locks: a status poll must not take .git/index.lock to
-    // refresh the index, which made the user's own `git commit` fail with
-    // "index.lock exists" when the two coincided.
-    const statusRaw = await runGitOrEmpty(cwd, ['--no-optional-locks', 'status', '--porcelain=v1', '-z'], { raw: true })
-    const isRepo = branch !== '' || statusRaw !== ''
-
-    if (!isRepo) {
-      const check = await runGitOrEmpty(cwd, ['rev-parse', '--is-inside-work-tree'])
-      if (check !== 'true') {
+    let statusRaw = ''
+    try {
+      statusRaw = await runGitStatus(cwd)
+    } catch (err) {
+      // 'false' in a bare repository or inside .git, which have a branch but no status.
+      const inWorkTree = await runGitOrEmpty(cwd, ['rev-parse', '--is-inside-work-tree'])
+      if (branch === '' && inWorkTree !== 'true') {
         return { isRepo: false, branch: '', detached: false, head: '', upstream: '', files: [], staged: [], unstaged: [], conflicted: [], ahead: 0, behind: 0 }
       }
+      // Reported, not shown as a repository without changes.
+      if (inWorkTree !== 'false') throw err
     }
 
     // Porcelain paths are relative to the repository root; every other handler
@@ -454,9 +494,9 @@ export function registerGitHandlers() {
 
   handle('git:diff', async (_, cwd: string, rawFilePath?: unknown, staged?: unknown) => {
     const cached = staged === true ? ['--cached'] : []
-    if (rawFilePath === undefined || rawFilePath === '') return await runGitOrEmpty(cwd, [...DIFF_ARGS, ...cached])
+    if (rawFilePath === undefined || rawFilePath === '') return await runGitDiff(cwd, [...DIFF_ARGS, ...cached])
     const filePath = literalPath(rawFilePath)
-    const diff = await runGitOrEmpty(cwd, [...DIFF_ARGS, ...cached, '--', filePath])
+    const diff = await runGitDiff(cwd, [...DIFF_ARGS, ...cached, '--', filePath])
     if (diff || staged === true) return diff
     return await diffUntracked(cwd, filePath)
   })
@@ -664,7 +704,7 @@ export function registerGitHandlers() {
 
   // Return parsed diff hunks for a specific file (used for git gutter decorations)
   handle('git:file-diff', async (_, cwd: string, filePath: string) => {
-    const raw = await runGitOrEmpty(cwd, [...LINE_DIFF_ARGS, '--', literalPath(filePath)])
+    const raw = await runGitOrEmpty(cwd, [...LINE_DIFF_ARGS, '--', literalPath(filePath)], { maxBuffer: DIFF_MAX_BUFFER })
     if (!raw) return []
 
     const hunks: { type: 'added' | 'modified' | 'deleted'; startLine: number; count: number }[] = []
@@ -700,7 +740,7 @@ export function registerGitHandlers() {
     const hasHead = (await runGitOrEmpty(cwd, ['rev-parse', '--verify', '-q', 'HEAD'])).trim() !== ''
     // Before the first commit, everything is new: compare with the empty tree.
     const base = hasHead ? 'HEAD' : EMPTY_TREE
-    const combined = await runGitOrEmpty(cwd, [...LINE_DIFF_ARGS, base, '--', literalPath(filePath)])
+    const combined = await runGitOrEmpty(cwd, [...LINE_DIFF_ARGS, base, '--', literalPath(filePath)], { maxBuffer: DIFF_MAX_BUFFER })
     if (!combined) return []
 
     const hunks: { type: 'added' | 'modified' | 'deleted'; startLine: number; count: number }[] = []

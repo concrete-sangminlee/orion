@@ -6,6 +6,7 @@ import { useOmo } from './hooks/useOmo'
 import { loadLayout, useLayoutPersistence } from './hooks/useLayoutPersistence'
 import { useRecoveryCheck } from './hooks/useAutoSave'
 import { useGitCommands } from './hooks/useGitCommands'
+import { useSessionRestore } from './hooks/useSessionRestore'
 import { installWindowCloseGuard } from './utils/closeGuard'
 import { useEditorStore } from '@/store/editor'
 import { useFileStore } from '@/store/files'
@@ -22,6 +23,7 @@ import CommandPalette from '@/components/CommandPalette'
 import ToastContainer from '@/components/Toast'
 import { ipcErrorMessage } from '@/utils/ipcResult'
 import { openFileInEditor } from '@/utils/openFileInEditor'
+import { requestChatFocus } from '@/utils/chatFocus'
 import { runCommand } from '@/commands/registry'
 import { PALETTE_MODES, type PaletteMode } from '@/commands/appCommands'
 import { setWorkspaceOpener } from '@/workspace/opener'
@@ -53,9 +55,6 @@ const SourceControlPanel = React.lazy(() => import('@/panels/SourceControlPanel'
 const OutlinePanel = React.lazy(() => import('@/panels/OutlinePanel'))
 const EditorPanel = React.lazy(() => import('./panels/EditorPanel'))
 
-// Lazy-loaded editor-area components
-const DiffEditor = React.lazy(() => import('./components/DiffEditor'))
-
 // Lazy-loaded modal/dialog components (only shown on demand)
 const SettingsModal = React.lazy(() => import('./components/SettingsModal'))
 const KeyboardShortcuts = React.lazy(() => import('./components/KeyboardShortcuts'))
@@ -64,9 +63,6 @@ const TaxCalculatorDialog = React.lazy(() => import('./components/TaxCalculatorD
 const LawLookupDialog = React.lazy(() => import('./components/LawLookupDialog'))
 const DraftDialog = React.lazy(() => import('./components/DraftDialog'))
 const SnippetManager = React.lazy(() => import('@/components/SnippetManager'))
-
-/** Workspace trust key prefix in localStorage */
-const WORKSPACE_TRUST_KEY = 'orion-workspace-trust'
 
 /**
  * The editor with a boundary of its own, so an error in it leaves the explorer,
@@ -191,6 +187,9 @@ export default function App() {
   const [sidebarVisible, setSidebarVisible] = useState(initialLayout.sidebarVisible)
   const [bottomVisible, setBottomVisible] = useState(initialLayout.bottomVisible)
   const [chatVisible, setChatVisible] = useState(initialLayout.chatVisible)
+  /** Raised to move the focus into the terminal (see BottomPanel). */
+  const [terminalFocusRequest, setTerminalFocusRequest] = useState(0)
+  const chatPanelRef = useRef<HTMLDivElement>(null)
   const [zenMode, setZenMode] = useState(false)
   const [zenExitVisible, setZenExitVisible] = useState(false)
   const zenExitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -225,16 +224,9 @@ export default function App() {
     requestAnimationFrame(() => setLiveAnnouncement(message))
   }, [])
 
-  // ── Diff editor state ──────────────────────────────────
-  const [diffView, setDiffView] = useState<{
-    original: string
-    modified: string
-    originalPath: string
-    modifiedPath: string
-  } | null>(null)
-
-  // ── Workspace trust banner ─────────────────────────────
-  const [workspaceTrustDismissed, setWorkspaceTrustDismissed] = useState(true)
+  // ── Workspace trust banner: shown until the user answers for this folder ──
+  const rootPath = useFileStore((s) => s.rootPath)
+  const askForTrust = useWorkspaceStore((s) => !!rootPath && s.trustDecision(rootPath) === null)
 
   // ── Modal open/close helpers with focus management ──────
   // Remember where focus was before a modal opened. A modal opened from the
@@ -257,6 +249,10 @@ export default function App() {
         modalTriggerRef.current ??= trigger
         return
       }
+      // A palette command may have moved the focus already (Find, New
+      // Terminal, a confirmation): taking it back typed the query into the file.
+      const active = document.activeElement
+      if (active && active !== document.body) return
       if (trigger?.isConnected && trigger !== document.body) trigger.focus()
       else window.dispatchEvent(new Event('orion:focus-editor'))
     })
@@ -340,7 +336,11 @@ export default function App() {
     }
   }, [])
 
-  const applyWorkspaceTree = useCallback(async (folderPath: string, tree: FileNode[], successMessage?: string) => {
+  const applyWorkspaceTree = useCallback(async (
+    folderPath: string,
+    tree: FileNode[],
+    { successMessage, keepLayout }: { successMessage?: string; keepLayout?: boolean } = {},
+  ) => {
     const { setRootPath, setFileTree } = useFileStore.getState()
     setRootPath(folderPath)
     await useWorkspaceStore.getState().loadWorkspaceSettings(folderPath)
@@ -351,22 +351,44 @@ export default function App() {
       useToastStore.getState().addToast({ type: 'success', message: successMessage, duration: 2000 })
     }
 
+    if (keepLayout) return
     setSidebarVisible(true)
     setActiveView('explorer')
   }, [])
 
-  const openWorkspacePath = useCallback(async (folderPath: string, successMessage?: string) => {
+  // The last folder and its tabs come back at startup, without a word when the
+  // folder is gone and with the side bar as the user left it.
+  const { markOpened } = useSessionRestore(useCallback(async (folderPath: string) => {
+    try {
+      const tree = await window.api.openWorkspace(folderPath)
+      if (!tree) return false
+      await applyWorkspaceTree(folderPath, tree, { keepLayout: true })
+      return true
+    } catch {
+      return false
+    }
+  }, [applyWorkspaceTree]))
+
+  const openWorkspacePath = useCallback(async (folderPath: string) => {
+    markOpened('folder')
     try {
       const tree = await window.api.openWorkspace(folderPath)
       if (!tree) return false // A folder opened after this one is already shown.
-      await applyWorkspaceTree(folderPath, tree, successMessage)
+      await applyWorkspaceTree(folderPath, tree)
       return true
     } catch (err) {
+      // A recent folder that no longer opens would stay in the list for good.
+      useWorkspaceStore.getState().forgetWorkspace(folderPath)
       // Keep the current workspace; an unreadable folder must not look like an empty one.
       useToastStore.getState().addToast({ type: 'error', message: `Could not open folder: ${ipcErrorMessage(err)}` })
       return false
     }
-  }, [applyWorkspaceTree])
+  }, [applyWorkspaceTree, markOpened])
+
+  // Recent folders, whichever part of the app opened them.
+  useEffect(() => {
+    if (rootPath) useWorkspaceStore.getState().rememberWorkspace(rootPath)
+  }, [rootPath])
 
   // Crash recovery reopens the folder its edits were made in through this.
   useEffect(() => {
@@ -411,7 +433,7 @@ export default function App() {
           // Try to read as directory first
           const tree = await window.api.openWorkspace(filePath)
           if (!tree) return // A folder opened after this one is already shown.
-          await applyWorkspaceTree(filePath, tree, `Opened folder: ${droppedFile.name}`)
+          await applyWorkspaceTree(filePath, tree, { successMessage: `Opened folder: ${droppedFile.name}` })
           return
         } catch {
           // Not a directory, fall through to open as file
@@ -553,51 +575,16 @@ export default function App() {
     } catch {}
   }, [])
 
-  // ── Workspace trust: check on root path change ───────
-  useEffect(() => {
-    const unsubscribe = useFileStore.subscribe((state) => {
-      const root = state.rootPath
-      if (!root) {
-        setWorkspaceTrustDismissed(true)
-        return
-      }
-      const key = `${WORKSPACE_TRUST_KEY}:${root}`
-      const decision = localStorage.getItem(key)
-      setWorkspaceTrustDismissed(decision !== null)
-    })
-    // Run once on mount with current state
-    const root = useFileStore.getState().rootPath
-    if (root) {
-      const key = `${WORKSPACE_TRUST_KEY}:${root}`
-      setWorkspaceTrustDismissed(localStorage.getItem(key) !== null)
-    }
-    return unsubscribe
-  }, [])
-
   const handleWorkspaceTrust = useCallback((trusted: boolean) => {
     const root = useFileStore.getState().rootPath
-    if (root) {
-      localStorage.setItem(`${WORKSPACE_TRUST_KEY}:${root}`, trusted ? 'trusted' : 'restricted')
-    }
-    setWorkspaceTrustDismissed(true)
+    if (root) useWorkspaceStore.getState().setTrust(root, trusted ? 'trusted' : 'restricted')
   }, [])
 
-  // ── Listen for orion:show-diff custom event ────────────
-  useEffect(() => {
-    const handler = (e: Event) => {
-      const detail = (e as CustomEvent).detail as {
-        original: string
-        modified: string
-        originalPath: string
-        modifiedPath: string
-      } | undefined
-      if (detail) {
-        setDiffView(detail)
-      }
-    }
-    window.addEventListener('orion:show-diff', handler)
-    return () => window.removeEventListener('orion:show-diff', handler)
-  }, [])
+  // Opening the terminal by its toggle puts the cursor in it.
+  const toggleTerminal = useCallback(() => {
+    if (!bottomVisible && !zenMode) setTerminalFocusRequest((n) => n + 1)
+    setBottomVisible((v) => !v)
+  }, [bottomVisible, zenMode])
 
   // Native menu items (and the Outline panel's symbol actions) run commands.
   useCommandBridges()
@@ -616,23 +603,29 @@ export default function App() {
   // those files never reached the editor.
   useEffect(() => {
     const unsub = window.api?.onAppOpenFile?.((filePath) => {
+      markOpened('file')
       void openFileInEditor(filePath)
     })
     return () => { unsub?.() }
-  }, [])
+  }, [markOpened])
 
   // Listen for custom events from menu bar / commands
   useEffect(() => {
     const handlers: Record<string, (event: Event) => void> = {
       'orion:toggle-sidebar': () => { setSidebarVisible((v) => !v); announce(sidebarVisible ? 'Sidebar collapsed' : 'Sidebar expanded') },
-      'orion:toggle-terminal': () => { setBottomVisible((v) => !v); announce(bottomVisible ? 'Terminal panel closed' : 'Terminal panel opened') },
+      'orion:toggle-terminal': () => { toggleTerminal(); announce(bottomVisible ? 'Terminal panel closed' : 'Terminal panel opened') },
       // The bottom panel creates the terminal or runs the task; show it.
       'orion:new-terminal': () => setBottomVisible(true),
       'orion:split-terminal': () => setBottomVisible(true),
       'orion:run-task': () => setBottomVisible(true),
       'orion:run-build': () => setBottomVisible(true),
       'orion:toggle-chat': () => { setChatVisible((v) => !v); announce(chatVisible ? 'Chat panel closed' : 'Chat panel opened') },
-      'orion:show-chat': () => setChatVisible(true),
+      'orion:show-chat': () => {
+        // A chat box that is there focuses itself. One that this opens (or that
+        // is still loading) has missed the event, so it reads the request instead.
+        if (!zenMode && !chatPanelRef.current?.querySelector('textarea')) requestChatFocus()
+        setChatVisible(true)
+      },
       'orion:open-folder': handleOpenFolderEvent,
       'orion:open-settings': () => openModal(setSettingsOpen),
       'orion:open-palette': (event) => {
@@ -681,7 +674,7 @@ export default function App() {
         window.removeEventListener(event, handler)
       })
     }
-  }, [toggleZenMode, openModal, announce, handleOpenFolderEvent, sidebarVisible, bottomVisible, chatVisible, paletteOpen])
+  }, [toggleZenMode, openModal, announce, handleOpenFolderEvent, toggleTerminal, sidebarVisible, bottomVisible, chatVisible, zenMode, paletteOpen])
 
   // Update window title based on active file
   useEffect(() => {
@@ -771,6 +764,24 @@ export default function App() {
   // Ctrl+S used to open the shortcuts and also save.
   useEffect(() => listenForChords(window, runCommand), [])
 
+  // Ctrl+L in the editor: Monaco selects the line with it and keeps the key, so
+  // it is taken first. After Ctrl+K it is the end of Monaco's own chord.
+  useEffect(() => {
+    let afterCtrlK = false
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (['Control', 'Meta', 'Shift', 'Alt'].includes(e.key)) return
+      const endsChord = afterCtrlK
+      afterCtrlK = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !endsChord
+      if (endsChord || appShortcutCommand(e) !== 'view.showChat') return
+      if (!(e.target instanceof Element && e.target.closest('.monaco-editor'))) return
+      e.preventDefault()
+      e.stopPropagation()
+      runCommand('view.showChat')
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [])
+
   anyModalOpenRef.current = settingsOpen || shortcutsOpen || aboutOpen || taxOpen || lawOpen || draftOpen || snippetsOpen || paletteOpen
 
   return (
@@ -812,7 +823,7 @@ export default function App() {
       </div>
 
       {/* Workspace trust banner */}
-      {!workspaceTrustDismissed && (
+      {askForTrust && (
         <div
           role="alert"
           aria-label="Workspace trust prompt"
@@ -831,14 +842,18 @@ export default function App() {
             zIndex: 100,
           }}
         >
-          <span style={{ fontWeight: 500 }}>
-            Do you trust the authors of the files in this folder?
+          <span>
+            <span style={{ fontWeight: 500 }}>Do you trust the authors of the files in this folder?</span>{' '}
+            If not, Orion asks before it runs the folder&apos;s package.json scripts (Run Task, Run Build Task).
+            Nothing else is restricted.
           </span>
           <button
             onClick={() => handleWorkspaceTrust(true)}
             aria-label="Trust this workspace"
             style={{
               padding: '3px 14px',
+              flexShrink: 0,
+              whiteSpace: 'nowrap',
               fontSize: 12,
               fontWeight: 600,
               borderRadius: 4,
@@ -856,6 +871,8 @@ export default function App() {
             aria-label="Do not trust this workspace"
             style={{
               padding: '3px 14px',
+              flexShrink: 0,
+              whiteSpace: 'nowrap',
               fontSize: 12,
               fontWeight: 600,
               borderRadius: 4,
@@ -1029,21 +1046,7 @@ export default function App() {
           {/* The editor panel shows the breadcrumbs. (An app-level bar listed
               made-up sibling files and folders.) */}
           <div className={zenMode ? 'zen-editor-container' : undefined} style={{ flex: 1, overflow: 'hidden' }}>
-            {diffView ? (
-              <ErrorBoundary>
-                <Suspense fallback={<PanelFallback />}>
-                  <DiffEditor
-                    originalContent={diffView.original}
-                    modifiedContent={diffView.modified}
-                    originalPath={diffView.originalPath}
-                    modifiedPath={diffView.modifiedPath}
-                    onClose={() => setDiffView(null)}
-                  />
-                </Suspense>
-              </ErrorBoundary>
-            ) : (
-              <EditorArea />
-            )}
+            <EditorArea />
           </div>
           {bottomVisible && !zenMode && (
             <Resizer
@@ -1064,7 +1067,7 @@ export default function App() {
             aria-expanded={bottomVisible && !zenMode}
             style={{ height: bottomPanelHeight, display: bottomVisible && !zenMode ? undefined : 'none' }}
           >
-            <BottomPanel />
+            <BottomPanel focusRequest={terminalFocusRequest} visible={bottomVisible && !zenMode} />
           </div>
           {!bottomVisible && !zenMode && (
             <Resizer
@@ -1088,7 +1091,7 @@ export default function App() {
               onCollapse={() => setChatVisible(false)}
               onReset={() => setRightPanelWidth(DEFAULT_RIGHT_PANEL_WIDTH)}
             />
-            <div role="complementary" aria-label="AI Panel" aria-expanded={chatVisible} style={{ width: rightPanelWidth, display: 'flex', flexDirection: 'column' }}>
+            <div ref={chatPanelRef} role="complementary" aria-label="AI Panel" aria-expanded={chatVisible} style={{ width: rightPanelWidth, display: 'flex', flexDirection: 'column' }}>
               <div style={{ flex: 1, overflow: 'hidden' }}>
                 <ErrorBoundary>
                   <Suspense fallback={<PanelFallback />}>
@@ -1126,7 +1129,7 @@ export default function App() {
         }}
       >
         <StatusBar
-          onToggleTerminal={() => setBottomVisible((v) => !v)}
+          onToggleTerminal={toggleTerminal}
           onToggleChat={() => setChatVisible((v) => !v)}
         />
       </div>

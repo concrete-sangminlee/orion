@@ -6,6 +6,7 @@ import { useEditorStore } from '@/store/editor'
 import { useToastStore } from '@/store/toast'
 import { canAutoSave, needsSaveLocation } from '@/utils/saveGuards'
 import { useFileStore } from '@/store/files'
+import { useWorkspaceStore } from '@/store/workspace'
 import { setWorkspaceOpener } from '@/workspace/opener'
 
 /** Auto-save runs for files open in the editor with unsaved changes. */
@@ -34,6 +35,25 @@ describe('useAutoSave', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it.each([
+    ['afterDelay', false, 0],
+    ['off', true, 1],
+    ['onFocusChange', true, 0],
+    ['afterDelay', 'no', 1],
+  ])('with the mode %s and the workspace setting autoSave: %s, saves after a pause %i time(s)', async (autoSaveMode, autoSave, saves) => {
+    localStorage.setItem('orion-editor-settings', JSON.stringify({ autoSaveMode }))
+    useWorkspaceStore.setState({ workspaceOverrides: { autoSave } })
+    const { result } = renderHook(() => useAutoSave())
+    await act(async () => {
+      result.current.scheduleAutoSave('/workspace/a.ts', 'A')
+      await vi.advanceTimersByTimeAsync(2000)
+    })
+    useWorkspaceStore.setState({ workspaceOverrides: {} })
+    const { api } = globalThis as unknown as { api: { writeFile: ReturnType<typeof vi.fn> } }
+    expect(api.writeFile).toHaveBeenCalledTimes(saves)
+    expect(JSON.parse(localStorage.getItem('orion-editor-settings')!)).toEqual({ autoSaveMode })
   })
 
   it('schedules auto-save independently per file', async () => {

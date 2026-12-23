@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { GIT_DIFF_TOO_LARGE } from '../../shared/git-diff'
+import type { GitStatusResult } from '../../shared/ipc-contract'
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>()
 
 interface ExecCall {
   args: string[]
-  options: { timeout?: number; env?: NodeJS.ProcessEnv }
+  options: { timeout?: number; maxBuffer?: number; env?: NodeJS.ProcessEnv }
 }
 
 const exec = vi.hoisted(() => ({
@@ -123,5 +125,58 @@ describe('git without a terminal', () => {
     exec.next = (call) => Promise.resolve({ stdout: call.args.includes('core.sshCommand') ? 'ssh -i ~/.ssh/work' : '', stderr: '' })
     await invoke('git:fetch')
     expect(exec.calls.at(-1)!.options.env?.GIT_SSH_COMMAND).toBeUndefined()
+  })
+})
+
+describe('large output', () => {
+  const MB = 1024 * 1024
+
+  /** git answers `subcommand` with `size` bytes of output (`text` when they fit), and `other` to the rest. */
+  function answerWith(subcommand: string, size: number, text: string, other: (args: string[]) => string = () => '') {
+    exec.next = ({ args, options }) => {
+      if (!args.includes(subcommand)) return Promise.resolve({ stdout: other(args), stderr: '' })
+      if (size <= options.maxBuffer!) return Promise.resolve({ stdout: text, stderr: '' })
+      return Promise.reject(Object.assign(new RangeError('stdout maxBuffer length exceeded'), {
+        code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', stdout: text, stderr: '',
+      }))
+    }
+  }
+  const onMain = (args: string[]) => (args.includes('--show-current') ? 'main' : args.includes('--is-inside-work-tree') ? 'true' : '')
+
+  it('lists the changes of a status over 5 MB', async () => {
+    answerWith('status', 30 * MB, ' M a.ts\0', onMain)
+    const status = (await invoke('git:status')) as GitStatusResult
+    expect(status.unstaged.map((f) => f.path)).toEqual(['a.ts'])
+  })
+
+  it('rejects when the status fails, instead of reporting a clean repository', async () => {
+    answerWith('status', Infinity, '', onMain)
+    await expect(invoke('git:status')).rejects.toThrow('maxBuffer')
+    // On a detached HEAD there is no branch to tell the repository by.
+    answerWith('status', Infinity, '', (args) => (args.includes('--is-inside-work-tree') ? 'true' : ''))
+    await expect(invoke('git:status')).rejects.toThrow('maxBuffer')
+  })
+
+  it('stages all with a status over 5 MB', async () => {
+    answerWith('status', 30 * MB, ' M a.ts\0', onMain)
+    expect(await invoke('git:stage-all')).toBe(true)
+  })
+
+  it('returns a diff of 12 MB, and says so when one is too large to show', async () => {
+    answerWith('diff', 12 * MB, 'the diff')
+    expect(await invoke('git:diff', 'data.json')).toBe('the diff')
+    answerWith('diff', 1000 * MB, 'cut')
+    expect(await invoke('git:diff', 'data.json')).toBe(GIT_DIFF_TOO_LARGE)
+    expect(await invoke('git:diff')).toBe(GIT_DIFF_TOO_LARGE)
+  })
+
+  it('says so for an untracked file whose diff is too large', async () => {
+    answerWith('--no-index', 1000 * MB, 'cut', (args) => (args.includes('ls-files') ? 'new.json\0' : ''))
+    expect(await invoke('git:diff', 'new.json')).toBe(GIT_DIFF_TOO_LARGE)
+  })
+
+  it('still returns an empty diff for other failures', async () => {
+    exec.next = () => Promise.reject(Object.assign(new Error('Command failed'), { code: 128, stdout: '', stderr: 'fatal' }))
+    expect(await invoke('git:diff', 'a.ts')).toBe('')
   })
 })

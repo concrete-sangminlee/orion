@@ -2,15 +2,18 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { StrictMode } from 'react'
+import { loader } from '@monaco-editor/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OmoBridgeMessage } from '@shared/ipc-contract'
 import { TRUNCATED_NOTICE } from '@shared/markdown-fences'
 import ChatPanel, { ATTACHED_FILE_MAX_CHARS, openCodeInNewTab, renderMarkdown } from './ChatPanel'
 import { useChatStore } from '@/store/chat'
+import { consumeChatFocus, requestChatFocus } from '@/utils/chatFocus'
 import { useChatHistoryStore } from '@/store/chatHistory'
 import { useEditorStore } from '@/store/editor'
 import { useToastStore } from '@/store/toast'
 import * as editorCommands from '@/commands/editor'
+import { provideTargetEditor } from '@/utils/targetEditor'
 
 const markup = (text: string) => renderToStaticMarkup(<>{renderMarkdown(text)}</>)
 
@@ -187,15 +190,171 @@ describe('ChatPanel', () => {
 
   it('sends what is selected in the editor with the question', () => {
     const selection = { isEmpty: () => false, positionLineNumber: 1 }
-    const spy = vi.spyOn(editorCommands, 'activeCodeEditor').mockReturnValue({
+    const spy = vi.spyOn(editorCommands, 'activeFileEditor').mockReturnValue({
       getSelection: () => selection,
       getModel: () => ({ getValueInRange: () => 'answer = 42' }),
-    } as unknown as ReturnType<typeof editorCommands.activeCodeEditor>)
+    } as unknown as ReturnType<typeof editorCommands.activeFileEditor>)
     render(<ChatPanel />)
     type('/fix this')
     pressEnter()
     expect(sentChats()[0].payload.systemPrompt).toContain('Current selection:\n```typescript\nanswer = 42\n```')
     spy.mockRestore()
+  })
+
+  it('sends the selection of the active file, not of the file in the pane used last', () => {
+    const paneShowing = (path: string, text: string) => ({
+      getModel: () => ({ uri: { toString: () => `file://${path}` }, getValueInRange: () => text }),
+      getSelection: () => ({ isEmpty: () => false, positionLineNumber: 7 }),
+      getDomNode: () => ({ isConnected: true }),
+      hasTextFocus: () => false,
+      hasWidgetFocus: () => false,
+      getEditorType: () => 'vs.editor.ICodeEditor',
+    })
+    const other = paneShowing('/w/src/b.ts', 'const SECRET_B = 2')
+    const monaco = {
+      editor: { getEditors: () => [other, paneShowing('/w/src/app.ts', 'answer = 42')] },
+      Uri: { file: (path: string) => ({ toString: () => `file://${path}` }) },
+    }
+    const spy = vi.spyOn(loader, '__getMonacoInstance').mockReturnValue(monaco as unknown as ReturnType<typeof loader.__getMonacoInstance>)
+    const release = provideTargetEditor(() => other as unknown as ReturnType<typeof editorCommands.activeCodeEditor>)
+    render(<ChatPanel />)
+    type('explain this')
+    pressEnter()
+    release()
+    spy.mockRestore()
+
+    const prompt = sentChats()[0].payload.systemPrompt
+    expect(prompt).toContain('/w/src/app.ts')
+    expect(prompt).toContain('answer = 42')
+    expect(prompt).not.toContain('SECRET_B')
+  })
+
+  describe('focus (Ctrl+L)', () => {
+    const showChat = () => act(() => { window.dispatchEvent(new Event('orion:show-chat')) })
+
+    it('goes to the chat box when the panel is already shown', () => {
+      render(<><button>code</button><ChatPanel /></>)
+      screen.getByText('code').focus()
+      showChat()
+      expect(document.activeElement).toBe(input())
+    })
+
+    it('goes to the chat box on mount only when the shortcut opened the panel', () => {
+      consumeChatFocus()
+      render(<StrictMode><ChatPanel /></StrictMode>)
+      expect(document.activeElement).not.toBe(input())
+      cleanup()
+
+      requestChatFocus()
+      render(<StrictMode><ChatPanel /></StrictMode>)
+      expect(document.activeElement).toBe(input())
+      expect(consumeChatFocus()).toBe(false)
+    })
+
+    it('leaves no request behind for a later mount', async () => {
+      render(<ChatPanel />)
+      window.addEventListener('orion:show-chat', requestChatFocus)
+      showChat()
+      window.removeEventListener('orion:show-chat', requestChatFocus)
+      await act(async () => {})
+      expect(consumeChatFocus()).toBe(false)
+    })
+  })
+
+  describe('History', () => {
+    const setPanelWidth = (width: number) => vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width)
+    afterEach(() => vi.restoreAllMocks())
+
+    it('starts collapsed, and stays as the user left it beside a wide chat', () => {
+      setPanelWidth(700)
+      render(<ChatPanel />)
+      expect(screen.queryByText('History')).toBeNull()
+      fireEvent.click(screen.getByTitle('Show conversations'))
+      cleanup()
+
+      render(<ChatPanel />)
+      expect(screen.getByText('History')).toBeTruthy()
+      expect(screen.queryByTestId('chat-history-backdrop')).toBeNull()
+      fireEvent.click(screen.getByTitle('Hide conversations'))
+      cleanup()
+
+      render(<ChatPanel />)
+      expect(screen.queryByText('History')).toBeNull()
+    })
+
+    it('opens over a narrow chat, closes after a pick, and is not reopened with the panel', () => {
+      localStorage.setItem('orion-chat-sidebar-open', 'true')
+      const history = useChatHistoryStore.getState()
+      const first = history.createConversation()
+      history.renameConversation(first, 'First chat')
+      history.createConversation()
+      setPanelWidth(320)
+      render(<ChatPanel />)
+      expect(screen.queryByText('History')).toBeNull()
+
+      fireEvent.click(screen.getByTitle('Show conversations'))
+      expect(screen.getByTestId('chat-history-backdrop')).toBeTruthy()
+      fireEvent.click(screen.getByText('First chat'))
+      expect(useChatHistoryStore.getState().activeConversationId).toBe(first)
+      expect(screen.queryByText('History')).toBeNull()
+
+      fireEvent.click(screen.getByTitle('Show conversations'))
+      fireEvent.keyDown(screen.getByTitle('Hide conversations'), { key: 'Escape' })
+      expect(screen.queryByText('History')).toBeNull()
+    })
+  })
+
+  describe('rendering a long conversation', () => {
+    let reads: number
+    /** Counts its renders: a bubble reads the name of the agent it shows. */
+    const counted = (id: string) => ({
+      id, role: 'assistant' as const, content: `reply ${id}`, timestamp: Date.now(),
+      get agentName() { reads++; return 'Agent' },
+    })
+
+    beforeEach(() => {
+      reads = 0
+      useChatStore.setState({ messages: [{ id: 'q', role: 'user', content: 'q', timestamp: 1 }, counted('a'), counted('b')] })
+    })
+
+    it('leaves finished messages alone while typing and while a reply streams', () => {
+      render(<ChatPanel />)
+      reads = 0
+      type('a')
+      type('ab')
+      expect(reads).toBe(0)
+
+      act(() => useChatStore.setState((s) => ({
+        pendingTurn: { requestId: 'r', replyId: 'n' },
+        messages: [...s.messages, { id: 'n', role: 'assistant', content: 'some long enough start', timestamp: 3 }],
+      })))
+      reads = 0
+      act(() => useChatStore.setState((s) => ({ messages: s.messages.map((m) => (m.id === 'n' ? { ...m, content: `${m.content} more` } : m)) })))
+      expect(screen.getByText('some long enough start more')).toBeTruthy()
+      expect(reads).toBe(0)
+    })
+
+    it('still edits and regenerates with the state of the panel at that moment', () => {
+      render(<ChatPanel />)
+      fireEvent.click(screen.getByText('Attached'))
+      fireEvent.click(screen.getAllByTitle('Regenerate response')[0])
+      expect(sentChats()[0].payload.message).toBe('q')
+      expect(sentChats()[0].payload).not.toHaveProperty('systemPrompt')
+    })
+
+    it('keeps the message times moving', () => {
+      vi.useFakeTimers()
+      try {
+        useChatStore.setState({ messages: [{ id: 'q', role: 'user', content: 'q', timestamp: Date.now() }] })
+        render(<ChatPanel />)
+        const bubble = document.querySelector('.chat-message')!
+        expect(bubble.textContent).toContain('just now')
+        act(() => { vi.advanceTimersByTime(5 * 60_000) })
+        expect(bubble.textContent).toContain('5m ago')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
   })
 
   it('leaves Enter to the input method while a syllable is being composed', () => {
@@ -270,6 +429,7 @@ describe('ChatPanel', () => {
     it('keeps an active conversation after the last one is deleted', () => {
       const only = startWith(['q1', 'a1'])
       const { container } = render(<ChatPanel />)
+      fireEvent.click(screen.getByTitle('Show conversations'))
       fireEvent.click(container.querySelector('.lucide-ellipsis, .lucide-more-horizontal')!.closest('button')!)
       fireEvent.click(screen.getByText('Delete'))
 

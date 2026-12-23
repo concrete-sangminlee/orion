@@ -2,6 +2,9 @@ name: Release
 on:
   push:
     tags: ['v*']
+  # Started by hand, this only builds the installers and keeps them as run
+  # artifacts: a way to try them without publishing anything.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -11,7 +14,69 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A tag that does not match package.json would release an app whose About
+  # dialog and file names show another version.
+  check-version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag matches package.json
+        if: github.ref_type == 'tag'
+        run: |
+          version="v$(node -p "require('./package.json').version")"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json ($version)"
+            exit 1
+          fi
+
+  installers:
+    needs: check-version
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            targets: --win
+          - os: macos-latest
+            targets: --mac
+          # node-pty is compiled for Linux, so each architecture builds on its
+          # own machine. The snap needs a store account and is left out.
+          - os: ubuntu-latest
+            targets: --linux AppImage deb --x64
+          - os: ubuntu-24.04-arm
+            targets: --linux AppImage deb --arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx electron-builder --config electron-builder.yml --publish never ${{ matrix.targets }}
+        env:
+          # There is no signing certificate; do not look for one.
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installers-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            release/*/*.exe
+            release/*/*.dmg
+            release/*/*.zip
+            release/*/*.AppImage
+            release/*/*.deb
+
   publish:
+    needs: installers
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -39,7 +104,13 @@ jobs:
       - name: Skip npm publish
         if: env.NPM_TOKEN == ''
         run: echo "NPM_TOKEN is not configured; skipping npm publish."
+      - uses: actions/download-artifact@v8
+        with:
+          path: installers
+          merge-multiple: true
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: installers/**/*.*

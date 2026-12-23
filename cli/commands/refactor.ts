@@ -197,6 +197,31 @@ export function containsSymbol(text: string, name: string): boolean {
 }
 
 /**
+ * Whether `text` imports or exports `name`, in the statement forms of the
+ * languages a rename covers. Such a file breaks when the name changes
+ * elsewhere; any other use (`map.get()`) may be something else with that name.
+ */
+export function importsOrExportsSymbol(text: string, name: string): boolean {
+  const statements = [
+    // import a, { b } from; import a.b.C; also a braces list over several lines
+    /^[ \t]*import\b(?!\s*[(.])[^\n;'"({]*(?:\{[^}]*\})?/gm,
+    // Python: from a import b, (c, d)
+    /^[ \t]*from\s+[\w.]+\s+import\s*(?:\([^)]*\)|[^\n;]*)/gm,
+    // Rust, PHP, C#, C++
+    /^[ \t]*(?:pub(?:\([^)\n]*\))?\s+)?(?:use|using)\s[^\n;'"{(=]*(?:\{[^;]*;)?/gm,
+    /^[ \t]*export\s+(?:type\s+)?\{[^}]*\}/gm,
+    // export const a, export default a, export * as a: the name only, not the value
+    /^[ \t]*export\s+(?:(?:default|declare|async|abstract|const|let|var|function|class|interface|type|enum|namespace|as)\b\s*|\*\s*)*[^\s=(:<;{.]+/gm,
+    // CommonJS
+    /^[ \t]*(?:const|let|var)\s+(?:\{[^}]*\}|[^\s=]+)\s*=\s*(?:await\s+)?(?:require|import)\s*\(/gm,
+    /\brequire\([^)\n]*\)\.[^\s.()[\];,]+/g,
+    /\bexports\.[^\s.()[\];,=]+(?=\s*=)/g,
+    /\bmodule\.exports\s*=\s*(?:\{[^{}().]*\}|[^\s.()[\];,{]+)/g,
+  ];
+  return statements.some(pattern => (text.match(pattern) ?? []).some(statement => containsSymbol(statement, name)));
+}
+
+/**
  * Parse multi-file AI response with ===FILE: <path>=== delimiters.
  */
 function parseMultiFileResponse(response: string): Map<string, string> {
@@ -349,14 +374,23 @@ async function handleRename(
   const fileChanges = new Map(Array.from(allowed, ([absPath, content]) =>
     [absPath, cleanAIFileOutput(content, originals.get(absPath) ?? null)] as const));
 
-  // A file the AI emptied, left out or returned unchanged would leave the
-  // rename half done and the code broken. Files that only hold a longer name
-  // (getAll for get) are rightly left out.
-  const incomplete = matchingFiles.filter(f => {
-    const original = originals.get(f) ?? '';
-    const content = fileChanges.get(f) ?? original;
-    return content === '' || (content === original && containsSymbol(original, oldName));
-  });
+  // Files the AI left out or returned as they were, though they hold the name.
+  // Files that only hold a longer one (getAll for get) are rightly left out.
+  const emptied = matchingFiles.filter(f => fileChanges.get(f) === '');
+  for (const [f, content] of fileChanges) {
+    if (content === originals.get(f)) fileChanges.delete(f);
+  }
+  const untouched = matchingFiles.filter(f => !fileChanges.has(f) && containsSymbol(originals.get(f) ?? '', oldName));
+
+  // An emptied file, or an untouched one that the rename is about or that
+  // imports or exports the name, would leave the code broken. Another use of
+  // the name is often unrelated (`map.get()`), and only pointed out below.
+  const nothingRenamed = fileChanges.size === 0;
+  const incomplete = [
+    ...emptied,
+    ...untouched.filter(f => nothingRenamed || f === resolvedPath || importsOrExportsSymbol(originals.get(f) ?? '', oldName)),
+  ];
+  const unchanged = untouched.map(f => path.relative(searchDir, f));
   if (incomplete.length > 0) {
     console.log();
     printError(`The AI's rename is incomplete: it did not change ${incomplete.map(f => path.relative(searchDir, f)).join(', ')}, which use "${oldName}".`);
@@ -391,12 +425,16 @@ async function handleRename(
     newName,
     filesChanged: fileChanges.size,
     files: Array.from(fileChanges.keys(), absPath => path.relative(searchDir, absPath)),
+    unchanged,
   });
 
   // Possibly on purpose (an unrelated local variable), so only pointed out.
   const leftOver = Array.from(fileChanges).filter(([, content]) => containsSymbol(content, oldName)).map(([f]) => path.relative(searchDir, f));
   if (leftOver.length > 0) {
     printWarning(`"${oldName}" still occurs after the rename in ${leftOver.join(', ')}. Check the diff.`);
+  }
+  if (unchanged.length > 0) {
+    printWarning(`The AI left ${unchanged.join(', ')} unchanged, where "${oldName}" also occurs. Check that it is something else there.`);
   }
 
   // Confirm
@@ -419,7 +457,7 @@ async function handleRename(
   if (action === 'apply') {
     if (pipelineOpts.dryRun) {
       printInfo('Dry run: no files were modified.');
-      jsonOutput('refactor_rename_result', { success: true, dryRun: true });
+      jsonOutput('refactor_rename_result', { success: true, dryRun: true, unchanged });
       return;
     }
 
@@ -437,7 +475,7 @@ async function handleRename(
 
     console.log();
     printSuccess(`Renamed "${oldName}" to "${newName}" across ${fileChanges.size} file(s).`);
-    jsonOutput('refactor_rename_result', { success: true, filesChanged: fileChanges.size });
+    jsonOutput('refactor_rename_result', { success: true, filesChanged: fileChanges.size, unchanged });
   } else {
     printInfo('Rename cancelled. No files changed.');
   }

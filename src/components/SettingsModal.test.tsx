@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SettingsModal from './SettingsModal'
+import { shortcutEntries } from './KeyboardShortcuts'
 import { useFileStore } from '@/store/files'
 import { DEFAULT_WORKSPACE_SETTINGS, useWorkspaceStore } from '@/store/workspace'
 import { DEFAULT_USER_SETTINGS, SETTINGS_STORAGE_KEYS } from '@/store/settingsPersistence'
@@ -184,6 +185,113 @@ describe('API keys', () => {
     await click(screen.getByRole('button', { name: 'Remove saved Custom Provider key' }))
 
     expect(api.omoSetApiKeys).toHaveBeenCalledWith({ custom: null })
+  })
+})
+
+describe('Removing an API key', () => {
+  const removeButton = { name: 'Remove saved Anthropic (Claude) key' }
+
+  beforeEach(async () => {
+    api.omoGetApiKeyStatus.mockResolvedValue({
+      configured: { anthropic: true, openai: false, kimi: false, gemini: false, nvidia: false, custom: false },
+      encryptionAvailable: true,
+    })
+    await openSettings()
+    await tab('AI / Models')
+  })
+
+  it.each([
+    ['the main process reports a failure', () => api.omoSetApiKeys.mockResolvedValue({ success: false, error: 'ENOSPC: no space left on device' })],
+    ['the call rejects', () => api.omoSetApiKeys.mockRejectedValue(new Error("Error invoking remote method 'omo:set-api-keys': Error: ENOSPC: no space left on device"))],
+  ])('says it was not removed when %s, and shows the real status', async (_when, fail) => {
+    fail()
+    const statusReads = api.omoGetApiKeyStatus.mock.calls.length
+    await click(screen.getByRole('button', removeButton))
+    expect(screen.getByRole('alert').textContent).toBe('Not removed: ENOSPC: no space left on device')
+    expect(api.omoGetApiKeyStatus.mock.calls.length).toBe(statusReads + 1)
+    expect(screen.getByRole('button', removeButton)).toBeTruthy()
+  })
+
+  it('says so when a stored copy may remain, and nothing when the key is gone', async () => {
+    api.omoSetApiKeys.mockResolvedValue({ success: true, persisted: false })
+    await click(screen.getByRole('button', removeButton))
+    expect(screen.getByRole('alert').textContent).toMatch(/may still be on disk/)
+
+    api.omoSetApiKeys.mockResolvedValue({ success: true, persisted: true })
+    await click(screen.getByRole('button', removeButton))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+})
+
+describe('Accessible controls', () => {
+  it('every control in every tab has a name', async () => {
+    await openSettings()
+    for (const category of ['General', 'Editor', 'AI / Models', 'Appearance', 'Terminal', 'Files', 'Keyboard Shortcuts', 'Profiles', 'About']) {
+      await tab(category)
+      for (const role of ['button', 'switch', 'textbox', 'combobox', 'spinbutton', 'group']) {
+        const unnamed = screen.queryAllByRole(role, { name: '' }).map((el) => el.outerHTML.slice(0, 120))
+        expect(unnamed, `${category} > ${role}`).toEqual([])
+      }
+    }
+  }, 30_000)
+
+  it('a switch is named by its row, reports its state and keeps its own height', async () => {
+    await openSettings()
+    await tab('Editor')
+    const toggle = screen.getByRole('switch', { name: 'Format on Save' })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    // globals.css gives every button a 32px minimum height.
+    expect(toggle.style.minHeight).toBe('20px')
+    await click(toggle)
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('selects and API key fields are named', async () => {
+    await openSettings()
+    await tab('Editor')
+    expect(screen.getByRole('combobox', { name: 'Cursor Style' })).toBeTruthy()
+    await tab('AI / Models')
+    expect(screen.getByLabelText('OpenAI (GPT) API key').getAttribute('type')).toBe('password')
+    await click(screen.getByRole('button', { name: 'Show OpenAI (GPT) API key' }))
+    expect(screen.getByLabelText('OpenAI (GPT) API key').getAttribute('type')).toBe('text')
+    expect(screen.getByRole('button', { name: 'Hide OpenAI (GPT) API key' })).toBeTruthy()
+  })
+})
+
+describe('Reopen the last folder on startup', () => {
+  const toggle = () => screen.getByRole('switch', { name: 'Reopen the last folder on startup' })
+
+  it('is on by default, and turning it off is stored by Save', async () => {
+    await openSettings()
+    expect(toggle().getAttribute('aria-checked')).toBe('true')
+    await click(toggle())
+    expect(localStorage.getItem('orion-restore-session')).toBeNull()
+    await click(screen.getByRole('button', { name: 'Save' }))
+    expect(localStorage.getItem('orion-restore-session')).toBe('false')
+  })
+
+  it('shows the stored choice', async () => {
+    localStorage.setItem('orion-restore-session', 'false')
+    await openSettings()
+    expect(toggle().getAttribute('aria-checked')).toBe('false')
+  })
+})
+
+describe('Keyboard Shortcuts tab', () => {
+  const rows = () => screen.getAllByTestId('settings-shortcut').map((row) => row.textContent)
+
+  it('lists what the commands really have', async () => {
+    await openSettings()
+    await tab('Keyboard Shortcuts')
+    expect(rows()).toEqual(shortcutEntries().map((e) => `${e.category}: ${e.title}${e.keybinding}`))
+  })
+
+  it('shows the macOS keys on macOS', async () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+    await openSettings()
+    await tab('Keyboard Shortcuts')
+    expect(rows()).toContain('File: SaveCmd+S')
+    vi.restoreAllMocks()
   })
 })
 

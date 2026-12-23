@@ -116,6 +116,47 @@ describe('createApiKeyStore', () => {
     expect(file.get()).toBeNull()
   })
 
+  it('keeps a key whose removal could not be saved', async () => {
+    const file = memoryFile()
+    let full = false
+    const io = { read: file.read, write: (next: string) => { if (full) throw new Error('ENOSPC'); file.write(next) } }
+    const store = await openStore({ cipher: fakeCipher(), io })
+    await store.update({ anthropic: ANTHROPIC })
+    full = true
+    await expect(store.update({ anthropic: null })).rejects.toThrow('ENOSPC')
+    expect(store.keys()).toEqual({ anthropic: ANTHROPIC })
+    expect(store.configured().anthropic).toBe(true)
+
+    full = false
+    expect(await store.update({ anthropic: null })).toEqual({ persisted: true })
+    expect(store.keys()).toEqual({})
+    expect((await openStore({ cipher: fakeCipher(), io: file })).keys()).toEqual({})
+  })
+
+  it('loses neither of two updates made at once, nor undoes one when the other fails', async () => {
+    const file = memoryFile()
+    let writes = 0
+    const io = { read: file.read, write: (next: string) => { if (++writes === 3) throw new Error('ENOSPC'); file.write(next) } }
+    const store = await openStore({ cipher: fakeCipher(), io })
+    await Promise.all([store.update({ anthropic: ANTHROPIC }), store.update({ openai: OPENAI })])
+    expect(store.keys()).toEqual({ anthropic: ANTHROPIC, openai: OPENAI })
+
+    const [failed, saved] = await Promise.allSettled([store.update({ anthropic: null }), store.update({ kimi: 'kimi-EXAMPLE' })])
+    expect([failed.status, saved.status]).toEqual(['rejected', 'fulfilled'])
+    const expected = { anthropic: ANTHROPIC, openai: OPENAI, kimi: 'kimi-EXAMPLE' }
+    expect(store.keys()).toEqual(expected)
+    expect((await openStore({ cipher: fakeCipher(), io: file })).keys()).toEqual(expected)
+  })
+
+  it('removes a stored key for good while OS encryption is unavailable, and keeps the others', async () => {
+    const file = memoryFile()
+    await (await openStore({ cipher: fakeCipher(), io: file })).update({ anthropic: ANTHROPIC, openai: OPENAI })
+    const store = await openStore({ cipher: fakeCipher(false), io: file })
+    expect(await store.update({ anthropic: null })).toEqual({ persisted: true })
+    expect(await store.update({ kimi: 'kimi-EXAMPLE' })).toEqual({ persisted: false })
+    expect((await openStore({ cipher: fakeCipher(), io: file })).keys()).toEqual({ openai: OPENAI })
+  })
+
   it('ignores a corrupted file or entry instead of crashing startup', async () => {
     const warnings: string[] = []
     const corruptJson = await openStore({ cipher: fakeCipher(), io: memoryFile('{not json'), onWarning: (m) => warnings.push(m) })

@@ -192,6 +192,8 @@ export interface EditorStore {
 
   // === Existing actions ===
   openFile: (file: OpenFile, options?: { preview?: boolean }) => void
+  /** Add tabs for files that have none, leaving the active tab as it is. */
+  openFilesInBackground: (files: OpenFile[]) => void
   /*
    * Every way of closing tabs goes through these. A close that includes tabs
    * with unsaved edits does not happen right away: it becomes `closeRequest`,
@@ -421,6 +423,13 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       }
     })
   },
+
+  openFilesInBackground: (files) =>
+    set((state) => {
+      const added = files.filter((file) => !state.openFiles.some((f) => f.path === file.path))
+      if (added.length === 0) return state
+      return { openFiles: [...state.openFiles, ...added.map((file) => ({ ...file, isPinned: true }))] }
+    }),
 
   closeFile: (path) => requestClose(unpinnedPaths(get(), (f) => f.path !== path)),
 

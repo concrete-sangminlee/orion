@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react'
 import { disposeModelsExcept, modelPathFor } from '@/monaco/setup' // bundled Monaco + workers; must run before an Editor mounts
 import Editor, { DiffEditor as MonacoDiffEditorComponent, type Monaco } from '@monaco-editor/react'
-import type { editor as MonacoEditor } from 'monaco-editor'
+import type { editor as MonacoEditor, IDisposable } from 'monaco-editor'
 import { retargetPath, useEditorStore } from '@/store/editor'
 import { useScmStore } from '@/store/scm'
 import { useToastStore } from '@/store/toast'
@@ -55,7 +55,11 @@ import FileIcon, { FolderIcon } from '@/components/FileIcon'
 import { extractBreadcrumbSymbols, findSymbolChainAtLine, type BreadcrumbSymbol } from '@/utils/breadcrumbSymbols'
 import { syncProblemsWithMonaco } from '@/providers/diagnostics'
 import { registerEditorProviders } from '@/providers/editorProviders'
-import { loadEditorConfig, monacoOptionsFor, type EditorConfig } from '@/providers/editorOptions'
+import { configureTypeScript } from '@/providers/typescript'
+import { heldFilePaths, registerWorkspaceRename } from '@/providers/rename'
+import { refreshBackgroundModels, syncBackgroundModels } from '@/providers/backgroundModels'
+import { loadEditorConfig, monacoOptionsFor, withWorkspaceOverrides, type EditorConfig } from '@/providers/editorOptions'
+import { formatKeybinding } from '@/utils/keybindings'
 
 // ── Types for git gutter decorations ──────────────────
 interface DiffHunk {
@@ -117,11 +121,17 @@ export default function EditorPanel() {
   const { scheduleAutoSave } = useAutoSave()
 
   // Editor config state – initialised from saved settings, if any
-  const [editorConfig, setEditorConfig] = useState<EditorConfig>(loadEditorConfig)
+  const [userEditorConfig, setEditorConfig] = useState<EditorConfig>(loadEditorConfig)
+  // What the open folder's .orion/settings.json sets goes over the user's own settings.
+  const workspaceOverrides = useWorkspaceStore((s) => s.workspaceOverrides)
+  const editorConfig = useMemo(() => withWorkspaceOverrides(userEditorConfig, workspaceOverrides), [userEditorConfig, workspaceOverrides])
   // Save handlers live in long-lived listeners; they read the current settings here.
   const editorConfigRef = useRef(editorConfig)
   editorConfigRef.current = editorConfig
   const minimapRef = useRef(editorConfig.minimap)
+  // Selection > Column Selection Mode, for both panes.
+  const columnSelectionRef = useRef(false)
+  const [columnSelection, setColumnSelection] = useState(false)
 
   // Inline edit (Ctrl+I) state
   const [inlineEditVisible, setInlineEditVisible] = useState(false)
@@ -183,7 +193,8 @@ export default function EditorPanel() {
   // Release the Monaco models of files that are no longer open.
   const openFilePathsKey = openFiles.map((f) => f.path).join('\0')
   useEffect(() => {
-    disposeModelsExcept(openFilePathsKey ? openFilePathsKey.split('\0') : [])
+    // A rename in progress has models of its own.
+    disposeModelsExcept([...(openFilePathsKey ? openFilePathsKey.split('\0') : []), ...heldFilePaths()])
   }, [openFilePathsKey])
   // Active pane tracking (1 = primary, 2 = split)
   const [activePane, setActivePane] = useState<1 | 2>(1)
@@ -281,6 +292,7 @@ export default function EditorPanel() {
           const tree = await window.api.openWorkspace(filePath)
           if (!tree) return // A folder opened after this one is already shown.
           setRootPath(filePath)
+          useWorkspaceStore.getState().rememberWorkspace(filePath)
           await useWorkspaceStore.getState().loadWorkspaceSettings(filePath)
           setFileTree(tree)
           window.api.watchStart(filePath)
@@ -390,6 +402,43 @@ export default function EditorPanel() {
     editor.pushUndoStop()
   }
 
+  // Edits Monaco makes to files no pane shows (a rename) go to their tabs.
+  const [monacoInstance, setMonacoInstance] = useState<Monaco | null>(null)
+  const recordEditRef = useRef(handleBufferChange)
+  recordEditRef.current = handleBufferChange
+  useEffect(() => {
+    if (!monacoInstance) return
+    return syncBackgroundModels(monacoInstance, {
+      isShown: (model) => editorRef.current?.getModel() === model || splitEditorRef.current?.getModel() === model,
+      onEdit: (path, value, isEolChange) => recordEditRef.current(path, value, isEolChange),
+    })
+  }, [monacoInstance])
+
+  // What both panes' editors need from Monaco. The actions are added through
+  // the returned function: Monaco keeps an action, and with it the file text
+  // its closure holds, until it is disposed, which disposing the editor does not do.
+  const setUpPaneEditor = (editor: MonacoEditor.IStandaloneCodeEditor, monaco: Monaco) => {
+    const actions: IDisposable[] = []
+    editor.onDidDispose(() => actions.forEach((action) => action.dispose()))
+    const addAction = (action: MonacoEditor.IActionDescriptor) => { actions.push(editor.addAction(action)) }
+
+    // A buffer changed in the same moment as its tab left the pane.
+    editor.onDidChangeModel(({ oldModelUrl }) => {
+      if (oldModelUrl) refreshBackgroundModels(monaco, oldModelUrl.toString())
+    })
+
+    actions.push(registerEmmetWrapAction(editor, monaco))
+    // Monaco's own key for it on Linux is Ctrl+Shift+I.
+    addAction({
+      id: 'orion-format-document',
+      label: 'Format Document',
+      keybindings: [monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF],
+      run: (ed) => ed.getAction('editor.action.formatDocument')?.run(),
+    })
+    setMonacoInstance(monaco)
+    return { actions, addAction }
+  }
+
   const handleEditorMount = (editor: MonacoEditor.IStandaloneCodeEditor, monaco: Monaco) => {
     editorRef.current = editor
     monacoRef.current = monaco
@@ -410,60 +459,13 @@ export default function EditorPanel() {
       window.dispatchEvent(new Event('orion:editor-blur'))
     })
 
-    // ── TypeScript/JavaScript autocomplete enhancements ──────────────────
+    const { actions, addAction } = setUpPaneEditor(editor, monaco)
 
-    // Configure TypeScript defaults for better IntelliSense. Monaco 0.58
-    // moved this API from languages.typescript (now a deprecated stub) to a
-    // top-level `typescript` export. The instance passed here is the full
-    // module (src/monaco/setup.ts); @monaco-editor/react types it as editor.api.
-    const tsLanguage = (monaco as unknown as { typescript?: typeof import('monaco-editor').typescript } | undefined)?.typescript
-    if (tsLanguage) {
-      tsLanguage.typescriptDefaults.setCompilerOptions({
-        target: tsLanguage.ScriptTarget.ESNext,
-        module: tsLanguage.ModuleKind.ESNext,
-        moduleResolution: tsLanguage.ModuleResolutionKind.NodeJs,
-        allowJs: true,
-        checkJs: false,
-        jsx: tsLanguage.JsxEmit.ReactJSX,
-        esModuleInterop: true,
-        allowSyntheticDefaultImports: true,
-        strict: true,
-        noEmit: true,
-        skipLibCheck: true,
-        resolveJsonModule: true,
-        isolatedModules: true,
-      })
+    // Compiler options, diagnostics and React types.
+    configureTypeScript(monaco)
+    registerWorkspaceRename(monaco)
 
-      tsLanguage.typescriptDefaults.setDiagnosticsOptions({
-        noSemanticValidation: false,
-        noSyntaxValidation: false,
-      })
-
-      // Add React type declarations for JSX support
-      tsLanguage.typescriptDefaults.addExtraLib(
-        `declare module 'react' {
-          export function useState<T>(initial: T | (() => T)): [T, (v: T | ((prev: T) => T)) => void];
-          export function useEffect(effect: () => void | (() => void), deps?: any[]): void;
-          export function useCallback<T extends (...args: any[]) => any>(callback: T, deps: any[]): T;
-          export function useMemo<T>(factory: () => T, deps: any[]): T;
-          export function useRef<T>(initial: T): { current: T };
-          export function useContext<T>(context: React.Context<T>): T;
-          export function useReducer<S, A>(reducer: (state: S, action: A) => S, initialState: S): [S, (action: A) => void];
-          export type FC<P = {}> = (props: P) => JSX.Element | null;
-          export type ReactNode = string | number | boolean | null | undefined | JSX.Element | ReactNode[];
-          export interface CSSProperties { [key: string]: string | number | undefined; }
-        }
-        declare namespace JSX {
-          interface Element {}
-          interface IntrinsicElements {
-            [elemName: string]: any;
-          }
-        }`,
-        'ts:react.d.ts'
-      )
-    }
-
-    // Better CSS autocomplete (top-level `css` since Monaco 0.58, like `typescript` above)
+    // Better CSS autocomplete (top-level `css` since Monaco 0.58, like `typescript`)
     const fullMonaco = monaco as unknown as Partial<Pick<typeof import('monaco-editor'), 'css' | 'json'>> | undefined
     if (fullMonaco?.css) {
       fullMonaco.css.cssDefaults.setOptions({
@@ -565,14 +567,13 @@ export default function EditorPanel() {
     // context-menu items, which open the same widget with their instruction
     // already submitted. It was Ctrl+K, which Monaco and the app both use to
     // start chords (Ctrl+K Ctrl+C, Ctrl+K Ctrl+S, ...), so it never fired.
-    registerInlineEditActions(editor, monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyI, {
+    actions.push(...registerInlineEditActions(editor, monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyI, {
       open: openInlineEdit,
       submit: (instruction) => void handleInlineEditSubmit(instruction),
-    })
-    registerEmmetWrapAction(editor, monaco)
+    }))
 
     // Register Ctrl+H for find and replace (Monaco built-in)
-    editor.addAction({
+    addAction({
       id: 'orion-find-replace',
       label: 'Find and Replace',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyH],
@@ -582,7 +583,7 @@ export default function EditorPanel() {
     })
 
     // Multi-cursor: Ctrl+D - Select next occurrence of current selection
-    editor.addAction({
+    addAction({
       id: 'orion-add-selection-to-next-match',
       label: 'Add Selection to Next Find Match',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyD],
@@ -592,7 +593,7 @@ export default function EditorPanel() {
     })
 
     // Multi-cursor: Ctrl+Shift+L - Select all occurrences
-    editor.addAction({
+    addAction({
       id: 'orion-select-all-occurrences',
       label: 'Select All Occurrences',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyL],
@@ -602,7 +603,7 @@ export default function EditorPanel() {
     })
 
     // Multi-cursor: Ctrl+Alt+Up - Add cursor above
-    editor.addAction({
+    addAction({
       id: 'orion-add-cursor-above',
       label: 'Add Cursor Above',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.UpArrow],
@@ -612,7 +613,7 @@ export default function EditorPanel() {
     })
 
     // Multi-cursor: Ctrl+Alt+Down - Add cursor below
-    editor.addAction({
+    addAction({
       id: 'orion-add-cursor-below',
       label: 'Add Cursor Below',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.DownArrow],
@@ -622,7 +623,7 @@ export default function EditorPanel() {
     })
 
     // ── Right-click context menu AI actions ──────────────────
-    editor.addAction({
+    addAction({
       id: 'orion-ai-explain',
       label: 'AI: Explain Selection',
       contextMenuGroupId: '9_ai',
@@ -688,7 +689,7 @@ export default function EditorPanel() {
     syncProblemsWithMonaco(monaco)
 
     // ── Go to Line (Ctrl+G) ──────────────────
-    editor.addAction({
+    addAction({
       id: 'orion-go-to-line',
       label: 'Go to Line',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyG],
@@ -699,19 +700,19 @@ export default function EditorPanel() {
     })
 
     // ── Code folding ──────────────────
-    editor.addAction({
+    addAction({
       id: 'orion-fold',
       label: 'Fold',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.BracketLeft],
       run: (ed) => ed.getAction('editor.fold')?.run(),
     })
-    editor.addAction({
+    addAction({
       id: 'orion-unfold',
       label: 'Unfold',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.BracketRight],
       run: (ed) => ed.getAction('editor.unfold')?.run(),
     })
-    editor.addAction({
+    addAction({
       id: 'orion-fold-all',
       label: 'Fold All',
       // One chord (Ctrl+K Ctrl+0). Listed as two entries it bound Ctrl+K and
@@ -719,7 +720,7 @@ export default function EditorPanel() {
       keybindings: [monaco.KeyMod.chord(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK, monaco.KeyMod.CtrlCmd | monaco.KeyCode.Digit0)],
       run: (ed) => ed.getAction('editor.foldAll')?.run(),
     })
-    editor.addAction({
+    addAction({
       id: 'orion-unfold-all',
       label: 'Unfold All',
       keybindings: [monaco.KeyMod.chord(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK, monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyJ)],
@@ -727,13 +728,13 @@ export default function EditorPanel() {
     })
 
     // ── Toggle line/block comment ──────────────────
-    editor.addAction({
+    addAction({
       id: 'orion-toggle-comment',
       label: 'Toggle Line Comment',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Slash],
       run: (ed) => ed.getAction('editor.action.commentLine')?.run(),
     })
-    editor.addAction({
+    addAction({
       id: 'orion-toggle-block-comment',
       label: 'Toggle Block Comment',
       keybindings: [monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyA],
@@ -741,7 +742,7 @@ export default function EditorPanel() {
     })
 
     // ── Delete line (Ctrl+Shift+K) ──────────────────
-    editor.addAction({
+    addAction({
       id: 'orion-delete-line',
       label: 'Delete Line',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyK],
@@ -749,13 +750,13 @@ export default function EditorPanel() {
     })
 
     // ── Move line up/down (Alt+Up/Down) ──────────────────
-    editor.addAction({
+    addAction({
       id: 'orion-move-line-up',
       label: 'Move Line Up',
       keybindings: [monaco.KeyMod.Alt | monaco.KeyCode.UpArrow],
       run: (ed) => ed.getAction('editor.action.moveLinesUpAction')?.run(),
     })
-    editor.addAction({
+    addAction({
       id: 'orion-move-line-down',
       label: 'Move Line Down',
       keybindings: [monaco.KeyMod.Alt | monaco.KeyCode.DownArrow],
@@ -763,13 +764,13 @@ export default function EditorPanel() {
     })
 
     // ── Copy line up/down (Shift+Alt+Up/Down) ──────────────────
-    editor.addAction({
+    addAction({
       id: 'orion-copy-line-up',
       label: 'Copy Line Up',
       keybindings: [monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.UpArrow],
       run: (ed) => ed.getAction('editor.action.copyLinesUpAction')?.run(),
     })
-    editor.addAction({
+    addAction({
       id: 'orion-copy-line-down',
       label: 'Copy Line Down',
       keybindings: [monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.DownArrow],
@@ -777,7 +778,7 @@ export default function EditorPanel() {
     })
 
     // ── Go to Symbol (Ctrl+Shift+O) ──────────────────
-    editor.addAction({
+    addAction({
       id: 'orion-go-to-symbol',
       label: 'Go to Symbol in File',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyO],
@@ -787,7 +788,7 @@ export default function EditorPanel() {
     })
 
     // ── Go to Definition (F12) ──────────────────
-    editor.addAction({
+    addAction({
       id: 'orion-go-to-definition',
       label: 'Go to Definition',
       keybindings: [monaco.KeyCode.F12],
@@ -797,7 +798,7 @@ export default function EditorPanel() {
     })
 
     // ── Peek Definition (Alt+F12) ──────────────────
-    editor.addAction({
+    addAction({
       id: 'orion-peek-definition',
       label: 'Peek Definition',
       keybindings: [monaco.KeyMod.Alt | monaco.KeyCode.F12],
@@ -807,7 +808,7 @@ export default function EditorPanel() {
     })
 
     // ── Find All References (Shift+F12) ──────────────────
-    editor.addAction({
+    addAction({
       id: 'orion-find-references',
       label: 'Find All References',
       keybindings: [monaco.KeyMod.Shift | monaco.KeyCode.F12],
@@ -817,7 +818,7 @@ export default function EditorPanel() {
     })
 
     // ── Rename Symbol (F2) ──────────────────
-    editor.addAction({
+    addAction({
       id: 'orion-rename-symbol',
       label: 'Rename Symbol',
       keybindings: [monaco.KeyCode.F2],
@@ -827,7 +828,7 @@ export default function EditorPanel() {
     })
 
     // ── Toggle Sidebar (Ctrl+B) ──────────────────
-    editor.addAction({
+    addAction({
       id: 'orion-toggle-sidebar',
       label: 'Toggle Sidebar',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyB],
@@ -837,7 +838,7 @@ export default function EditorPanel() {
     })
 
     // ── Toggle Markdown Preview (Ctrl+Shift+V) ──────────────────
-    editor.addAction({
+    addAction({
       id: 'orion-markdown-preview',
       label: 'Toggle Markdown Preview',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyV],
@@ -847,7 +848,7 @@ export default function EditorPanel() {
     })
 
     // ── Go to Next Error/Warning (F8) ──────────────────
-    editor.addAction({
+    addAction({
       id: 'orion-next-error',
       label: 'Go to Next Error or Warning',
       keybindings: [monaco.KeyCode.F8],
@@ -877,7 +878,7 @@ export default function EditorPanel() {
     })
 
     // ── Go to Previous Error/Warning (Shift+F8) ──────────────────
-    editor.addAction({
+    addAction({
       id: 'orion-prev-error',
       label: 'Go to Previous Error or Warning',
       keybindings: [monaco.KeyMod.Shift | monaco.KeyCode.F8],
@@ -1674,7 +1675,10 @@ export default function EditorPanel() {
         targetPaneEditor()?.trigger('', 'editor.action.insertCursorAtEndOfEachLineSelected', {})
       },
       'orion:column-select': () => {
-        targetPaneEditor()?.trigger('', 'editor.action.toggleColumnSelection', {})
+        const next = !columnSelectionRef.current
+        columnSelectionRef.current = next
+        setColumnSelection(next)
+        addToast({ type: 'info', message: `Column selection mode is ${next ? 'on' : 'off'}`, duration: 2000 })
       },
       // Transform actions
       'orion:transform-uppercase': () => {
@@ -1842,6 +1846,7 @@ export default function EditorPanel() {
 
   const editorOptions: MonacoEditor.IStandaloneEditorConstructionOptions = {
     ...monacoOptionsFor(editorConfig),
+    columnSelection,
     scrollBeyondLastLine: true,
     scrollBeyondLastColumn: 5,
     mouseWheelScrollSensitivity: 1,
@@ -2060,7 +2065,7 @@ export default function EditorPanel() {
             {/* Split right button */}
             <button
               onClick={handleSplitRight}
-              title="Split Editor Right (Ctrl+\)"
+              title={`Split Editor Right (${formatKeybinding('Ctrl+\\')})`}
               style={{
                 padding: '0 6px',
                 height: 22,
@@ -2407,7 +2412,7 @@ export default function EditorPanel() {
                         Group 1
                       </span>
                       <span style={{ flex: 1 }} />
-                      <span style={{ color: 'var(--text-muted)', fontSize: 10, opacity: 0.6 }}>Ctrl+1</span>
+                      <span style={{ color: 'var(--text-muted)', fontSize: 10, opacity: 0.6 }}>{formatKeybinding('Ctrl+1')}</span>
                     </div>
                   )}
                   {isImageFile(activeFile.path) ? (
@@ -2649,7 +2654,7 @@ export default function EditorPanel() {
                             <option key={f.path} value={f.path}>{f.name}</option>
                           ))}
                         </select>
-                        <span style={{ color: 'var(--text-muted)', fontSize: 10, opacity: 0.6 }}>Ctrl+2</span>
+                        <span style={{ color: 'var(--text-muted)', fontSize: 10, opacity: 0.6 }}>{formatKeybinding('Ctrl+2')}</span>
                         {/* Close split button */}
                         <button
                           onClick={(e) => { e.stopPropagation(); setSplitMode('single'); setSplitFilePath(null) }}
@@ -2685,7 +2690,7 @@ export default function EditorPanel() {
                             splitEditorRef.current = editor
                             editor.onDidFocusEditorWidget(() => activatePane(2))
                             reportToStatusBar(editor)
-                            registerEmmetWrapAction(editor, monaco)
+                            setUpPaneEditor(editor, monaco)
                           }}
                           options={{
                             ...editorOptions,

@@ -9,8 +9,8 @@
   --color-border: #21262d;
   --color-border-bright: #30363d;
   --color-text-primary: #e6edf3;
-  --color-text-secondary: #8b949e;
-  --color-text-muted: #484f58;
+  --color-text-secondary: #919aa4;
+  --color-text-muted: #828a93;
   --color-accent: #58a6ff;
   --color-accent-green: #3fb950;
   --color-accent-orange: #f78166;
@@ -36,8 +36,8 @@
 
   /* ── Text colors ────────────────────────────────────── */
   --text-primary: #e6edf3;
-  --text-secondary: #8b949e;
-  --text-muted: #484f58;
+  --text-secondary: #919aa4;
+  --text-muted: #828a93;
   --text-disabled: #545d68;
 
   /* ── Accent colors ──────────────────────────────────── */
@@ -87,8 +87,8 @@
 
   /* ── Text colors ────────────────────────────────────── */
   --text-primary: #1f2328;
-  --text-secondary: #656d76;
-  --text-muted: #8c959f;
+  --text-secondary: #555e68;
+  --text-muted: #636b75;
   --text-disabled: #8c959f;
 
   /* ── Accent colors ──────────────────────────────────── */
@@ -118,8 +118,8 @@
     --color-border: #d0d7de;
     --color-border-bright: #bbc0c5;
     --color-text-primary: #1f2328;
-    --color-text-secondary: #656d76;
-    --color-text-muted: #8c959f;
+    --color-text-secondary: #555e68;
+    --color-text-muted: #636b75;
     --color-accent: #0969da;
     --color-accent-green: #1a7f37;
     --color-accent-orange: #bc4c00;
@@ -130,10 +130,11 @@
 }
 
 /* ════════════════════════════════════════════════════════
-   Base reset
+   Base
    ════════════════════════════════════════════════════════ */
 
-* { margin: 0; padding: 0; box-sizing: border-box; }
+/* No reset here: Tailwind's preflight has one in @layer base. An unlayered
+   `* { padding: 0 }` beats every layered utility, so px-4, ml-2 etc. did nothing. */
 
 html, body, #root {
   width: 100%; height: 100%; overflow: hidden;

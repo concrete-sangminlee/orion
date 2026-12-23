@@ -3,11 +3,13 @@ import { useAgentStore } from '@/store/agents'
 import { useEditorStore } from '@/store/editor'
 import { useChatStore } from '@/store/chat'
 import { useFileStore } from '@/store/files'
+import { useWorkspaceStore } from '@/store/workspace'
 import { useToastStore } from '@/store/toast'
 import { useCompletionStore } from '@/store/completion'
 import { getProblemsCount, useProblemsStore } from '@/store/problems'
 import NotificationCenter from '@/components/NotificationCenter'
 import { ipcErrorMessage } from '@/utils/ipcResult'
+import { formatKeybinding } from '@/utils/keybindings'
 import { runCommand } from '@/commands/registry'
 import { checkoutTargetFor } from '@/commands/gitCheckout'
 import type { GitBranch as BranchInfo } from '@shared/ipc-contract'
@@ -31,6 +33,7 @@ import {
   Check,
   Cpu,
   Files,
+  ShieldAlert,
 } from 'lucide-react'
 
 interface Props {
@@ -330,6 +333,7 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
   )
   const model = useChatStore((s) => s.selectedModel)
   const rootPath = useFileStore((s) => s.rootPath)
+  const restricted = useWorkspaceStore((s) => rootPath !== null && s.isRestricted(rootPath))
   const activeAgents = agents.filter((a) => a.status !== 'idle').length
   // The editor's problems (what the Problems panel lists), not agent log lines.
   const problems = useProblemsStore((s) => s.problems)
@@ -370,6 +374,8 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
   const [indentDropdownOpen, setIndentDropdownOpen] = useState(false)
   const [eolDropdownOpen, setEolDropdownOpen] = useState(false)
   const [indentConfig, setIndentConfig] = useState({ useSpaces: true, size: 2 })
+  const [trustDropdownOpen, setTrustDropdownOpen] = useState(false)
+  const trustRef = useRef<HTMLDivElement>(null)
   const [eolSequence, setEolSequence] = useState<'LF' | 'CRLF'>('LF')
 
   // Refs for dropdown anchoring
@@ -379,14 +385,23 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
   const eolRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
+    // Not the last folder's branch while (or if ever) this one cannot be read.
+    setGitInfo(null)
     if (!rootPath) return
+    let current = true
     const fetchGit = async () => {
       try {
         const info = await window.api?.gitStatus(rootPath)
-        if (info) setGitInfo(info)
-      } catch {}
+        if (info && current) setGitInfo(info)
+      } catch {
+        // git failed this time (busy, timed out): keep showing the last state.
+      }
     }
-    return startVisiblePoll(fetchGit, 5000)
+    const stop = startVisiblePoll(fetchGit, 5000)
+    return () => {
+      current = false
+      stop()
+    }
   }, [rootPath])
 
   // Listen for cursor changes in the pane that this bar's commands act on
@@ -539,8 +554,11 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
     }
     useScmStore.getState().notifyChanged()
     try {
-      setGitInfo(await window.api.gitStatus(rootPath))
-    } catch {}
+      const info = await window.api.gitStatus(rootPath)
+      if (useFileStore.getState().rootPath === rootPath) setGitInfo(info)
+    } catch {
+      // Keep the last state; the next poll updates it.
+    }
   }, [rootPath, branches, addToast, gitInfo])
 
   // ── Language mode action ──────────────────
@@ -630,6 +648,8 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
         fontSize: 11,
         color: 'var(--text-muted)',
         letterSpacing: '0.01em',
+        // One line high: an item that wraps loses its second line.
+        whiteSpace: 'nowrap',
       }}
     >
       {/* LEFT SECTION */}
@@ -653,6 +673,33 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
           <Zap size={9} fill="#fff" />
           Orion
         </div>
+
+        {/* The user answered Don't Trust for this folder; here it can be changed. */}
+        {restricted && rootPath && (
+          <div ref={trustRef} style={{ display: 'flex', alignItems: 'center', height: '100%' }}>
+            <StatusItem
+              title="Restricted: Orion asks before running this folder's package.json scripts (click to change)"
+              onClick={() => setTrustDropdownOpen((open) => !open)}
+              hasPopup="listbox"
+              expanded={trustDropdownOpen}
+              style={{ color: 'var(--accent-orange, #cca700)' }}
+            >
+              <ShieldAlert size={11} />
+              <span>Restricted</span>
+            </StatusItem>
+            {trustDropdownOpen && (
+              <StatusDropdown
+                items={[
+                  { id: 'restricted', label: 'Restricted (ask before scripts)', active: true },
+                  { id: 'trusted', label: 'Trust This Folder' },
+                ]}
+                onSelect={(id) => { if (id === 'trusted') useWorkspaceStore.getState().setTrust(rootPath, 'trusted') }}
+                onClose={() => setTrustDropdownOpen(false)}
+                anchorRef={trustRef}
+              />
+            )}
+          </div>
+        )}
 
         {/* Branch info with click-to-switch */}
         <div ref={branchRef} style={{ display: 'flex', alignItems: 'center', height: '100%' }}>
@@ -756,7 +803,7 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
           <>
             {/* Cursor position - clickable to trigger Go to Line */}
             <StatusItem
-              title={cursorInfo.selectedChars > 0 ? `${cursorInfo.selectedChars} characters selected across ${cursorInfo.selectedLines} line(s) - Click to Go to Line` : `Line ${cursorInfo.line}, Column ${cursorInfo.column} - Click to Go to Line (Ctrl+G)`}
+              title={cursorInfo.selectedChars > 0 ? `${cursorInfo.selectedChars} characters selected across ${cursorInfo.selectedLines} line(s) - Click to Go to Line` : `Line ${cursorInfo.line}, Column ${cursorInfo.column} - Click to Go to Line (${formatKeybinding('Ctrl+G')})`}
               onClick={() => runCommand('go.line')}
             >
               <span style={{ padding: '0 4px', fontSize: 11 }}>
@@ -942,10 +989,10 @@ export default function StatusBar({ onToggleTerminal, onToggleChat }: Props) {
         />
 
         {/* Toggle buttons */}
-        <StatusItem onClick={onToggleTerminal} title="Toggle Terminal (Ctrl+`)">
+        <StatusItem onClick={onToggleTerminal} title={`Toggle Terminal (${formatKeybinding('Ctrl+`')})`}>
           <Terminal size={11} />
         </StatusItem>
-        <StatusItem onClick={onToggleChat} title="Toggle Chat (Ctrl+L)">
+        <StatusItem onClick={onToggleChat} title={`Toggle Chat (${formatKeybinding('Ctrl+L')})`}>
           <MessageSquare size={11} />
         </StatusItem>
 

@@ -25,7 +25,7 @@ import {
   takeUnseenChange,
   trackSave,
 } from '../filesystem/watcher'
-import { createRegexMatcher, matchLines, type RegexMatcher } from './search-matcher'
+import { searchWorkspace, type SearchPathPattern } from './search-matcher'
 import { setProjectPath } from '../workspace/project-path'
 import { resolveActiveWorkspacePath, resolveWorkspaceRootPath, WorkspacePathAccessError } from './workspace-path-guard'
 import { grantFileAccess, isGrantedFile, isMissingGrantedFile } from '../workspace/granted-files'
@@ -37,19 +37,6 @@ import { emit, handle, listen } from './typed-ipc'
 /** Workspace search skips files larger than this, and binaries (a NUL byte in the first 8 KB). */
 export const SEARCH_MAX_FILE_BYTES = 2 * 1024 * 1024
 const SEARCH_BINARY_SNIFF_BYTES = 8 * 1024
-
-/** A file's text for workspace search, or null when it is too large or binary. */
-async function readSearchableText(filePath: string): Promise<string | null> {
-  const file = await fs.open(filePath, 'r')
-  try {
-    if ((await file.stat()).size > SEARCH_MAX_FILE_BYTES) return null
-    const bytes = await file.readFile()
-    if (bytes.subarray(0, SEARCH_BINARY_SNIFF_BYTES).includes(0)) return null
-    return bytes.toString('utf-8')
-  } finally {
-    await file.close()
-  }
-}
 
 /**
  * The running fs:search of each window. The search panel searches again 500 ms
@@ -238,16 +225,12 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
   // identical to src/utils/searchReplace.ts (the renderer cannot share this
   // module), or a replace would change lines other than the listed ones.
   handle(IPC.FS_SEARCH, async (event, rootPath: unknown, query: unknown, options?: unknown) => {
-    const matches: { file: string; line: number; content: string }[] = []
-    let truncated = false
     // Taken before any await, so a newer search aborts this one at once. An
     // aborted search resolves with what it found so far, marked truncated:
     // the renderer ignores answers to outdated searches anyway.
     const signal = startSearchFor(event.sender)
-    const ignore = new Set(['node_modules', '.git', 'dist', 'dist-electron', '.next', '__pycache__', '.venv'])
-    const maxResults = 200
 
-    if (typeof query !== 'string' || !query) return { matches, truncated }
+    if (typeof query !== 'string' || !query) return { matches: [], truncated: false }
     const opts = parseSearchOptions(options)
 
     let safeRootPath: string
@@ -255,71 +238,24 @@ export function registerFilesystemHandlers(getWindow: () => BrowserWindow | null
       safeRootPath = await resolveActiveWorkspacePath(rootPath, 'search root')
     } catch (err: any) {
       console.warn('Refused fs:search root:', err.message)
-      return { matches, truncated }
+      return { matches: [], truncated: false }
     }
 
-    // Built once; `.test()` without the `g` flag keeps no state between lines.
     let source = opts.regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     if (opts.wholeWord) source = `\\b(?:${source})\\b`
     const pattern = new RegExp(source, opts.caseSensitive ? '' : 'i')
-    const include = opts.include.map(searchPathGlob).filter((m) => m !== null)
-    const exclude = opts.exclude.map(searchPathGlob).filter((m) => m !== null)
-    const excluded = (relPath: string) => exclude.some((matches) => matches(relPath))
-
-    // Started with the first file searched; literal queries need no worker.
-    let matcher: RegexMatcher | null = null
-    const matchesIn = async (text: string, limit: number) => {
-      if (!opts.regex) return matchLines(pattern, text, limit)
-      matcher ??= createRegexMatcher(pattern, signal)
-      return matcher.match(text, limit)
-    }
-
-    async function searchDir(dir: string) {
-      if (signal.aborted) return
-      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
-      for (const entry of entries) {
-        if (truncated) return
-        if (signal.aborted) {
-          truncated = true
-          return
-        }
-        if (ignore.has(entry.name) || entry.name.startsWith('.')) continue
-        const fullPath = path.join(dir, entry.name)
-        const relPath = path.relative(safeRootPath, fullPath).split(path.sep).join('/')
-        // Filters apply before the limit: filtering the first 200 hits
-        // afterwards found nothing when they all came from other files.
-        if (excluded(relPath)) continue
-        if (entry.isDirectory()) {
-          await searchDir(fullPath)
-          continue
-        }
-        if (include.length > 0 && !include.some((matches) => matches(relPath))) continue
-        if (opts.extensions.length > 0 && !opts.extensions.some((ext) => entry.name.endsWith(ext))) continue
-        const text = await readSearchableText(fullPath).catch(() => null)
-        if (text === null) continue
-        // One more than fits, to tell a full list from a cut-off one.
-        const room = maxResults - matches.length
-        const found = await matchesIn(text, room + 1)
-        if (found === null) {
-          truncated = true
-          return
-        }
-        for (const match of found.slice(0, room)) matches.push({ file: fullPath, ...match })
-        if (found.length > room) {
-          truncated = true
-          return
-        }
-      }
-    }
-
-    try {
-      await searchDir(safeRootPath)
-    } finally {
-      // (TypeScript does not see the assignment made inside matchesIn.)
-      ;(matcher as RegexMatcher | null)?.dispose()
-    }
-    if (signal.aborted) truncated = true
-    return { matches, truncated }
+    return searchWorkspace({
+      root: safeRootPath,
+      pattern,
+      regex: opts.regex,
+      include: opts.include.map(searchPathGlob).filter((m) => m !== null),
+      exclude: opts.exclude.map(searchPathGlob).filter((m) => m !== null),
+      extensions: opts.extensions,
+      ignore: ['node_modules', '.git', 'dist', 'dist-electron', '.next', '__pycache__', '.venv'],
+      maxResults: 200,
+      maxFileBytes: SEARCH_MAX_FILE_BYTES,
+      binarySniffBytes: SEARCH_BINARY_SNIFF_BYTES,
+    }, signal)
   })
 
   // Trash. Never falls back to deleting: that lost the item for good behind
@@ -536,7 +472,7 @@ const SEARCH_GLOB_TOKENS = new Map([
  * segment (`*.ts`, `node_modules`); with one it matches from the workspace
  * root, and a matched folder covers everything inside it (`src/**`, `./lib`).
  */
-function searchPathGlob(pattern: string): ((relPath: string) => boolean) | null {
+function searchPathGlob(pattern: string): SearchPathPattern | null {
   let glob = pattern.trim().replace(/\\/g, '/').replace(/\/+$/, '')
   const anchored = glob.includes('/')
   glob = glob.replace(/^\.?\//, '')
@@ -545,10 +481,7 @@ function searchPathGlob(pattern: string): ((relPath: string) => boolean) | null 
     .split(/(\*\*\/|\*\*|\*|\?)/)
     .map((part) => SEARCH_GLOB_TOKENS.get(part) ?? part.replace(/[.+^${}()|[\]\\]/g, '\\$&'))
     .join('')
-  if (!anchored) {
-    const segment = new RegExp(`^${source}$`)
-    return (relPath) => relPath.split('/').some((name) => segment.test(name))
-  }
-  const fromRoot = new RegExp(`^${source}(?:/|$)`)
-  return (relPath) => fromRoot.test(relPath)
+  return anchored
+    ? { pattern: new RegExp(`^${source}(?:/|$)`), perSegment: false }
+    : { pattern: new RegExp(`^${source}$`), perSegment: true }
 }

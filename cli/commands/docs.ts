@@ -259,16 +259,67 @@ function backupBeforeWrite(targetPath: string): void {
 // ─── Command Modes ───────────────────────────────────────────────────────────
 
 /**
- * The documented file in the AI's reply. The model may introduce the code block
- * it was asked for with a sentence. Only fences at the start of a line count
- * (documentation often holds indented or ` * ` ones), up to the last of them.
- * Documenting never shortens a file, so a shorter block is an example inside
- * the file, not the file itself.
+ * The documented file in the AI's reply. The model may write text before and
+ * after the code block it was asked for, and the file itself may hold fences at
+ * the start of a line. Throws when the file cannot be told from the rest:
+ * writing prose or half a file over the source is worse than writing nothing.
  */
 export function extractDocumentedCode(reply: string, original: string): string {
-  const block = reply.match(/^```[\w+#.-]*[ \t]*\r?\n([\s\S]*)^```[ \t]*\r?$/m);
-  const code = block && block[1].trim().length >= original.trim().length ? block[1] : reply;
-  return cleanAIFileOutput(code, original);
+  const lines = reply.split(/\r?\n/);
+  const isFence = (line: string) => line.startsWith('```');
+  const open = lines.findIndex(line => /^`{3,}[^`]*$/.test(line));
+  if (open === -1) return cleanAIFileOutput(reply, original);
+
+  // Without line ends and trailing spaces, which the model does not keep.
+  const normalize = (text: string[]) => text.map(line => line.trimEnd()).join('\n').trim();
+  const originalLines = original.replace(/^\uFEFF/, '').split(/\r?\n/);
+  const minLength = normalize(originalLines).length;
+  const originalFences = originalLines.filter(isFence).length;
+
+  const edges = (text: string[]) => {
+    const filled = text.map(line => line.trim()).filter(Boolean);
+    return { first: filled[0] ?? '', last: filled[filled.length - 1] ?? '' };
+  };
+  const file = edges(originalLines);
+  const startsLikeFile = (text: string[]) => {
+    const { first } = edges(text);
+    return first === file.first || /^(?:\/\/|\/\*|"""|'''|<!--)/.test(first);
+  };
+  // Documentation goes above code, so the last line of the file stays the last.
+  const endsLikeFile = (text: string[]) => !isFence(file.last) && edges(text).last === file.last;
+
+  // No fence around the file: the first one belongs to its documentation.
+  if (startsLikeFile(lines.slice(0, open)) && endsLikeFile(lines) && normalize(lines).length >= minLength) {
+    return cleanAIFileOutput(reply, original);
+  }
+
+  // With other fences than the file's own, the length alone can fit a wrong part.
+  const extraFences = lines.slice(open + 1).filter(isFence).length > originalFences + 1;
+  const ticks = lines[open].match(/^`+/)![0].length;
+  let longEnough = false;
+  for (let close = open + 1; close < lines.length; close++) {
+    const closing = lines[close].match(/^(`{3,})\s*$/);
+    if (!closing || closing[1].length < ticks) continue;
+
+    const block = lines.slice(open + 1, close);
+    if (normalize(block).length < minLength) continue; // documenting never shortens a file
+    longEnough = true;
+
+    const inner = block.filter(isFence);
+    if (inner.length < originalFences || lines.slice(close + 1).filter(isFence).length % 2 !== 0) continue;
+    if (extraFences && !endsLikeFile(block)) continue;
+    // Fences the model added must be pairs inside the file, not the end of
+    // one block and the start of the next.
+    if (inner.length > originalFences
+      && !(startsLikeFile(block) && inner.every((line, i) => i % 2 === 0 || /^`+\s*$/.test(line)))) continue;
+
+    // Fenced again, so that only this fence is removed and none of the file's own.
+    const code = cleanAIFileOutput(['```', ...block, '```'].join('\n'), original);
+    if (code) return code;
+  }
+  throw new Error(longEnough
+    ? 'Could not tell the documented file from the rest of the reply. Nothing was written.'
+    : 'The reply does not hold the whole file. Nothing was written.');
 }
 
 async function generateJSDoc(filePath: string): Promise<void> {

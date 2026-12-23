@@ -13,6 +13,7 @@ import { useEditorStore } from '@/store/editor'
 import { useToastStore } from '@/store/toast'
 import { useFileStore } from '@/store/files'
 import { useScmStore } from '@/store/scm'
+import { useWorkspaceStore } from '@/store/workspace'
 
 interface FakeModel {
   uri: { toString(): string }
@@ -303,6 +304,7 @@ beforeEach(() => {
   ;(window as unknown as { api: ApiMock }).api = api
   window.confirm = vi.fn(() => false)
   useToastStore.setState({ toasts: [] })
+  useWorkspaceStore.setState({ workspaceOverrides: {} })
 })
 
 afterEach(() => {
@@ -562,6 +564,15 @@ describe('Ctrl+S applies the save settings, as File > Save does', () => {
 
     expect(fake.formats).toBe(1)
     expect(api.writeFile).toHaveBeenCalledWith('/w/a.ts', 'let x = 1\n')
+  })
+
+  it("follows the workspace's formatOnSave rather than the user's", async () => {
+    editorSettings({ formatOnSave: true })
+    openFiles([file('/w/a.ts', 'let x=1\n')])
+    useWorkspaceStore.setState({ workspaceOverrides: { formatOnSave: false } })
+    await renderPanel()
+    await pressCtrlS()
+    expect(api.writeFile).toHaveBeenCalledWith('/w/a.ts', 'let x=1\n')
   })
 
   it('keeps edits typed while the write was in flight unsaved', async () => {

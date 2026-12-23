@@ -383,3 +383,170 @@ describe('FileExplorer filter and exclude patterns', () => {
     expect(screen.getByText('src')).toBeTruthy()
   })
 })
+
+describe('FileExplorer folders opened and closed while filtering', () => {
+  const filterBox = () => screen.getByPlaceholderText('Filter files...')
+  const filterBy = (value: string) => fireEvent.change(filterBox(), { target: { value } })
+  /** The same files as new objects, as a refresh delivers them, plus `extra`. */
+  const relist = (...extra: FileNode[]) =>
+    act(() => useFileStore.getState().setFileTree([...structuredClone(useFileStore.getState().fileTree), ...extra]))
+  const manyFiles = (count: number): FileNode => ({
+    name: 'many',
+    path: '/w/many',
+    type: 'directory',
+    children: Array.from({ length: count }, (_, i) => ({ name: `item${i}.txt`, path: `/w/many/item${i}.txt`, type: 'file' as const })),
+  })
+
+  it('Collapse All closes the filtered tree and keeps the folders open outside the filter', () => {
+    useFileStore.setState({ expandedDirs: new Set(['/w/src/components']) })
+    render(<FileExplorer />)
+    filterBy('button')
+    fireEvent.click(screen.getByTitle('Collapse All'))
+    expect(screen.getByText('src')).toBeTruthy()
+    expect(screen.queryByText('Button.tsx')).toBeNull()
+
+    // A folder can be opened again, and what is below it is still closed.
+    fireEvent.click(screen.getByText('src'))
+    expect(screen.getByText('components')).toBeTruthy()
+    expect(screen.queryByText('Button.tsx')).toBeNull()
+
+    filterBy('')
+    expect(screen.getByText('Button.tsx')).toBeTruthy()
+  })
+
+  it('Collapse All still closes everything without a filter', () => {
+    useFileStore.setState({ expandedDirs: new Set(['/w/src/components']) })
+    render(<FileExplorer />)
+    fireEvent.click(screen.getByTitle('Collapse All'))
+    expect(screen.queryByText('Button.tsx')).toBeNull()
+    expect(useFileStore.getState().expandedDirs.size).toBe(0)
+  })
+
+  it.each(['New File...', 'New Folder...'])('%s on a closed folder shows the name box', (item) => {
+    render(<FileExplorer />)
+    filterBy('button')
+    fireEvent.click(screen.getByText('components'))
+    openMenu('components', item)
+    expect(screen.getAllByRole('textbox')).toHaveLength(2)
+    expect(useFileStore.getState().expandedDirs.size).toBe(0)
+  })
+
+  it('New File on an open folder leaves it open', () => {
+    render(<FileExplorer />)
+    filterBy('button')
+    openMenu('components', 'New File...')
+    expect(screen.getAllByRole('textbox')).toHaveLength(2)
+    expect(screen.getByText('Button.tsx')).toBeTruthy()
+  })
+
+  it('the toolbar New File shows the name box when nothing matches the filter', () => {
+    render(<FileExplorer />)
+    filterBy('nothing-like-this')
+    fireEvent.click(screen.getByTitle('New File'))
+    expect(screen.getAllByRole('textbox')).toHaveLength(2)
+  })
+
+  it('a folder closed by hand stays closed when files come and go, until the query changes', () => {
+    render(<FileExplorer />)
+    filterBy('button')
+    fireEvent.click(screen.getByText('components'))
+    relist({ name: 'button.log', path: '/w/button.log', type: 'file' })
+    expect(screen.getByText('button.log')).toBeTruthy()
+    expect(screen.queryByText('Button.tsx')).toBeNull()
+
+    filterBy('butto')
+    expect(screen.getByText('Button.tsx')).toBeTruthy()
+  })
+
+  it('does not close the tree when a refresh takes it over the limit of matches', () => {
+    useFileStore.setState({ fileTree: [manyFiles(3)] })
+    render(<FileExplorer />)
+    filterBy('item')
+    expect(screen.getByText('item0.txt')).toBeTruthy()
+    relist(...Array.from({ length: 1000 }, (_, i): FileNode => ({ name: `item-b${i}`, path: `/w/item-b${i}`, type: 'file' })))
+    expect(screen.getByText('item0.txt')).toBeTruthy()
+  })
+
+  it('starts closed for too many matches, also when they arrive with another workspace folder', () => {
+    render(<FileExplorer />)
+    filterBy('t')
+    expect(screen.getByText('Button.tsx')).toBeTruthy()
+    const other = JSON.parse(JSON.stringify([manyFiles(1001)]).replaceAll('/w/', '/other/')) as FileNode[]
+    // The folder changes first; its files follow.
+    act(() => useFileStore.getState().setRootPath('/other'))
+    act(() => useFileStore.getState().setFileTree(other))
+    expect(screen.getByText('many')).toBeTruthy()
+    expect(screen.queryByText('item0.txt')).toBeNull()
+  })
+})
+
+describe('FileExplorer in a large folder', () => {
+  it('does not render the rows of unchanged files again on a refresh', () => {
+    const button = { name: 'Button.tsx', path: '/w/src/components/Button.tsx', type: 'file' as const }
+    useFileStore.setState({ expandedDirs: new Set(['/w/src/components']) })
+    render(<FileExplorer />)
+    // A row reads its node's git status to render.
+    const reads = vi.fn()
+    const refreshed = structuredClone(tree)
+    refreshed[0].children![0].children = [Object.defineProperty({ ...button }, 'gitStatus', { enumerable: true, get: reads })]
+    act(() => useFileStore.getState().setFileTree([...refreshed, { name: 'new.txt', path: '/w/new.txt', type: 'file' }]))
+    expect(screen.getByText('new.txt')).toBeTruthy()
+    // Once, to compare it with the node it had.
+    expect(reads).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a changed git status after a refresh', () => {
+    useFileStore.setState({ expandedDirs: new Set(['/w/src/components']) })
+    render(<FileExplorer />)
+    const refreshed = structuredClone(tree)
+    refreshed[0].children![0].children![0].gitStatus = 'modified'
+    act(() => useFileStore.getState().setFileTree(refreshed))
+    expect(screen.getByTitle('modified')).toBeTruthy()
+  })
+
+  it('nests test files under their source without comparing every pair of files', () => {
+    let nameReads = 0
+    const file = (name: string): FileNode => ({ get name() { nameReads++; return name }, path: `/w/${name}`, type: 'file' })
+    const count = 300
+    useFileStore.setState({ fileTree: [
+      file('app.d.ts'), file('app.test.ts'), file('app.ts'),
+      ...Array.from({ length: count }, (_, i) => file(`f${i}.ts`)),
+    ] })
+    render(<FileExplorer />)
+    expect(nameReads).toBeLessThan(count * count)
+    expect(screen.queryByText('app.test.ts')).toBeNull()
+    fireEvent.click(screen.getByTitle('2 nested files'))
+    const names = screen.getAllByRole('treeitem').slice(0, 3).map((row) => row.getAttribute('data-node-path'))
+    expect(names).toEqual(['/w/app.ts', '/w/app.d.ts', '/w/app.test.ts'])
+  })
+})
+
+describe('FileExplorer Open Folder', () => {
+  const initial = useWorkspaceStore.getState()
+  afterEach(() => useWorkspaceStore.setState(initial, true))
+
+  function openFolderFrom(result: FileNode[] | null) {
+    const rememberWorkspace = vi.fn()
+    useWorkspaceStore.setState({ rememberWorkspace, loadWorkspaceSettings: vi.fn().mockResolvedValue(undefined) })
+    useFileStore.setState({ rootPath: null, fileTree: [] })
+    api.openFolder = vi.fn().mockResolvedValue('/w')
+    api.openWorkspace = vi.fn().mockResolvedValue(result)
+    api.watchStart = vi.fn()
+    render(<FileExplorer />)
+    return rememberWorkspace
+  }
+
+  it('records the folder as recently opened', async () => {
+    const rememberWorkspace = openFolderFrom(tree)
+    await act(async () => { fireEvent.click(screen.getByText('Open Folder')) })
+    expect(rememberWorkspace.mock.calls).toEqual([['/w']])
+    expect(screen.getByText('src/components')).toBeTruthy()
+  })
+
+  it('does not record a folder that another one replaced while it was opening', async () => {
+    const rememberWorkspace = openFolderFrom(null)
+    await act(async () => { fireEvent.click(screen.getByText('Open Folder')) })
+    expect(api.openWorkspace).toHaveBeenCalled()
+    expect(rememberWorkspace).not.toHaveBeenCalled()
+  })
+})

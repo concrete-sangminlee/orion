@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Keyboard, Search, X } from 'lucide-react'
 import { listCommands } from '@/commands/registry'
 import '@/commands/appCommands'
+import { formatKeybinding } from '@/utils/keybindings'
 
 interface Props {
   open: boolean
@@ -66,7 +67,7 @@ function KbdKey({ keyName }: { keyName: string }) {
 function ShortcutKeys({ shortcut }: { shortcut: string }) {
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-      {shortcut.split(' ').map((chord, ci) => (
+      {formatKeybinding(shortcut).split(' ').map((chord, ci) => (
         <span key={ci} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
           {chord.split('+').map((key, ki) => (
             <span key={ki} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
@@ -95,7 +96,7 @@ export default function KeyboardShortcuts({ open, onClose }: Props) {
   const grouped = useMemo(() => {
     const q = filter.toLowerCase().trim()
     const shown = q
-      ? entries.filter((e) => `${e.category} ${e.title} ${e.keybinding}`.toLowerCase().includes(q))
+      ? entries.filter((e) => `${e.category} ${e.title} ${formatKeybinding(e.keybinding)}`.toLowerCase().includes(q))
       : entries
     const byCategory = new Map<string, ShortcutEntry[]>()
     for (const entry of shown) byCategory.set(entry.category, [...(byCategory.get(entry.category) ?? []), entry])

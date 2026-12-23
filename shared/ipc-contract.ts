@@ -541,8 +541,9 @@ export interface IpcInvokeContract {
   'shell:show-item-in-folder': (filePath: string) => OperationResult
 
   // Git — queries (degrade to empty results outside a repository)
+  /** Rejects when git cannot tell the status of a repository (`isRepo` is false outside one). */
   'git:status': (cwd: string) => GitStatusResult
-  /** Working-tree diff (an untracked file shows as added), or the index diff with `staged`. */
+  /** Working-tree diff (an untracked file shows as added), or the index diff with `staged`. GIT_DIFF_TOO_LARGE (shared/git-diff.ts) when it is too large to show. */
   'git:diff': (cwd: string, filePath?: string, staged?: boolean) => string
   'git:log': (cwd: string, count?: number) => GitLogEntry[]
   'git:log-page': (cwd: string, options?: GitLogPageOptions) => GitLogPage

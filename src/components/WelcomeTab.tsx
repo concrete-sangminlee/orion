@@ -13,8 +13,11 @@ import type { Theme } from '@/themes'
 import { APP_VERSION } from '@/utils/version'
 import { PROJECT_LINKS } from '@/utils/projectLinks'
 import { openFileInEditor, pickAndOpenFiles } from '@/utils/openFileInEditor'
+import { formatKeybinding } from '@/utils/keybindings'
 import { useEditorStore } from '@/store/editor'
 import { useRecentFilesStore } from '@/store/recentFiles'
+import { useFileStore } from '@/store/files'
+import { useWorkspaceStore } from '@/store/workspace'
 import { useThemeStore } from '@/store/theme'
 import { useCompletionStore } from '@/store/completion'
 
@@ -989,7 +992,7 @@ function StartSection({ onOpenFolder }: { onOpenFolder: () => void }) {
             >
               <IconBox icon={Icon} color={color} />
               <span style={{ flex: 1 }}>{label}</span>
-              {shortcut && <KBD>{shortcut}</KBD>}
+              {shortcut && <KBD>{formatKeybinding(shortcut)}</KBD>}
             </button>
           ))}
         </div>
@@ -1003,6 +1006,56 @@ function StartSection({ onOpenFolder }: { onOpenFolder: () => void }) {
    ──────────────────────────────────────────────────────────────────────────── */
 
 const RECENT_LIMIT = 10
+const RECENT_FOLDER_LIMIT = 5
+
+/** One line of the Recent list: a folder or a file. */
+function RecentItem({ icon: Icon, color, name, path, timestamp, onClick }: {
+  icon: typeof FileText
+  color: string
+  name: string
+  path: string
+  timestamp: number
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      className="owt-recent-item"
+      title={path}
+      onClick={onClick}
+    >
+      <Icon size={14} style={{ color, flexShrink: 0 }} />
+      <span className="owt-recent-name" style={{
+        color: 'var(--text-primary)',
+        transition: 'color 0.12s',
+        fontWeight: 400,
+        whiteSpace: 'nowrap' as const,
+      }}>
+        {name}
+      </span>
+      <span style={{
+        flex: 1,
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+        whiteSpace: 'nowrap' as const,
+        fontSize: 11,
+        color: 'var(--text-secondary)',
+        textAlign: 'right' as const,
+        paddingRight: 4,
+      }}>
+        {getRelativePath(path)}
+      </span>
+      <span style={{
+        fontSize: 10,
+        color: 'var(--text-secondary)',
+        whiteSpace: 'nowrap' as const,
+        flexShrink: 0,
+      }}>
+        {formatTimestamp(timestamp)}
+      </span>
+    </button>
+  )
+}
 
 function RecentSection() {
   const expanded = useWelcomeStore((s) => s.expandedSections.recent)
@@ -1015,6 +1068,14 @@ function RecentSection() {
     () => recentFiles.filter((f) => !f.path.startsWith('untitled-')).slice(0, RECENT_LIMIT),
     [recentFiles],
   )
+  const recentWorkspaces = useWorkspaceStore((s) => s.recentWorkspaces)
+  const clearRecentWorkspaces = useWorkspaceStore((s) => s.clearRecentWorkspaces)
+  const rootPath = useFileStore((s) => s.rootPath)
+  const folders = useMemo(
+    () => recentWorkspaces.filter((w) => w.roots.length === 1 && w.roots[0] !== rootPath).slice(0, RECENT_FOLDER_LIMIT),
+    [recentWorkspaces, rootPath],
+  )
+  const count = folders.length + items.length
 
   return (
     <section>
@@ -1022,12 +1083,12 @@ function RecentSection() {
         title="Recent"
         expanded={expanded}
         onToggle={() => toggleSection('recent')}
-        badge={items.length > 0 ? String(items.length) : undefined}
+        badge={count > 0 ? String(count) : undefined}
         rightContent={
-          items.length > 0 && expanded ? (
+          count > 0 && expanded ? (
             <button
               className="owt-clear-btn"
-              onClick={(e) => { e.stopPropagation(); clearRecent() }}
+              onClick={(e) => { e.stopPropagation(); clearRecent(); clearRecentWorkspaces() }}
             >
               <X size={10} />
               Clear All
@@ -1037,7 +1098,7 @@ function RecentSection() {
       />
       {expanded && (
         <>
-          {items.length === 0 ? (
+          {count === 0 ? (
             <div style={{
               fontSize: 12,
               color: 'var(--text-secondary)',
@@ -1049,55 +1110,34 @@ function RecentSection() {
               lineHeight: 1.6,
             }}>
               <FolderOpen size={24} style={{ color: 'var(--text-secondary)', marginBottom: 8, opacity: 0.5 }} />
-              <div>No recent files yet.</div>
+              <div>No recent files or folders yet.</div>
               <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 4 }}>
-                Files you open will be listed here.
+                Files and folders you open will be listed here.
               </div>
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-              {items.map((item) => {
-                const { icon: FileIcon, color } = getFileIcon(item.name)
-                return (
-                  <button
-                    type="button"
-                    key={item.path}
-                    className="owt-recent-item"
-                    title={item.path}
-                    onClick={() => { void openFileInEditor(item.path) }}
-                  >
-                    <FileIcon size={14} style={{ color, flexShrink: 0 }} />
-                    <span className="owt-recent-name" style={{
-                      color: 'var(--text-primary)',
-                      transition: 'color 0.12s',
-                      fontWeight: 400,
-                      whiteSpace: 'nowrap' as const,
-                    }}>
-                      {item.name}
-                    </span>
-                    <span style={{
-                      flex: 1,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap' as const,
-                      fontSize: 11,
-                      color: 'var(--text-secondary)',
-                      textAlign: 'right' as const,
-                      paddingRight: 4,
-                    }}>
-                      {getRelativePath(item.path)}
-                    </span>
-                    <span style={{
-                      fontSize: 10,
-                      color: 'var(--text-secondary)',
-                      whiteSpace: 'nowrap' as const,
-                      flexShrink: 0,
-                    }}>
-                      {formatTimestamp(item.timestamp)}
-                    </span>
-                  </button>
-                )
-              })}
+              {folders.map(({ id, roots: [folder], label, lastOpened }) => (
+                <RecentItem
+                  key={id}
+                  icon={FolderOpen}
+                  color="#e5c07b"
+                  name={label}
+                  path={folder}
+                  timestamp={lastOpened}
+                  onClick={() => window.dispatchEvent(new CustomEvent('orion:open-folder', { detail: folder }))}
+                />
+              ))}
+              {items.map((item) => (
+                <RecentItem
+                  key={item.path}
+                  {...getFileIcon(item.name)}
+                  name={item.name}
+                  path={item.path}
+                  timestamp={item.timestamp}
+                  onClick={() => { void openFileInEditor(item.path) }}
+                />
+              ))}
             </div>
           )}
         </>
@@ -1386,7 +1426,7 @@ function LearnSection() {
                   {description}
                 </div>
               </div>
-              {shortcut && <KBD>{shortcut}</KBD>}
+              {shortcut && <KBD>{formatKeybinding(shortcut)}</KBD>}
               {external && <ExternalLink size={12} style={{ color: 'var(--text-secondary)', flexShrink: 0, opacity: 0.5 }} />}
             </button>
           ))}
@@ -1615,7 +1655,7 @@ function TipsSection() {
                 borderRadius: 4,
                 marginBottom: 6,
               }}>
-                {tip.shortcut}
+                {formatKeybinding(tip.shortcut)}
               </kbd>
             )}
             <div style={{

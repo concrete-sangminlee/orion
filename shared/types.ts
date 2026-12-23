@@ -167,7 +167,6 @@ export interface WorkspaceSettings {
   formatOnSave: boolean
   tabSize: number
   insertSpaces: boolean
-  fileAssociations: Record<string, string>
 }
 
 // OMO types

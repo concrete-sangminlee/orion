@@ -484,9 +484,11 @@ interface SingleTerminalProps {
   initialCommand?: string
   onTitleChange?: (sessionId: string, title: string) => void
   isActive?: boolean
+  /** Where a mounted terminal puts the function that focuses it, by session id. */
+  focusers: Map<string, () => void>
 }
 
-function SingleTerminal({ sessionId, shellPath, shellArgs, initialCommand, onTitleChange, isActive }: SingleTerminalProps) {
+function SingleTerminal({ sessionId, shellPath, shellArgs, initialCommand, onTitleChange, isActive, focusers }: SingleTerminalProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const refitRef = useRef<(() => void) | null>(null)
   const searchRef = useRef<SearchAddon | null>(null)
@@ -571,6 +573,7 @@ function SingleTerminal({ sessionId, shellPath, shellArgs, initialCommand, onTit
     term.open(container)
     refit()
     refitRef.current = refit
+    focusers.set(sessionId, () => term.focus())
 
     /* ── Title tracking ── */
     term.onTitleChange((title) => {
@@ -680,6 +683,7 @@ function SingleTerminal({ sessionId, shellPath, shellArgs, initialCommand, onTit
 
     return () => {
       disposed = true
+      focusers.delete(sessionId)
       offData()
       offExit()
       resizeObserver.disconnect()
@@ -790,9 +794,11 @@ interface Props {
   /** Typed into the first terminal once its shell has started. */
   initialCommand?: string
   onTitleChange?: (sessionId: string, title: string) => void
+  /** Focus the terminal shown here each time this changes to another number (0 asks for nothing). */
+  focusRequest?: number
 }
 
-export default function TerminalPanel({ sessionId, shellPath, shellArgs, initialCommand, onTitleChange }: Props) {
+export default function TerminalPanel({ sessionId, shellPath, shellArgs, initialCommand, onTitleChange, focusRequest = 0 }: Props) {
   const [tabs, setTabs] = useState<TerminalTab[]>(() => [{
     id: sessionId,
     name: 'Terminal 1',
@@ -807,6 +813,21 @@ export default function TerminalPanel({ sessionId, shellPath, shellArgs, initial
   const [splitSizes, setSplitSizes] = useState<Record<string, number>>({})
   const renameInputRef = useRef<HTMLInputElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
+
+  /* ── Focus: on request, and a terminal the user just added ── */
+  const focusersRef = useRef(new Map<string, () => void>())
+  const activeTabIdRef = useRef(activeTabId)
+  activeTabIdRef.current = activeTabId
+  const addedTabRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (focusRequest) focusersRef.current.get(activeTabIdRef.current)?.()
+  }, [focusRequest])
+
+  useEffect(() => {
+    if (addedTabRef.current === activeTabId) focusersRef.current.get(activeTabId)?.()
+    addedTabRef.current = null
+  }, [activeTabId])
 
   /* ── Derived: build split groups ────────────────────── */
   const { groups, activeGroupParentId } = useMemo(() => {
@@ -841,6 +862,7 @@ export default function TerminalPanel({ sessionId, shellPath, shellArgs, initial
       shellIcon: profile ? profile.icon : getShellIcon(undefined),
     }
     setTabs(prev => [...prev, tab])
+    addedTabRef.current = tab.id
     setActiveTabId(tab.id)
     setShowShellDropdown(false)
   }, [tabs.length])
@@ -890,6 +912,7 @@ export default function TerminalPanel({ sessionId, shellPath, shellArgs, initial
       copy.splice(lastIdx + 1, 0, tab)
       return copy
     })
+    addedTabRef.current = tab.id
     setActiveTabId(tab.id)
   }, [tabs, activeTabId])
 
@@ -1404,6 +1427,7 @@ export default function TerminalPanel({ sessionId, shellPath, shellArgs, initial
                           initialCommand={t.id === sessionId ? initialCommand : undefined}
                           onTitleChange={handleChildTitleChange}
                           isActive={isTabActive}
+                          focusers={focusersRef.current}
                         />
                       </div>
                     </div>

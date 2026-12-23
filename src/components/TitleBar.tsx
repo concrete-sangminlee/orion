@@ -13,6 +13,7 @@ import { useRecentFilesStore } from '@/store/recentFiles'
 import { openFileInEditor } from '@/utils/openFileInEditor'
 import { requireCommand, runCommand } from '@/commands/registry'
 import { baseNameOrRoot } from '@/utils/pathSegments'
+import { formatKeybinding } from '@/utils/keybindings'
 import '@/commands/appCommands'
 
 /* ------------------------------------------------------------------ */
@@ -97,7 +98,7 @@ type MenuDef = { label: string; accelerator: string; items: MenuItem[] }
 /** A menu item that runs a registry command, labelled and keyed like it everywhere else. */
 function command(id: string, label?: string): MenuItem {
   const { title, keybinding } = requireCommand(id)
-  return { type: 'action', label: label ?? title, shortcut: keybinding, action: () => runCommand(id) }
+  return { type: 'action', label: label ?? title, shortcut: keybinding && formatKeybinding(keybinding), action: () => runCommand(id) }
 }
 
 const separator: MenuItem = { type: 'separator' }
@@ -449,7 +450,6 @@ function SubMenu({
                   color: 'var(--text-muted)',
                   marginLeft: 32,
                   flexShrink: 0,
-                  opacity: 0.7,
                 }}
               >
                 {item.shortcut}
@@ -707,7 +707,6 @@ function DropdownMenu({
                   color: 'var(--text-muted)',
                   marginLeft: 32,
                   flexShrink: 0,
-                  opacity: 0.7,
                 }}
               >
                 {item.shortcut}
@@ -927,158 +926,159 @@ export default function TitleBar() {
       } as React.CSSProperties}
       onDoubleClick={handleTitleBarDoubleClick}
     >
-      {/* Logo + Brand */}
-      <div
-        data-no-dblclick
-        className="flex items-center gap-2"
-        style={{ paddingLeft: 14, paddingRight: 12, WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-      >
+      {/* Both sides take equal room but never less than their content, so the
+          pill is centred in the window until it has to shrink between them. */}
+      <div className="flex items-center" style={{ flex: '1 1 0', minWidth: 'max-content', height: '100%' }}>
+        {/* Logo + Brand */}
         <div
-          className="orion-logo-icon"
-          style={{
-            width: 20,
-            height: 20,
-            borderRadius: 5,
-            background: 'linear-gradient(135deg, #58a6ff 0%, #8b5cf6 50%, #bc8cff 100%)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-            boxShadow: '0 1px 3px rgba(88, 166, 255, 0.2), inset 0 1px 0 rgba(255,255,255,0.15)',
-            cursor: 'pointer',
-          }}
-          title="Orion IDE"
+          data-no-dblclick
+          className="flex items-center gap-2"
+          style={{ paddingLeft: 14, paddingRight: 12, WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         >
-          <Zap size={11} color="#fff" fill="#fff" style={{ filter: 'drop-shadow(0 0.5px 1px rgba(0,0,0,0.3))' }} />
+          <div
+            className="orion-logo-icon"
+            style={{
+              width: 20,
+              height: 20,
+              borderRadius: 5,
+              background: 'linear-gradient(135deg, #58a6ff 0%, #8b5cf6 50%, #bc8cff 100%)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+              boxShadow: '0 1px 3px rgba(88, 166, 255, 0.2), inset 0 1px 0 rgba(255,255,255,0.15)',
+              cursor: 'pointer',
+            }}
+            title="Orion IDE"
+          >
+            <Zap size={11} color="#fff" fill="#fff" style={{ filter: 'drop-shadow(0 0.5px 1px rgba(0,0,0,0.3))' }} />
+          </div>
         </div>
+
+        {/* Menu Items */}
+        <nav
+          ref={navRef}
+          data-no-dblclick
+          role="menubar"
+          aria-label="Application menu"
+          className="flex items-center"
+          style={{ WebkitAppRegion: 'no-drag', height: '100%' } as React.CSSProperties}
+        >
+          {menus.map((menu, menuIdx) => {
+            const isOpen = openMenu === menu.label
+            const isHighlighted = isOpen || hoveredMenu === menu.label || focusedMenu === menu.label
+            const buttonId = `titlebar-menu-${menu.label}`
+
+            return (
+              <div
+                key={menu.label}
+                role="none"
+                style={{ position: 'relative', height: '100%', display: 'flex', alignItems: 'center' }}
+              >
+                <button
+                  id={buttonId}
+                  type="button"
+                  role="menuitem"
+                  aria-haspopup="menu"
+                  aria-expanded={isOpen}
+                  data-top-menu
+                  // One tab stop for the whole bar; arrow keys move along it.
+                  tabIndex={menuIdx === 0 ? 0 : -1}
+                  className="flex items-center justify-center"
+                  style={{
+                    height: '100%',
+                    padding: '0 8px',
+                    fontSize: 'var(--titlebar-menu-font)',
+                    color: isHighlighted
+                      ? 'var(--text-primary)'
+                      : altActive
+                        ? 'var(--text-secondary)'
+                        : 'var(--text-muted)',
+                    background: isOpen
+                      ? 'var(--titlebar-menu-active-bg)'
+                      : isHighlighted
+                        ? 'var(--titlebar-menu-hover-bg)'
+                        : 'transparent',
+                    borderRadius: 'var(--titlebar-item-radius)',
+                    margin: '0 1px',
+                    transition: 'color 0.15s ease, background 0.15s ease',
+                    cursor: 'default',
+                    border: 'none',
+                    outline: 'none',
+                  }}
+                  onMouseDown={(e) => {
+                    e.preventDefault()
+                    if (isOpen) setOpenMenu(null)
+                    else showMenu(menu.label, false)
+                    setAltActive(true)
+                  }}
+                  /* Mouse opens on mousedown (above), which also stops the button
+                     taking focus, so no click follows it; Enter, Space and
+                     ArrowDown open the menu from a focused button. */
+                  onKeyDown={(e) => {
+                    // Already handled by the open dropdown's own key handler.
+                    if (e.defaultPrevented) return
+                    if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      if (isOpen && e.key !== 'ArrowDown') {
+                        closeMenu()
+                      } else {
+                        showMenu(menu.label, true)
+                        setAltActive(true)
+                      }
+                    } else if (!openMenu && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      const buttons = Array.from(
+                        navRef.current?.querySelectorAll<HTMLElement>('[data-top-menu]') ?? [],
+                      )
+                      const step = e.key === 'ArrowRight' ? 1 : -1
+                      buttons[(menuIdx + step + buttons.length) % buttons.length]?.focus()
+                    }
+                  }}
+                  onFocus={() => setFocusedMenu(menu.label)}
+                  onBlur={() => setFocusedMenu((cur) => (cur === menu.label ? null : cur))}
+                  onMouseEnter={() => {
+                    setHoveredMenu(menu.label)
+                    /* Switch menus while another dropdown is already open */
+                    if (openMenu && openMenu !== menu.label) {
+                      showMenu(menu.label, false)
+                    }
+                  }}
+                  onMouseLeave={() => {
+                    if (!openMenu) setHoveredMenu(null)
+                  }}
+                >
+                  <AcceleratorLabel
+                    label={menu.label}
+                    accelerator={menu.accelerator}
+                    showUnderline={altActive}
+                  />
+                </button>
+
+                {isOpen && (
+                  <DropdownMenu
+                    items={menu.items}
+                    onClose={closeMenu}
+                    focusFirst={menuViaKeyboard}
+                    labelledBy={buttonId}
+                  />
+                )}
+              </div>
+            )
+          })}
+        </nav>
       </div>
 
-      {/* Menu Items */}
-      <nav
-        ref={navRef}
-        data-no-dblclick
-        role="menubar"
-        aria-label="Application menu"
-        className="flex items-center"
-        style={{ WebkitAppRegion: 'no-drag', height: '100%' } as React.CSSProperties}
-      >
-        {menus.map((menu, menuIdx) => {
-          const isOpen = openMenu === menu.label
-          const isHighlighted = isOpen || hoveredMenu === menu.label || focusedMenu === menu.label
-          const buttonId = `titlebar-menu-${menu.label}`
-
-          return (
-            <div
-              key={menu.label}
-              role="none"
-              style={{ position: 'relative', height: '100%', display: 'flex', alignItems: 'center' }}
-            >
-              <button
-                id={buttonId}
-                type="button"
-                role="menuitem"
-                aria-haspopup="menu"
-                aria-expanded={isOpen}
-                data-top-menu
-                // One tab stop for the whole bar; arrow keys move along it.
-                tabIndex={menuIdx === 0 ? 0 : -1}
-                className="flex items-center justify-center"
-                style={{
-                  height: '100%',
-                  padding: '0 8px',
-                  fontSize: 'var(--titlebar-menu-font)',
-                  color: isHighlighted
-                    ? 'var(--text-primary)'
-                    : altActive
-                      ? 'var(--text-secondary)'
-                      : 'var(--text-muted)',
-                  background: isOpen
-                    ? 'var(--titlebar-menu-active-bg)'
-                    : isHighlighted
-                      ? 'var(--titlebar-menu-hover-bg)'
-                      : 'transparent',
-                  borderRadius: 'var(--titlebar-item-radius)',
-                  margin: '0 1px',
-                  transition: 'color 0.15s ease, background 0.15s ease',
-                  cursor: 'default',
-                  border: 'none',
-                  outline: 'none',
-                }}
-                onMouseDown={(e) => {
-                  e.preventDefault()
-                  if (isOpen) setOpenMenu(null)
-                  else showMenu(menu.label, false)
-                  setAltActive(true)
-                }}
-                /* Mouse opens on mousedown (above), which also stops the button
-                   taking focus, so no click follows it; Enter, Space and
-                   ArrowDown open the menu from a focused button. */
-                onKeyDown={(e) => {
-                  // Already handled by the open dropdown's own key handler.
-                  if (e.defaultPrevented) return
-                  if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
-                    e.preventDefault()
-                    e.stopPropagation()
-                    if (isOpen && e.key !== 'ArrowDown') {
-                      closeMenu()
-                    } else {
-                      showMenu(menu.label, true)
-                      setAltActive(true)
-                    }
-                  } else if (!openMenu && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
-                    e.preventDefault()
-                    e.stopPropagation()
-                    const buttons = Array.from(
-                      navRef.current?.querySelectorAll<HTMLElement>('[data-top-menu]') ?? [],
-                    )
-                    const step = e.key === 'ArrowRight' ? 1 : -1
-                    buttons[(menuIdx + step + buttons.length) % buttons.length]?.focus()
-                  }
-                }}
-                onFocus={() => setFocusedMenu(menu.label)}
-                onBlur={() => setFocusedMenu((cur) => (cur === menu.label ? null : cur))}
-                onMouseEnter={() => {
-                  setHoveredMenu(menu.label)
-                  /* Switch menus while another dropdown is already open */
-                  if (openMenu && openMenu !== menu.label) {
-                    showMenu(menu.label, false)
-                  }
-                }}
-                onMouseLeave={() => {
-                  if (!openMenu) setHoveredMenu(null)
-                }}
-              >
-                <AcceleratorLabel
-                  label={menu.label}
-                  accelerator={menu.accelerator}
-                  showUnderline={altActive}
-                />
-              </button>
-
-              {isOpen && (
-                <DropdownMenu
-                  items={menu.items}
-                  onClose={closeMenu}
-                  focusFirst={menuViaKeyboard}
-                  labelledBy={buttonId}
-                />
-              )}
-            </div>
-          )
-        })}
-      </nav>
-
       {/* Center: search pill / command quick access */}
-      <div className="flex-1" />
       <div
         data-no-dblclick
         style={{
-          position: 'absolute',
-          left: '50%',
-          top: '50%',
-          transform: 'translate(-50%, -50%)',
+          flex: '0 1 340px',
+          minWidth: 0,
+          margin: '0 8px',
           WebkitAppRegion: 'no-drag',
-          zIndex: 1,
         } as React.CSSProperties}
       >
         <button
@@ -1088,8 +1088,8 @@ export default function TitleBar() {
             alignItems: 'center',
             gap: 7,
             padding: '3px 12px 3px 10px',
-            minWidth: 280,
-            maxWidth: 420,
+            width: '100%',
+            minWidth: 0,
             height: 26,
             fontSize: 12,
             color: 'var(--text-muted)',
@@ -1110,12 +1110,13 @@ export default function TitleBar() {
             e.currentTarget.style.borderColor = 'var(--titlebar-pill-border)'
             e.currentTarget.style.boxShadow = 'none'
           }}
-          title="Go to File (Ctrl+P)"
+          title={`Go to File (${formatKeybinding('Ctrl+P')})`}
         >
           <Search size={12} style={{ opacity: 0.45, flexShrink: 0 }} />
           <span
             style={{
               flex: 1,
+              minWidth: 0,
               textAlign: 'left',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
@@ -1142,7 +1143,6 @@ export default function TitleBar() {
           <span
             style={{
               fontSize: 10,
-              opacity: 0.35,
               flexShrink: 0,
               marginLeft: 10,
               padding: '1px 5px',
@@ -1154,112 +1154,113 @@ export default function TitleBar() {
               letterSpacing: '0.02em',
             }}
           >
-            Ctrl+P
+            {formatKeybinding('Ctrl+P')}
           </span>
         </button>
       </div>
-      <div className="flex-1" />
 
       {/* Window controls - Windows 11 style */}
-      <div
-        data-no-dblclick
-        className="flex items-center"
-        style={{ height: '100%', WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-      >
-        {/* Minimize */}
-        <button
-          onClick={() => window.api?.minimize?.()}
-          className="flex items-center justify-center orion-winctrl"
-          aria-label="Minimize"
-          style={{
-            width: 46,
-            height: 32,
-            color: 'var(--text-muted)',
-            background: 'transparent',
-            border: 'none',
-            outline: 'none',
-            cursor: 'default',
-            transition: 'background 0.15s ease, color 0.15s ease',
-            borderRadius: 0,
-          }}
-          onMouseEnter={(e) => {
-            e.currentTarget.style.background = 'var(--titlebar-winctrl-hover-bg)'
-            e.currentTarget.style.color = 'var(--titlebar-winctrl-hover-color)'
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.background = 'transparent'
-            e.currentTarget.style.color = 'var(--text-muted)'
-          }}
+      <div className="flex items-center justify-end" style={{ flex: '1 1 0', minWidth: 'max-content', height: '100%' }}>
+        <div
+          data-no-dblclick
+          className="flex items-center"
+          style={{ height: '100%', WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         >
-          <Minus size={14} strokeWidth={1.2} />
-        </button>
+          {/* Minimize */}
+          <button
+            onClick={() => window.api?.minimize?.()}
+            className="flex items-center justify-center orion-winctrl"
+            aria-label="Minimize"
+            style={{
+              width: 46,
+              height: 32,
+              color: 'var(--text-muted)',
+              background: 'transparent',
+              border: 'none',
+              outline: 'none',
+              cursor: 'default',
+              transition: 'background 0.15s ease, color 0.15s ease',
+              borderRadius: 0,
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = 'var(--titlebar-winctrl-hover-bg)'
+              e.currentTarget.style.color = 'var(--titlebar-winctrl-hover-color)'
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = 'transparent'
+              e.currentTarget.style.color = 'var(--text-muted)'
+            }}
+          >
+            <Minus size={14} strokeWidth={1.2} />
+          </button>
 
-        {/* Maximize / Restore */}
-        <button
-          onClick={() => {
-            window.api?.maximize?.()
-            setIsMaximized((prev) => !prev)
-          }}
-          className="flex items-center justify-center orion-winctrl"
-          aria-label={isMaximized ? 'Restore' : 'Maximize'}
-          style={{
-            width: 46,
-            height: 32,
-            color: 'var(--text-muted)',
-            background: 'transparent',
-            border: 'none',
-            outline: 'none',
-            cursor: 'default',
-            transition: 'background 0.15s ease, color 0.15s ease',
-            borderRadius: 0,
-          }}
-          onMouseEnter={(e) => {
-            e.currentTarget.style.background = 'var(--titlebar-winctrl-hover-bg)'
-            e.currentTarget.style.color = 'var(--titlebar-winctrl-hover-color)'
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.background = 'transparent'
-            e.currentTarget.style.color = 'var(--text-muted)'
-          }}
-        >
-          {isMaximized ? (
-            /* Restore icon: overlapping rectangles (Windows 11 style) */
-            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.1">
-              <rect x="2" y="3" width="6" height="6" rx="0.5" />
-              <path d="M3.5 3V1.5C3.5 1.22 3.72 1 4 1H8.5C8.78 1 9 1.22 9 1.5V6C9 6.28 8.78 6.5 8.5 6.5H8" />
-            </svg>
-          ) : (
-            <Square size={10} strokeWidth={1.2} />
-          )}
-        </button>
+          {/* Maximize / Restore */}
+          <button
+            onClick={() => {
+              window.api?.maximize?.()
+              setIsMaximized((prev) => !prev)
+            }}
+            className="flex items-center justify-center orion-winctrl"
+            aria-label={isMaximized ? 'Restore' : 'Maximize'}
+            style={{
+              width: 46,
+              height: 32,
+              color: 'var(--text-muted)',
+              background: 'transparent',
+              border: 'none',
+              outline: 'none',
+              cursor: 'default',
+              transition: 'background 0.15s ease, color 0.15s ease',
+              borderRadius: 0,
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = 'var(--titlebar-winctrl-hover-bg)'
+              e.currentTarget.style.color = 'var(--titlebar-winctrl-hover-color)'
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = 'transparent'
+              e.currentTarget.style.color = 'var(--text-muted)'
+            }}
+          >
+            {isMaximized ? (
+              /* Restore icon: overlapping rectangles (Windows 11 style) */
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.1">
+                <rect x="2" y="3" width="6" height="6" rx="0.5" />
+                <path d="M3.5 3V1.5C3.5 1.22 3.72 1 4 1H8.5C8.78 1 9 1.22 9 1.5V6C9 6.28 8.78 6.5 8.5 6.5H8" />
+              </svg>
+            ) : (
+              <Square size={10} strokeWidth={1.2} />
+            )}
+          </button>
 
-        {/* Close */}
-        <button
-          onClick={() => window.api?.close?.()}
-          className="flex items-center justify-center orion-winctrl"
-          aria-label="Close"
-          style={{
-            width: 46,
-            height: 32,
-            color: 'var(--text-muted)',
-            background: 'transparent',
-            border: 'none',
-            outline: 'none',
-            cursor: 'default',
-            transition: 'background 0.15s ease, color 0.15s ease',
-            borderRadius: 0,
-          }}
-          onMouseEnter={(e) => {
-            e.currentTarget.style.background = '#c42b1c'
-            e.currentTarget.style.color = '#ffffff'
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.background = 'transparent'
-            e.currentTarget.style.color = 'var(--text-muted)'
-          }}
-        >
-          <X size={14} strokeWidth={1.2} />
-        </button>
+          {/* Close */}
+          <button
+            onClick={() => window.api?.close?.()}
+            className="flex items-center justify-center orion-winctrl"
+            aria-label="Close"
+            style={{
+              width: 46,
+              height: 32,
+              color: 'var(--text-muted)',
+              background: 'transparent',
+              border: 'none',
+              outline: 'none',
+              cursor: 'default',
+              transition: 'background 0.15s ease, color 0.15s ease',
+              borderRadius: 0,
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = '#c42b1c'
+              e.currentTarget.style.color = '#ffffff'
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = 'transparent'
+              e.currentTarget.style.color = 'var(--text-muted)'
+            }}
+          >
+            <X size={14} strokeWidth={1.2} />
+          </button>
+        </div>
       </div>
     </header>
   )

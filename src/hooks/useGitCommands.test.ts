@@ -66,6 +66,12 @@ describe('pushCurrentBranch', () => {
     expect(api.gitPush).toHaveBeenCalledWith('/w', 'origin', 'refs/heads/topic', false, true)
   })
 
+  it('does not push when the git status cannot be read', async () => {
+    api.gitStatus.mockRejectedValueOnce(new Error('timed out'))
+    await expect(pushCurrentBranch('/w')).rejects.toThrow('timed out')
+    expect(api.gitPush).not.toHaveBeenCalled()
+  })
+
   it('uses the only remote when it is not called origin', async () => {
     status = statusWith({ branch: 'topic', upstream: '' })
     remotes = [remote('github')]

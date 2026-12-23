@@ -205,3 +205,20 @@ describe('TerminalPanel', () => {
     expect(api.termWrite).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('TerminalPanel focus', () => {
+  it('puts the cursor in a terminal the user adds, not in one that was only mounted', () => {
+    render(<TerminalPanel sessionId="s1" />)
+    expect(document.activeElement).toBe(document.body)
+    fireEvent.click(screen.getByTitle('New Terminal'))
+    expect(document.activeElement).toBe(FakeTerminal.instances[1].textarea)
+  })
+
+  it('focuses the tab it shows on request', () => {
+    const { rerender } = render(<TerminalPanel sessionId="s1" />)
+    fireEvent.click(screen.getByTitle('New Terminal'))
+    FakeTerminal.instances[1].textarea.blur()
+    rerender(<TerminalPanel sessionId="s1" focusRequest={1} />)
+    expect(document.activeElement).toBe(FakeTerminal.instances[1].textarea)
+  })
+})

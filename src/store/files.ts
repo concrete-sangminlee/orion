@@ -283,6 +283,23 @@ function cloneTree(tree: FileNode[]): FileNode[] {
 }
 
 /**
+ * `next` with the nodes of `prev` wherever nothing below them changed. Every
+ * refresh sends the whole tree as new objects, and the explorer's rows are
+ * skipped only when their node is the same object as before.
+ */
+export function reuseUnchangedNodes(prev: FileNode[], next: FileNode[]): FileNode[] {
+  const prevByPath = new Map(prev.map((node) => [node.path, node]))
+  const result = next.map((node) => {
+    const old = prevByPath.get(node.path)
+    if (!old) return node
+    const children = old.children && node.children ? reuseUnchangedNodes(old.children, node.children) : node.children
+    if (old.name === node.name && old.type === node.type && old.gitStatus === node.gitStatus && old.children === children) return old
+    return children === node.children ? node : { ...node, children }
+  })
+  return result.length === prev.length && result.every((node, i) => node === prev[i]) ? prev : result
+}
+
+/**
  * Remove a node from the tree by path. Returns whether the node was found.
  */
 function removeNode(tree: FileNode[], targetPath: string): boolean {
@@ -523,7 +540,7 @@ export const useFileStore = create<FileStore>((set, get) => ({
   // =========================================================================
   setRootPath: (path) => set({ rootPath: path }),
 
-  setFileTree: (tree) => set({ fileTree: tree }),
+  setFileTree: (tree) => set((state) => ({ fileTree: reuseUnchangedNodes(state.fileTree, tree) })),
 
   toggleDir: (path) =>
     set((state) => {

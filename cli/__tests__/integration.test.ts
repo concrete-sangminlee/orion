@@ -17,6 +17,23 @@ function readPackageJson(): Record<string, any> {
   return JSON.parse(fs.readFileSync(PACKAGE_JSON_PATH, 'utf-8'));
 }
 
+const builtFiles = () => fs.readdirSync(DIST_CLI_DIR).sort();
+const builtSource = () => builtFiles().map(file => fs.readFileSync(path.join(DIST_CLI_DIR, file), 'utf-8')).join('\n');
+
+/** The built files that index.mjs loads, itself included. */
+function reachableFiles({ dynamic }: { dynamic: boolean }): Set<string> {
+  const found = new Set(['index.mjs']);
+  const imports = dynamic
+    ? /(?:\bfrom\s*|\bimport\s*\(?\s*)"\.\/([^"/]+\.mjs)"/g
+    : /(?:\bfrom\s*|\bimport\s*)"\.\/([^"/]+\.mjs)"/g;
+  for (const file of found) { // also visits what is added on the way
+    for (const [, name] of fs.readFileSync(path.join(DIST_CLI_DIR, file), 'utf-8').matchAll(imports)) {
+      if (fs.existsSync(path.join(DIST_CLI_DIR, name))) found.add(name);
+    }
+  }
+  return found;
+}
+
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 describe('CLI build output', () => {
@@ -53,22 +70,30 @@ describe('CLI build output', () => {
   });
 
   // The CLI bundles its dependencies (it runs without node_modules, and
-  // starts about twice as fast as resolving them at runtime): ~5 MB today.
-  it('built file is not excessively large (< 8MB)', () => {
-    const stat = fs.statSync(BUILT_INDEX);
-    expect(stat.size).toBeLessThan(8 * 1024 * 1024);
+  // starts about twice as fast as resolving them at runtime): ~6.5 MB today.
+  it('built files are not excessively large (< 8MB)', () => {
+    const size = builtFiles().reduce((sum, file) => sum + fs.statSync(path.join(DIST_CLI_DIR, file)).size, 0);
+    expect(size).toBeLessThan(8 * 1024 * 1024);
+  });
+
+  // Node parses what the entry imports statically for every command, also for
+  // --version: the provider SDKs and the commands must stay out of that.
+  it('loads less than 1 MB before a command runs', () => {
+    const size = [...reachableFiles({ dynamic: false })]
+      .reduce((sum, file) => sum + fs.statSync(path.join(DIST_CLI_DIR, file)).size, 0);
+    expect(size).toBeLessThan(1024 * 1024);
   });
 
   // marked-terminal loads terminal-image (and with it jimp, ~2.7 MB of image
   // codecs) only to draw images, which Orion's markdown renderer leaves off.
   it('leaves the unused terminal image renderer out of the bundle', () => {
-    const content = fs.readFileSync(BUILT_INDEX, 'utf-8');
+    const content = builtSource();
     expect(content).not.toContain('node_modules/jimp');
     expect(content).not.toContain('gifwrap');
   });
 
   it('bundles its dependencies instead of importing them from node_modules', () => {
-    const content = fs.readFileSync(BUILT_INDEX, 'utf-8');
+    const content = builtSource();
     for (const dep of ['chalk', 'commander', 'ora', 'inquirer', 'openai', '@anthropic-ai/sdk']) {
       expect(content, dep).not.toMatch(new RegExp(`from ["']${dep}["']`));
     }
@@ -277,11 +302,16 @@ describe('no circular dependencies in imports', () => {
 });
 
 describe('dist-cli build artifacts', () => {
-  it('contains only the bundled CLI entry', () => {
-    const files = fs.readdirSync(DIST_CLI_DIR)
-      .filter(file => fs.statSync(path.join(DIST_CLI_DIR, file)).isFile())
-      .sort();
+  // Chunk names change with their content, and the package holds dist-cli/*.mjs:
+  // a chunk left from an earlier build would be published.
+  it('holds the entry and the chunks it loads, and nothing else', () => {
+    expect(builtFiles()).toEqual([...reachableFiles({ dynamic: true })].sort());
+  });
 
-    expect(files).toEqual(['index.mjs']);
+  it('is emptied before each build and published whole', () => {
+    const pkg = readPackageJson();
+    expect(pkg.scripts['cli:build']).toMatch(/^npm run cli:clean && .*--splitting --outdir=dist-cli /);
+    expect(pkg.scripts['cli:clean']).toMatch(/^node -e .*rmSync\('dist-cli',\{recursive:true,force:true\}\)/);
+    expect(pkg.files).toContain('dist-cli/*.mjs');
   });
 });

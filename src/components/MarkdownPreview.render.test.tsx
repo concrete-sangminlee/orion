@@ -157,6 +157,13 @@ describe('code blocks', () => {
     expect(codeOf('> ```js\n> a\n> ```\n\nafter')).toEqual(['a'])
   })
 
+  it.each(['>```js\n>let a\n>```', '>> ```js\n>> let a\n>> ```', '>>```js\n>>let a\n>>```', '>  - ```js\n>    let a\n>    ```', '> - ```js\n>   let a\n>   ```'])('are read in a quote: %j', (markdown) => {
+    const doc = parse(parseMarkdown(markdown))
+    expect(doc.querySelectorAll('blockquote .md-code-block')).toHaveLength(1)
+    expect(doc.body.textContent).not.toMatch(/`|>/)
+    expect(codeOf(markdown)[0].trim()).toBe('let a')
+  })
+
   it('Copy leaves out the line numbers and keeps blank lines empty', () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
@@ -178,5 +185,51 @@ describe('files with Windows line breaks', () => {
     expect(container.querySelectorAll('table.md-table td')).toHaveLength(2)
     // The table of contents is built from the source too.
     expect(container.querySelector('[title="Table of Contents"]')).toBeTruthy()
+  })
+})
+
+describe('quotes', () => {
+  it('need no space after the marker, and a bare marker is an empty line of the quote', () => {
+    const doc = parse(parseMarkdown('>a\n>\n> b\n\n>> c'))
+    const quotes = Array.from(doc.querySelectorAll('blockquote'))
+    expect(Array.from(quotes[0].querySelectorAll('p')).map((p) => p.textContent)).toEqual(['a', 'b'])
+    expect(quotes[0].querySelector('blockquote')).toBeNull()
+    expect(doc.querySelector('blockquote blockquote p')?.textContent).toBe('c')
+    expect(doc.body.textContent).not.toContain('>')
+  })
+})
+
+describe('numbered lists', () => {
+  /** Each numbered item with the number a browser shows for it. */
+  const numbered = (markdown: string) => Array.from(parse(parseMarkdown(markdown)).querySelectorAll('ol.md-ol')).flatMap((ol) =>
+    Array.from(ol.children).map((li, i) => `${Number(ol.getAttribute('start') ?? 1) + i}. ${li.firstChild?.textContent?.trim()}`))
+
+  it('go on after a code block inside a step', () => {
+    const markdown = '1. One\n   ```bash\n   npm i\n   ```\n2. Two\n\n   ```bash\n   npm t\n   ```\n\n3. Three'
+    expect(numbered(markdown)).toEqual(['1. One', '2. Two', '3. Three'])
+    expect(parse(parseMarkdown(markdown)).querySelectorAll('ol.md-ol > li .md-code-block')).toHaveLength(2)
+    // Steps all written as "1." are counted by the list.
+    expect(numbered('1. One\n   ```\n   x\n   ```\n1. Two')).toEqual(['1. One', '2. Two'])
+  })
+
+  it('go on after a paragraph, an unindented block or an image', () => {
+    expect(numbered('1. One\n\ntext\n\n2. Two\n3. Three')).toEqual(['1. One', '2. Two', '3. Three'])
+    expect(numbered('1. One\n```\nx\n```\n2. Two')).toEqual(['1. One', '2. Two'])
+    expect(numbered('1. One\n![i](a.png)\n2. Two')).toEqual(['1. One', '2. Two'])
+    expect(parseMarkdown('1. One\n2. Two')).not.toContain('data-n')
+  })
+
+  it('keep a link at the end of a step apart from the code after it', () => {
+    const doc = parse(parseMarkdown('1. See https://example.com\n   ```\n   x\n   ```'))
+    expect(doc.querySelector('li a')?.getAttribute('href')).toBe('https://example.com')
+    expect(doc.querySelector('li .md-code-block')).toBeTruthy()
+  })
+})
+
+describe('table of contents', () => {
+  it('leaves out lines of code blocks that start with #', () => {
+    const { container } = render(<MarkdownPreview content={'# Title\n\n```bash\n# install deps\n```\n\n- ```sh\n  x\n# in a list\n  ```\n\n## Real'} />)
+    fireEvent.click(container.querySelector('[title="Table of Contents"]')!)
+    expect(Array.from(container.querySelectorAll('.md-toc-text')).map((el) => el.textContent)).toEqual(['Title', 'Real'])
   })
 })

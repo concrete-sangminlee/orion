@@ -73,7 +73,11 @@ function maskText(text: string): string {
     .replace(/\b(?:sk-|sk_|rk_|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|AKIA|AIza|npm_|eyJ)[\w.-]{12,}/g, MASK);
   // A request body or header inside a curl or http command line (an alias, `orion run`).
   if (/\b(?:curl|http|wget)\b/.test(out)) {
-    out = out.replace(/(?<![\w-])(--data(?:-\w+)?|-d|--header|-H|--curl)(\s+|=)('[^']*'|"(?:\\.|[^"\\])*"|[^\s"']+)/g, `$1$2${MASK}`);
+    out = out
+      .replace(/(?<![\w-])(--data(?:-\w+)?|--header|--curl)(\s+|=)('[^']*'|"(?:\\.|[^"\\])*"|[^\s"']+)/g, `$1$2${MASK}`)
+      // curl also takes the value of a short option without a space: -dfoo=bar, -uuser:password, -sSuuser:password
+      .replace(/(?<![\w-])(-[dH])(\s+|=|(?=\S))((?:'[^']*'|"(?:\\.|[^"\\])*"|[^\s"'])+)/g, `$1$2${MASK}`)
+      .replace(/(?<![\w-])(-[a-zA-Z0-9]*?u\s*)(?![^\s"':]+:\/\/)("[^"]*:[^"]*"|'[^']*:[^']*'|[^\s"':]+:(?:"[^"]*"|'[^']*'|[^\s"'])+)/g, `$1${MASK}`);
   }
   return out;
 }

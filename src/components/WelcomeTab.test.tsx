@@ -6,6 +6,8 @@ import { useRecentFilesStore } from '@/store/recentFiles'
 import { useCompletionStore } from '@/store/completion'
 import { useThemeStore } from '@/store/theme'
 import { useEditorStore } from '@/store/editor'
+import { useFileStore } from '@/store/files'
+import { useWorkspaceStore } from '@/store/workspace'
 import { PROJECT_LINKS } from '@/utils/projectLinks'
 
 const props = {
@@ -166,5 +168,43 @@ describe('WelcomeTab keyboard access', () => {
     expect(item.tagName).toBe('BUTTON')
     expect(item.getAttribute('type')).toBe('button')
     expect(screen.getByRole('button', { name: /app\.ts/ })).toBe(item)
+  })
+})
+
+describe('WelcomeTab recent folders', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    useRecentFilesStore.setState({ recentFiles: [] })
+    useFileStore.setState({ rootPath: '/w/open' })
+    const { clearRecentWorkspaces, rememberWorkspace } = useWorkspaceStore.getState()
+    clearRecentWorkspaces()
+    rememberWorkspace('/w/project')
+    rememberWorkspace('/w/open')
+  })
+  afterEach(() => {
+    cleanup()
+    useFileStore.setState({ rootPath: null })
+    vi.restoreAllMocks()
+  })
+
+  it('lists them, except the one that is open, and opens one with a click', () => {
+    const opened = vi.fn()
+    const listener = (e: Event) => opened((e as CustomEvent).detail)
+    window.addEventListener('orion:open-folder', listener)
+    renderWelcome()
+    expect(screen.queryByTitle('/w/open')).toBeNull()
+    fireEvent.click(screen.getByTitle('/w/project'))
+    window.removeEventListener('orion:open-folder', listener)
+    expect(opened).toHaveBeenCalledWith('/w/project')
+
+    fireEvent.click(screen.getByText('Clear All'))
+    expect(screen.queryByTitle('/w/project')).toBeNull()
+    expect(useWorkspaceStore.getState().recentWorkspaces).toEqual([])
+  })
+
+  it('shows shortcuts with Cmd on macOS', () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+    renderWelcome()
+    expect(screen.getByText('Cmd+K Cmd+O')).toBeTruthy()
   })
 })

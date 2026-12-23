@@ -288,6 +288,8 @@ Launch with `npm run dev` (Vite dev server and Electron) or `orion gui` (builds 
 
 Build installers with `npm run package:win`, `npm run package:mac` or `npm run package:linux` (output in `release/<version>/`).
 
+Pushing a `v*` tag that matches the version in `package.json` builds the installers for Windows, macOS and Linux and attaches them to the GitHub release. They are not code-signed, so Windows and macOS warn on first launch.
+
 ### Features
 
 - **Monaco Editor** — Syntax highlighting, minimap, bracket pair colorization, inline AI edit (Ctrl+I), inline AI completion (local Ollama by default, or Claude Haiku 5.5 when chosen in Settings)

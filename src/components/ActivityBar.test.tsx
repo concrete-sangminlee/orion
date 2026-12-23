@@ -23,10 +23,17 @@ describe('ActivityBar accessibility', () => {
   })
 
   it('includes the badge count in the button name', () => {
+    useFileStore.setState({ fileTree: [{ name: 'a.ts', path: '/w/a.ts', type: 'file', gitStatus: 'modified' }] as never })
+    render(<ActivityBar activeView="explorer" onViewChange={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Source Control (1)' })).toBeTruthy()
+  })
+
+  // Its results are gone once another view is shown, so a count would be stale.
+  it('has no badge for search results', () => {
     render(<ActivityBar activeView="explorer" onViewChange={vi.fn()} />)
     act(() => {
       window.dispatchEvent(new CustomEvent('orion:search-results', { detail: { count: 7 } }))
     })
-    expect(screen.getByRole('button', { name: 'Search (7)' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Search' })).toBeTruthy()
   })
 })

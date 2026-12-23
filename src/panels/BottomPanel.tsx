@@ -8,6 +8,8 @@ import { useProblemsStore } from '@/store/problems'
 import { useOutputStore } from '@/store/output'
 import { useFileStore } from '@/store/files'
 import { useToastStore } from '@/store/toast'
+import { useWorkspaceStore } from '@/store/workspace'
+import RestrictedRunDialog from '@/components/RestrictedRunDialog'
 import { ipcErrorMessage } from '@/utils/ipcResult'
 import type { TaskScript } from '@shared/ipc-contract'
 import {
@@ -202,7 +204,12 @@ interface TermInstance {
 }
 
 /** Hide this panel with display:none rather than unmounting it: unmounting kills every terminal's shell. */
-export default function BottomPanel() {
+export default function BottomPanel({ focusRequest = 0, visible = true }: {
+  /** Focus the terminal, if that is the tab shown, each time this changes to another number. */
+  focusRequest?: number
+  /** Whether the app shows the panel now. */
+  visible?: boolean
+}) {
   /* ── Panel state ────────────────────────────────────── */
   const [activeTab, setActiveTabRaw] = useState<Tab>(loadActiveTab)
   const [tabOrder, setTabOrderRaw] = useState<Tab[]>(loadTabOrder)
@@ -237,6 +244,26 @@ export default function BottomPanel() {
   const contextMenuRef = useRef<HTMLDivElement>(null)
   const [taskScripts, setTaskScripts] = useState<TaskScript[] | null>(null)
   const taskMenuRef = useRef<HTMLDivElement>(null)
+  /** A script of a restricted folder, waiting for the user to confirm it. */
+  const [pendingRun, setPendingRun] = useState<{ root: string; name: string; scripts: TaskScript[] } | null>(null)
+  const rootPath = useFileStore((s) => s.rootPath)
+
+  /* ── Terminal focus ─────────────────────────────────── */
+  // A request, not a direct call: the terminal may not be mounted yet.
+  const [terminalFocus, setTerminalFocus] = useState<{ id: string; request: number }>({ id: '', request: 0 })
+  const focusTerminal = useCallback((id: string) => {
+    setTerminalFocus(prev => ({ id, request: prev.request + 1 }))
+  }, [])
+  const shownTerminalRef = useRef<string | null>(null)
+  shownTerminalRef.current = activeTab === 'terminal' ? activeTerminal : null
+  // For the key handler below, which must stay registered before App's.
+  const switchToTerminalRef = useRef<(() => void) | null>(null)
+  switchToTerminalRef.current = visible && activeTab !== 'terminal'
+    ? () => { setActiveTab('terminal'); focusTerminal(activeTerminal) }
+    : null
+  useEffect(() => {
+    if (focusRequest && shownTerminalRef.current) focusTerminal(shownTerminalRef.current)
+  }, [focusRequest, focusTerminal])
 
   /* ── Output unread tracking ─────────────────────────── */
   const [outputUnread, setOutputUnread] = useState(0)
@@ -271,7 +298,9 @@ export default function BottomPanel() {
     setActiveTerminal(t.id)
     setActiveTab('terminal')
     setShowProfileMenu(false)
-  }, [terminals.length, setActiveTab])
+    // A task runs by itself: what is typed next is not meant for it.
+    if (!task) focusTerminal(t.id)
+  }, [terminals.length, setActiveTab, focusTerminal])
 
   const addDefaultTerminal = useCallback(() => {
     addTerminal(undefined)
@@ -319,7 +348,8 @@ export default function BottomPanel() {
     })
     setActiveTerminal(t.id)
     setActiveTab('terminal')
-  }, [terminals, activeTerminal, setActiveTab])
+    focusTerminal(t.id)
+  }, [terminals, activeTerminal, setActiveTab, focusTerminal])
 
   /* ── Terminal title tracking ─────────────────────────── */
   const handleTitleChange = useCallback((sessionId: string, title: string) => {
@@ -371,10 +401,24 @@ export default function BottomPanel() {
 
   /* ── Tasks: package.json scripts, each run in a new terminal ── */
   // A new terminal starts in the workspace folder, whatever the others cd'd to.
-  const runScript = useCallback((name: string) => {
-    setTaskScripts(null)
+  const startScript = useCallback((name: string) => {
     addTerminal(undefined, { name: `npm: ${name}`, command: `npm run ${name}` })
   }, [addTerminal])
+
+  // Every way to run a script of the folder goes through here: one the user
+  // does not trust ("Don't Trust") runs nothing without being asked again.
+  const runScript = useCallback((name: string, scripts: TaskScript[]) => {
+    setTaskScripts(null)
+    const root = useFileStore.getState().rootPath
+    if (root && useWorkspaceStore.getState().isRestricted(root)) setPendingRun({ root, name, scripts })
+    else startScript(name)
+  }, [startScript])
+
+  // Scripts listed for one folder must not run in the next one.
+  useEffect(() => {
+    setTaskScripts(null)
+    setPendingRun(null)
+  }, [rootPath])
 
   const loadScripts = useCallback(async (): Promise<TaskScript[] | null> => {
     const { addToast } = useToastStore.getState()
@@ -385,6 +429,7 @@ export default function BottomPanel() {
     }
     try {
       const scripts = (await window.api.taskListScripts(rootPath)).filter(s => SAFE_SCRIPT_NAME.test(s.name))
+      if (useFileStore.getState().rootPath !== rootPath) return null // Another folder was opened meanwhile.
       if (scripts.length === 0) {
         addToast({ type: 'info', message: 'No npm scripts found in package.json' })
         return null
@@ -399,7 +444,7 @@ export default function BottomPanel() {
   const runBuildTask = useCallback(async () => {
     const scripts = await loadScripts()
     if (!scripts) return
-    if (scripts.some(s => s.name === 'build')) runScript('build')
+    if (scripts.some(s => s.name === 'build')) runScript('build', scripts)
     else useToastStore.getState().addToast({ type: 'info', message: 'No "build" script in package.json' })
   }, [loadScripts, runScript])
 
@@ -476,10 +521,13 @@ export default function BottomPanel() {
         window.dispatchEvent(new CustomEvent('orion:new-terminal'))
         return
       }
-      // Ctrl+` = toggle/focus terminal tab
+      // Ctrl+`: from Output or Problems, show the terminal instead. Otherwise
+      // App toggles the panel, which it does only while the key is unhandled.
       if (e.ctrlKey && !e.shiftKey && e.code === 'Backquote') {
-        e.preventDefault()
-        setActiveTab('terminal')
+        if (switchToTerminalRef.current) {
+          e.preventDefault()
+          switchToTerminalRef.current()
+        } else setActiveTab('terminal')
         return
       }
       // Ctrl+Shift+M = problems
@@ -1168,6 +1216,7 @@ export default function BottomPanel() {
                           shellArgs={t.shellArgs}
                           initialCommand={t.initialCommand}
                           onTitleChange={handleTitleChange}
+                          focusRequest={terminalFocus.id === t.id ? terminalFocus.request : 0}
                         />
                       </div>
                     </div>
@@ -1222,7 +1271,7 @@ export default function BottomPanel() {
                 key={script.name}
                 role="menuitem"
                 className="bp-menu-item"
-                onClick={() => runScript(script.name)}
+                onClick={() => runScript(script.name, taskScripts)}
                 title={script.command}
                 style={{
                   display: 'flex',
@@ -1257,6 +1306,20 @@ export default function BottomPanel() {
           </div>
         )}
       </div>
+
+      {pendingRun && (
+        <RestrictedRunDialog
+          folder={pendingRun.root}
+          script={pendingRun.name}
+          scripts={pendingRun.scripts}
+          onCancel={() => setPendingRun(null)}
+          onRun={(trust) => {
+            if (trust) useWorkspaceStore.getState().setTrust(pendingRun.root, 'trusted')
+            setPendingRun(null)
+            startScript(pendingRun.name)
+          }}
+        />
+      )}
 
       {/* ── Terminal tab context menu ────────────────────── */}
       {contextMenu && (

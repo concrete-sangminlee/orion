@@ -72,9 +72,18 @@ function gitDiff(...args: string[]): string {
   );
 }
 
-/** Files git does not track yet: no `git diff` shows them. */
+/**
+ * Files and whole folders git does not track yet: no `git diff` shows them.
+ * They are only named in a note, so failing to list them must not stop the review.
+ */
 function untrackedFiles(): string[] {
-  return runGitCommand('ls-files', '--others', '--exclude-standard', '--full-name', '-z', ':/').split('\0').filter(Boolean);
+  try {
+    return runGitCommand(
+      'ls-files', '--others', '--exclude-standard', '--directory', '--no-empty-directory', '--full-name', '-z', ':/',
+    ).split('\0').filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 function getDiff(options: DiffOptions): { diff: string; description: string } {
@@ -186,7 +195,7 @@ function flushMarkdown(lines: string[]): void {
 function printUntracked(files: string[]): void {
   const names = files.slice(0, 10).join(', ') + (files.length > 10 ? `, and ${files.length - 10} more` : '');
   console.log(`  ${palette.yellow(`! Not reviewed, because git does not track ${files.length === 1 ? 'it' : 'them'} yet: ${names}`)}`);
-  console.log(`  ${palette.dim('Run `git add` on new files, then `orion diff` again.')}`);
+  console.log(`  ${palette.dim('Run `git add` on new files or folders, then `orion diff` again.')}`);
 }
 
 // ─── Command Entry Point ────────────────────────────────────────────────────

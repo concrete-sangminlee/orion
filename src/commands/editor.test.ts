@@ -150,6 +150,18 @@ describe('symbol actions from the Outline panel', () => {
     expect(lastToast()).toBe('Rename Symbol: answer is no longer on line 1')
   })
 
+  it("acts in the active file's editor, not in the pane used last (split view)", async () => {
+    const a = fakeEditor('/ws/a.ts')
+    const b = fakeEditor('/ws/b.ts')
+    useEditors(b, a)
+    const remove = provideTargetEditor(() => a as unknown as ReturnType<typeof activeCodeEditor>)
+    await runEditorActionAtSymbol('editor.action.rename', 'Rename Symbol', 'answer', 1)
+    remove()
+    expect(b.action.run).toHaveBeenCalledTimes(1)
+    expect(a.action.run).not.toHaveBeenCalled()
+    expect(a.setSelection).not.toHaveBeenCalled()
+  })
+
   it('handles the orion:peek-references and orion:rename-symbol events', async () => {
     const b = fakeEditor('/ws/b.ts')
     useEditors(b)

@@ -7,7 +7,8 @@
 import * as os from 'os';
 import { execSync } from 'child_process';
 import { fileURLToPath } from 'url';
-import { dirname } from 'path';
+import { existsSync } from 'fs';
+import { dirname, join } from 'path';
 import {
   colors,
   readConfig,
@@ -61,7 +62,9 @@ function getArch(): string {
 }
 
 function getCliPath(): string {
-  return __filename;
+  // In the built CLI this module is a chunk beside the entry file.
+  const entry = join(__dirname, 'index.mjs');
+  return existsSync(entry) ? entry : __filename;
 }
 
 async function getOllamaModels(ollamaHost: string): Promise<string[]> {

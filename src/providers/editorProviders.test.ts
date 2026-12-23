@@ -1,8 +1,9 @@
 /** @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useEditorStore } from '@/store/editor'
+import { BREADCRUMB_SYMBOL_MAX_CHARS, BREADCRUMB_SYMBOL_MAX_LINES } from '@/utils/breadcrumbSymbols'
 import { createFakeMonaco, fakeModel, FakeRange } from './__tests__/fakeMonaco'
-import { EXPLAIN_COMMAND, SHOW_REFERENCES_COMMAND, registerEditorProviders } from './editorProviders'
+import { EXPLAIN_COMMAND, SHOW_REFERENCES_COMMAND, CODE_LENS_MAX_DEFINITIONS, registerEditorProviders } from './editorProviders'
 
 const longFunction = [
   'export function run(a: number) {',
@@ -231,5 +232,22 @@ describe('CodeLens reference counts', () => {
     b.edit('class Sq implements Shape {}\n', 1)
     expect(titles()).toEqual(expect.arrayContaining(['1 implementation', '0 implementations']))
     expect(read).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('CodeLens in very large files', () => {
+  const lensesOf = (text: string) => {
+    const fake = createFakeMonaco()
+    registerEditorProviders(fake.monaco as never)
+    const model = fakeModel('/w/big.ts', text)
+    fake.addModel(model)
+    return fake.providersOf('codeLens')[0].provider.provideCodeLenses(model).lenses.length as number
+  }
+
+  it('offers none past the limits, rather than some', () => {
+    expect(lensesOf('type T = 1\n'.repeat(CODE_LENS_MAX_DEFINITIONS))).toBeGreaterThan(CODE_LENS_MAX_DEFINITIONS)
+    expect(lensesOf('type T = 1\n'.repeat(CODE_LENS_MAX_DEFINITIONS + 1))).toBe(0)
+    expect(lensesOf(`type T = 1\n${'\n'.repeat(BREADCRUMB_SYMBOL_MAX_LINES)}`)).toBe(0)
+    expect(lensesOf(`type T = 1\n//${' '.repeat(BREADCRUMB_SYMBOL_MAX_CHARS)}`)).toBe(0)
   })
 })

@@ -45,7 +45,10 @@ export class FakeTerminal {
   }
 
   loadAddon(addon: unknown) { this.addons.push(addon) }
-  open() {}
+  /** As in xterm, the keyboard goes to a hidden textarea. */
+  textarea = document.createElement('textarea')
+  open(parent: HTMLElement) { parent.appendChild(this.textarea) }
+  focus() { this.textarea.focus() }
   paste() {}
   getSelection() { return '' }
   registerLinkProvider(provider: LinkProvider) { this.linkProvider = provider; return { dispose() {} } }
@@ -55,7 +58,7 @@ export class FakeTerminal {
   onResize() { return { dispose() {} } }
   write(data: string, callback?: () => void) { this.written.push(data); callback?.() }
   writeln(data: string) { this.written.push(`${data}\n`) }
-  dispose() { this.disposed = true }
+  dispose() { this.disposed = true; this.textarea.remove() }
 
   /** Simulate the shell setting the window title (OSC 0/2). */
   emitTitle(title: string) { for (const cb of this.titleListeners) cb(title) }

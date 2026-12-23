@@ -78,6 +78,37 @@ describe('JsonTreeViewer editing', () => {
   })
 })
 
+describe('JsonTreeViewer when the file is reloaded while a value is edited', () => {
+  afterEach(() => cleanup())
+
+  const editPort = (onChange: (text: string) => void) => {
+    const view = render(<JsonTreeViewer content={'{"port":8080,"keep":1}'} onChange={onChange} />)
+    fireEvent.click(screen.getByText('8080'))
+    fireEvent.change(screen.getByDisplayValue('8080'), { target: { value: '9' } })
+    return view
+  }
+
+  it.each([
+    ['without that key', '{"keep":2,"added":true}'],
+    ['as text that is not valid for a moment', '{"port":8080,"keep":'],
+    ['with an object in its place', '{"port":{"a":1},"keep":1}'],
+  ])('drops the edit: %s', (_, reloaded) => {
+    const onChange = vi.fn()
+    const view = editPort(onChange)
+    view.rerender(<JsonTreeViewer content={reloaded} onChange={onChange} />)
+    view.unmount()
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('applies the edit to the reloaded text when the value is still there', () => {
+    const onChange = vi.fn()
+    const view = editPort(onChange)
+    view.rerender(<JsonTreeViewer content={'{"port":8080,"keep":2}'} onChange={onChange} />)
+    view.unmount()
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('{"port":9,"keep":2}')
+  })
+})
+
 describe('JsonTreeViewer large documents', () => {
   afterEach(() => cleanup())
 

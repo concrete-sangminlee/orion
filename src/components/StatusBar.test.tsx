@@ -7,6 +7,7 @@ import { useToastStore } from '@/store/toast'
 import { useAgentStore } from '@/store/agents'
 import { useProblemsStore } from '@/store/problems'
 import { useEditorStore } from '@/store/editor'
+import { useWorkspaceStore } from '@/store/workspace'
 
 const api = {
   gitStatus: vi.fn(),
@@ -175,5 +176,44 @@ describe('StatusBar keyboard access', () => {
     send('orion:target-cursor', 7)
     send('orion:cursor-position', 3)
     expect(screen.getByRole('button', { name: /^Line 7, Column 2/ })).toBeTruthy()
+  })
+})
+
+describe('StatusBar git state', () => {
+  it('keeps the last state when git status fails, but not that of another folder', async () => {
+    render(<StatusBar />)
+    await screen.findByText('main')
+    api.gitStatus.mockRejectedValue(new Error('git timed out'))
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(api.gitStatus).toHaveBeenCalledTimes(2)
+    expect(screen.getByText('main')).toBeTruthy()
+
+    await act(async () => useFileStore.setState({ rootPath: '/other' }))
+    expect(api.gitStatus).toHaveBeenLastCalledWith('/other')
+    expect(screen.queryByText('main')).toBeNull()
+  })
+})
+
+describe('StatusBar restricted folder', () => {
+  beforeEach(() => useWorkspaceStore.setState({ trustDecisions: {} }))
+
+  it('shows Restricted only after Don\'t Trust, and lets the user trust the folder', () => {
+    render(<StatusBar />)
+    expect(screen.queryByText('Restricted')).toBeNull()
+    act(() => useWorkspaceStore.getState().setTrust('/repo', 'restricted'))
+    fireEvent.click(screen.getByText('Restricted'))
+    fireEvent.click(screen.getByText('Trust This Folder'))
+    expect(useWorkspaceStore.getState().trustDecision('/repo')).toBe('trusted')
+    expect(screen.queryByText('Restricted')).toBeNull()
+  })
+})
+
+describe('StatusBar shortcuts on macOS', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('are shown with Cmd', () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+    render(<StatusBar />)
+    expect(screen.getByTitle('Toggle Chat (Cmd+L)')).toBeTruthy()
   })
 })

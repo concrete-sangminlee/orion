@@ -290,8 +290,13 @@ export function convertToCSV(data: ParsedData): string {
 }
 
 function convertToJSON(data: ParsedData): string {
+  // Excel exports formatted but empty columns too: no name and no values.
+  const kept = data.headers.map((_, i) => i)
+    .filter(i => data.headers[i].trim() !== '' || data.rows.some(row => (row[i] ?? '').trim() !== ''));
+
   // An object holds one value per name, and only the named columns.
-  const duplicate = data.headers.find((h, i) => data.headers.indexOf(h) !== i);
+  const names = kept.map(i => data.headers[i]);
+  const duplicate = names.find((h, i) => names.indexOf(h) !== i);
   if (duplicate !== undefined) {
     throw new Error(`The column name "${duplicate}" occurs more than once; JSON would keep only one of these columns. Rename the columns first.`);
   }
@@ -301,7 +306,7 @@ function convertToJSON(data: ParsedData): string {
   }
 
   // fromEntries also keeps a column named __proto__, which assignment loses.
-  const objects = data.rows.map(row => Object.fromEntries(data.headers.map((h, i) => [h, row[i] || ''])));
+  const objects = data.rows.map(row => Object.fromEntries(kept.map(i => [data.headers[i], row[i] || ''])));
   return JSON.stringify(objects, null, 2);
 }
 

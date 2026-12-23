@@ -3,6 +3,7 @@ import { anchorTargetId, headingId, resolveMarkdownLink } from '@/utils/markdown
 import { filePathToFileUrl } from '@/utils/pathSegments'
 import { escapeHtml, highlightCode } from '@/utils/highlightCode'
 import { isFenceOpening, readFencedBlock } from '@shared/markdown-fences'
+import { formatKeybinding } from '@/utils/keybindings'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -165,7 +166,8 @@ function extractToc(content: string): TocEntry[] {
   const entries: TocEntry[] = []
   // Strip frontmatter first
   const body = withLf(content).replace(/^---\n[\s\S]*?\n---\n/, '')
-  const lines = body.split('\n')
+  // A `# comment` inside a code block is not a heading.
+  const lines = replaceFencedBlocks(body, () => '').split('\n')
   for (const line of lines) {
     const m = line.match(/^(#{1,6})\s+(.+)$/)
     if (m) {
@@ -359,8 +361,23 @@ function renderPieSvg(code: string): string {
 
 // ─── Markdown Parser ─────────────────────────────────────────────────────────
 
-/** `> ` and list markers before a fence that opens on the same line. */
-const FENCE_CONTAINER = /^\s*(?:(?:>|[-*+]|\d{1,9}[.)])\s+)+/
+/** `>` (with or without a space) and list markers before a fence that opens on the same line. */
+const FENCE_CONTAINER = /^(?:\s*>\s?|\s*(?:[-*+]|\d{1,9}[.)])\s+)+/
+/** A list item's marker, and whether it is a task item. */
+const LIST_ITEM = /^(\s*(?:[-*+]|\d{1,9}\.)\s+)(\[[ x]\]\s)?/i
+
+/**
+ * Index in `out` of the list item that a fence indented by `indent` right
+ * after it belongs to, or -1. On a line of its own the block would end the
+ * list, and the next step would start a new one. Not task items: their text
+ * is styled as a whole when ticked.
+ */
+function owningItem(out: readonly string[], indent: number): number {
+  let last = out.length - 1
+  while (last >= 0 && out[last].trim() === '') last--
+  const item = last >= 0 ? LIST_ITEM.exec(out[last]) : null
+  return item && !item[2] && indent >= item[1].length ? last : -1
+}
 
 /** `source` with each fenced block swapped for what `render` returns, kept in its quote or list item. */
 function replaceFencedBlocks(source: string, render: (lang: string, code: string) => string): string {
@@ -385,7 +402,10 @@ function replaceFencedBlocks(source: string, render: (lang: string, code: string
     // In a list item the code is indented as far as the fence.
     lines[i] = ' '.repeat(prefix.length) + lines[i].slice(prefix.length)
     const block = readFencedBlock(lines, i)!
-    out.push((prefix || /^\s*/.exec(lines[i])![0]) + render(block.language, block.code))
+    const indent = /^\s*/.exec(lines[i])![0]
+    const owner = prefix ? -1 : owningItem(out, indent.length)
+    if (owner >= 0) out[owner] += ' ' + render(block.language, block.code)
+    else out.push((prefix || indent) + render(block.language, block.code))
     i = block.next
   }
   return out.join('\n')
@@ -484,8 +504,10 @@ export function parseMarkdown(content: string, options: ParseMarkdownOptions = {
   })
 
   // Blockquotes (handle nested with >>)
-  html = html.replace(/^&gt;\s?&gt;\s+(.+)$/gm, '<blockquote class="md-blockquote"><blockquote class="md-blockquote"><p>$1</p></blockquote></blockquote>')
-  html = html.replace(/^&gt;\s+(.+)$/gm, '<blockquote class="md-blockquote"><p>$1</p></blockquote>')
+  // Only spaces, not line breaks, between the markers: a bare `>` is an empty quoted line.
+  html = html.replace(/^&gt;[ \t]*$/gm, '<blockquote class="md-blockquote"></blockquote>')
+  html = html.replace(/^&gt;[ \t]?&gt;[ \t]*(.+)$/gm, '<blockquote class="md-blockquote"><blockquote class="md-blockquote"><p>$1</p></blockquote></blockquote>')
+  html = html.replace(/^&gt;[ \t]*(.+)$/gm, '<blockquote class="md-blockquote"><p>$1</p></blockquote>')
   html = html.replace(/<\/blockquote>\n<blockquote class="md-blockquote">/g, '')
 
   // Horizontal rules
@@ -508,8 +530,12 @@ export function parseMarkdown(content: string, options: ParseMarkdownOptions = {
   html = html.replace(/(<li class="md-li[^"]*">.*<\/li>\n?)+/g, '<ul class="md-ul">$&</ul>')
 
   // Ordered lists
-  html = html.replace(/^[\s]*\d+\.\s+(.+)$/gm, '<li class="md-oli">$1</li>')
-  html = html.replace(/(<li class="md-oli">.*<\/li>\n?)+/g, '<ol class="md-ol">$&</ol>')
+  html = html.replace(/^[\s]*(\d{1,9})\.\s+(.+)$/gm, '<li class="md-oli" data-n="$1">$2</li>')
+  // A list interrupted by a paragraph or an image goes on from its own number.
+  html = html.replace(/<li class="md-oli" data-n="(\d+)">.*<\/li>\n?(?:<li class="md-oli" data-n="\d+">.*<\/li>\n?)*/g, (list, first: string) => {
+    const start = Number(first) === 1 ? '' : ` start="${Number(first)}"`
+    return `<ol class="md-ol"${start}>${list.replace(/(<li class="md-oli") data-n="\d+"/g, '$1')}</ol>`
+  })
 
   // Tables with alignment support and striped rows
   const tableRegex = /^\|(.+)\|\n\|([-| :]+)\|\n((?:\|.+\|\n?)*)/gm
@@ -1129,7 +1155,7 @@ export default function MarkdownPreview({ content, style, customCSS = '', onNavi
             <button
               className={`md-toolbar-btn ${showSearch ? 'md-btn-active' : ''}`}
               onClick={() => setShowSearch(!showSearch)}
-              title="Search in preview (Ctrl+F)"
+              title={`Search in preview (${formatKeybinding('Ctrl+F')})`}
             >
               <ToolbarIcon d="M11.5 7a4.499 4.499 0 11-8.998 0A4.499 4.499 0 0111.5 7zm-.82 4.74a6 6 0 111.06-1.06l3.04 3.04a.75.75 0 11-1.06 1.06l-3.04-3.04z" />
             </button>
@@ -1146,17 +1172,17 @@ export default function MarkdownPreview({ content, style, customCSS = '', onNavi
 
           {/* Zoom controls */}
           <div className="md-zoom-controls">
-            <button className="md-toolbar-btn" onClick={zoomOut} title="Zoom out (Ctrl+-)">
+            <button className="md-toolbar-btn" onClick={zoomOut} title={`Zoom out (${formatKeybinding('Ctrl+-')})`}>
               <ToolbarIcon d="M2 7.75A.75.75 0 012.75 7h10.5a.75.75 0 010 1.5H2.75A.75.75 0 012 7.75z" />
             </button>
             <button
               className="md-zoom-label"
               onClick={zoomReset}
-              title="Reset zoom (Ctrl+0)"
+              title={`Reset zoom (${formatKeybinding('Ctrl+0')})`}
             >
               {zoom}%
             </button>
-            <button className="md-toolbar-btn" onClick={zoomIn} title="Zoom in (Ctrl+=)">
+            <button className="md-toolbar-btn" onClick={zoomIn} title={`Zoom in (${formatKeybinding('Ctrl+=')})`}>
               <ToolbarIcon d="M7.75 2a.75.75 0 01.75.75V7h4.25a.75.75 0 010 1.5H8.5v4.25a.75.75 0 01-1.5 0V8.5H2.75a.75.75 0 010-1.5H7V2.75A.75.75 0 017.75 2z" />
             </button>
           </div>

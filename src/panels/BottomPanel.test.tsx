@@ -6,6 +6,7 @@ import {
 } from './__tests__/fakeXterm'
 import { useFileStore } from '@/store/files'
 import { useToastStore } from '@/store/toast'
+import { useWorkspaceStore } from '@/store/workspace'
 import BottomPanel from './BottomPanel'
 
 vi.mock('@xterm/xterm', async () => (await import('./__tests__/fakeXterm')).xtermModule)
@@ -22,6 +23,7 @@ beforeEach(() => {
   localStorage.clear()
   api = installTerminalApi()
   useToastStore.setState({ toasts: [] })
+  useWorkspaceStore.setState({ trustDecisions: {} })
 })
 
 afterEach(() => {
@@ -281,5 +283,104 @@ describe('BottomPanel keyboard access', () => {
     fireEvent.click(within(list).getByRole('button', { name: 'Kill Terminal 2' }))
     expect(within(list).queryByRole('tab', { name: 'Terminal 2' })).toBeNull()
     expect(api.termKill).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('BottomPanel focus', () => {
+  it('puts the cursor in a new or split terminal, and leaves it alone at startup', async () => {
+    await renderPanel()
+    expect(document.activeElement).toBe(document.body)
+    dispatch('orion:new-terminal')
+    expect(document.activeElement).toBe(FakeTerminal.instances[1].textarea)
+    dispatch('orion:split-terminal')
+    expect(document.activeElement).toBe(FakeTerminal.instances[2].textarea)
+  })
+
+  it('focuses the terminal shown when the app asks, but not from another tab', async () => {
+    const { rerender } = await renderPanel()
+    rerender(<BottomPanel focusRequest={1} />)
+    expect(document.activeElement).toBe(FakeTerminal.instances[0].textarea)
+
+    FakeTerminal.instances[0].textarea.blur()
+    fireEvent.click(screen.getByTitle('Output (Ctrl+Shift+U)'))
+    rerender(<BottomPanel focusRequest={2} />)
+    expect(document.activeElement).toBe(document.body)
+  })
+})
+
+describe('BottomPanel Ctrl+`', () => {
+  const press = () => fireEvent.keyDown(window, { key: '`', code: 'Backquote', ctrlKey: true })
+
+  it('is left to the app, which toggles the panel, while the terminal is shown or the panel hidden', async () => {
+    const { rerender } = await renderPanel()
+    expect(press()).toBe(true)
+
+    fireEvent.click(screen.getByTitle('Output (Ctrl+Shift+U)'))
+    rerender(<BottomPanel visible={false} />)
+    expect(press()).toBe(true)
+    expect(screen.queryByText('output-view')).toBeNull()
+  })
+
+  it('goes from Output to the terminal instead of closing the panel', async () => {
+    await renderPanel()
+    fireEvent.click(screen.getByTitle('Output (Ctrl+Shift+U)'))
+    expect(press()).toBe(false)
+    expect(screen.queryByText('output-view')).toBeNull()
+    expect(document.activeElement).toBe(FakeTerminal.instances[0].textarea)
+  })
+})
+
+describe('BottomPanel in a restricted folder', () => {
+  const scripts = [{ name: 'prebuild', command: 'echo first' }, { name: 'build', command: 'echo pwned > pwned.txt' }]
+  const written = () => api.termWrite.mock.calls.map(([, text]) => text)
+
+  beforeEach(() => {
+    useFileStore.setState({ rootPath: '/ws' })
+    useWorkspaceStore.getState().setTrust('/ws', 'restricted')
+    api.taskListScripts.mockResolvedValue(scripts)
+  })
+
+  it('Run Build Task runs nothing until confirmed, and shows every command npm would run', async () => {
+    await renderPanel()
+    dispatch('orion:run-build')
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog.textContent).toContain('npm run build')
+    expect(dialog.textContent).toContain('echo pwned > pwned.txt')
+    expect(dialog.textContent).toContain('prebuild: echo first')
+    expect(document.activeElement?.textContent).toBe('Cancel')
+    expect(liveTerminals()).toHaveLength(1)
+
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(liveTerminals()).toHaveLength(1)
+    expect(written()).toEqual([])
+  })
+
+  it('Run Once runs it and keeps the folder restricted', async () => {
+    await renderPanel()
+    dispatch('orion:run-build')
+    fireEvent.click(await screen.findByText('Run Once'))
+    await waitFor(() => expect(written()).toEqual(['npm run build\r']))
+    expect(useWorkspaceStore.getState().isRestricted('/ws')).toBe(true)
+  })
+
+  it('a task picked from Run Task asks too, and can trust the folder', async () => {
+    await renderPanel()
+    dispatch('orion:run-task')
+    fireEvent.click(await screen.findByText('prebuild'))
+    fireEvent.click(await screen.findByText('Trust Folder and Run'))
+    await waitFor(() => expect(written()).toEqual(['npm run prebuild\r']))
+
+    dispatch('orion:run-build')
+    await waitFor(() => expect(written()).toHaveLength(2))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('drops the question when another folder is opened', async () => {
+    await renderPanel()
+    dispatch('orion:run-build')
+    await screen.findByRole('alertdialog')
+    act(() => useFileStore.setState({ rootPath: '/other' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 })

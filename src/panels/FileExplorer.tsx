@@ -54,6 +54,28 @@ function matchesNestingPattern(fileName: string, pattern: string): boolean {
   return fileName.toLowerCase() === pattern.toLowerCase()
 }
 
+/**
+ * Per folder node, its result. The store keeps the nodes of folders that did
+ * not change, so a refresh redoes only the changed ones, and the memoized rows
+ * of the others get the same node again.
+ */
+function cachedPerFolder(transform: (folder: FileNode) => FileNode): (folder: FileNode) => FileNode {
+  const cache = new WeakMap<FileNode, FileNode>()
+  return (folder) => {
+    let result = cache.get(folder)
+    if (!result) {
+      result = transform(folder)
+      cache.set(folder, result)
+    }
+    return result
+  }
+}
+
+const nestInFolder = cachedPerFolder((folder) => ({
+  ...folder,
+  children: folder.children ? applyFileNesting(folder.children) : undefined,
+}))
+
 function applyFileNesting(nodes: FileNode[]): FileNode[] {
   if (!nodes || nodes.length === 0) return nodes
 
@@ -82,23 +104,22 @@ function applyFileNesting(nodes: FileNode[]): FileNode[] {
     }
   }
 
-  // Check extension-based nesting
+  // Check extension-based nesting. Looked up by name: comparing every pair of
+  // files took over a second in a folder with thousands of them.
+  const indexByName = new Map(files.map((file, i) => [file.name, i]))
   for (const file of files) {
     if (nested.has(file.name)) continue
     const baseName = file.name
     for (const [ext, nestedExts] of Object.entries(EXTENSION_NESTING)) {
       if (baseName.endsWith(ext) && !nestedExts.some(ne => baseName.endsWith(ne))) {
         const stem = baseName.slice(0, -ext.length)
-        const children: FileNode[] = []
-        for (const other of files) {
-          if (other.name === file.name || nested.has(other.name)) continue
-          for (const nestedExt of nestedExts) {
-            if (other.name === stem + nestedExt) {
-              children.push(other)
-              nested.add(other.name)
-            }
-          }
-        }
+        const children = nestedExts
+          .filter((nestedExt) => !nested.has(stem + nestedExt))
+          .map((nestedExt) => indexByName.get(stem + nestedExt))
+          .filter((i) => i !== undefined)
+          .sort((a, b) => a - b)
+          .map((i) => files[i])
+        for (const child of children) nested.add(child.name)
         if (children.length > 0) {
           const existing = parentMap.get(file.name) || []
           parentMap.set(file.name, [...existing, ...children])
@@ -108,10 +129,7 @@ function applyFileNesting(nodes: FileNode[]): FileNode[] {
   }
 
   // Build result: directories first (recursively nested), then files
-  const result: FileNode[] = dirs.map(d => ({
-    ...d,
-    children: d.children ? applyFileNesting(d.children) : undefined,
-  }))
+  const result: FileNode[] = dirs.map(nestInFolder)
 
   for (const file of files) {
     if (nested.has(file.name)) continue
@@ -716,6 +734,7 @@ function FileTreeNodeRow({
   onFolderDragOver,
   onFolderDragLeave,
   onRequestRename,
+  onToggleDir,
   filter = null,
 }: {
   node: FileNode
@@ -728,12 +747,13 @@ function FileTreeNodeRow({
   onFolderDragOver?: (e: React.DragEvent, folderPath: string) => void
   onFolderDragLeave?: (e: React.DragEvent) => void
   onRequestRename?: (node: FileNode) => void
+  onToggleDir: (path: string) => void
   filter?: TreeFilter | null
 }) {
-  const expandedDirs = useFileStore((s) => s.expandedDirs)
-  const toggleExpandedDir = useFileStore((s) => s.toggleDir)
+  // Booleans, so opening a folder or a file doesn't re-render every row.
+  const isExpandedDir = useFileStore((s) => s.expandedDirs.has(node.path))
+  const isActive = useEditorStore((s) => s.activeFilePath === node.path)
   const openFile = useEditorStore((s) => s.openFile)
-  const activeFilePath = useEditorStore((s) => s.activeFilePath)
   // A primitive, so typing in an open file doesn't re-render this row.
   const modifiedFlags = useEditorStore((s) => {
     const f = s.openFiles.find((o) => o.path === node.path)
@@ -745,15 +765,7 @@ function FileTreeNodeRow({
   const [nestedExpanded, setNestedExpanded] = useState(false)
   const rowRef = useRef<HTMLDivElement>(null)
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  // Opening or closing a folder while filtering is for that filter only: which
-  // folders are open without it stays as it was.
-  const [toggledInFilter, setToggledInFilter] = useState<TreeFilter | null>(null)
-  const isExpanded = filter ? filter.expand !== (toggledInFilter === filter) : expandedDirs.has(node.path)
-  const toggleDir = (path: string) => {
-    if (filter) setToggledInFilter(toggledInFilter === filter ? null : filter)
-    else toggleExpandedDir(path)
-  }
-  const isActive = activeFilePath === node.path
+  const isExpanded = filter ? isOpenInFilter(filter, node.path) : isExpandedDir
   const isDir = node.type === 'directory'
   const isNestedParent = !!(node as any)._isNestedParent
   const nestedCount = (node as any)._nestedCount as number | undefined
@@ -791,7 +803,7 @@ function FileTreeNodeRow({
 
   const handleClick = () => {
     if (isDir) {
-      toggleDir(node.path)
+      onToggleDir(node.path)
       return
     }
     // Delay single-click to distinguish from double-click
@@ -820,20 +832,20 @@ function FileTreeNodeRow({
       case 'Enter':
       case ' ':
         done()
-        if (isDir) toggleDir(node.path)
+        if (isDir) onToggleDir(node.path)
         else openFileInEditor(true)
         return
       case 'ArrowRight':
         done()
         if (canExpand && !expanded) {
-          if (isDir) toggleDir(node.path)
+          if (isDir) onToggleDir(node.path)
           else setNestedExpanded(true)
         }
         return
       case 'ArrowLeft':
         done()
         if (canExpand && expanded) {
-          if (isDir) toggleDir(node.path)
+          if (isDir) onToggleDir(node.path)
           else setNestedExpanded(false)
         }
         return
@@ -924,6 +936,7 @@ function FileTreeNodeRow({
             onFolderDragOver={onFolderDragOver}
             onFolderDragLeave={onFolderDragLeave}
             onRequestRename={onRequestRename}
+            onToggleDir={onToggleDir}
             filter={filter}
           />
         ))}
@@ -1160,6 +1173,7 @@ function FileTreeNodeRow({
           onFolderDragOver={onFolderDragOver}
           onFolderDragLeave={onFolderDragLeave}
           onRequestRename={onRequestRename}
+          onToggleDir={onToggleDir}
           filter={filter}
         />
       ))}
@@ -1178,6 +1192,7 @@ function FileTreeNodeRow({
           onFolderDragOver={onFolderDragOver}
           onFolderDragLeave={onFolderDragLeave}
           onRequestRename={onRequestRename}
+          onToggleDir={onToggleDir}
           filter={filter}
         />
       ))}
@@ -1220,38 +1235,31 @@ function openTabAtOrUnder(newPath: string, oldPath: string): string | null {
  * e.g. src > components (when src only has components) becomes "src/components".
  */
 function compactFolders(nodes: FileNode[]): FileNode[] {
-  return nodes.map((node) => {
-    if (node.type !== 'directory' || !node.children) return node
-
-    let current = node
-    const segments = [current.name]
-
-    // Walk down while the current dir has exactly one child and that child is also a directory
-    while (
-      current.children &&
-      current.children.length === 1 &&
-      current.children[0].type === 'directory'
-    ) {
-      current = current.children[0]
-      segments.push(current.name)
-    }
-
-    if (segments.length > 1) {
-      // Merge: create a single node with combined name, using the deepest node's children/path
-      return {
-        ...current,
-        name: segments.join('/'),
-        // Keep the deepest node's path so expanding/clicking still works correctly
-        children: current.children ? compactFolders(current.children) : undefined,
-      }
-    }
-
-    return {
-      ...node,
-      children: compactFolders(node.children),
-    }
-  })
+  return nodes.map((node) => node.type === 'directory' && node.children ? compactFolder(node) : node)
 }
+
+const compactFolder = cachedPerFolder((node) => {
+  let current = node
+  const segments = [current.name]
+
+  // Walk down while the current dir has exactly one child and that child is also a directory
+  while (
+    current.children &&
+    current.children.length === 1 &&
+    current.children[0].type === 'directory'
+  ) {
+    current = current.children[0]
+    segments.push(current.name)
+  }
+
+  // A chain becomes one node with the combined name. It keeps the deepest
+  // node's path, so expanding/clicking still works correctly.
+  return {
+    ...current,
+    name: segments.join('/'),
+    children: current.children ? compactFolders(current.children) : undefined,
+  }
+})
 
 /* ── Search/filter tree helper ─────────────────────────── */
 
@@ -1307,8 +1315,23 @@ const gitBadgeColors: Record<string, string> = {
 
 /** An active filter; the tree then holds only its matches and their folders. */
 interface TreeFilter {
+  query: string
+  /** The workspace folder being filtered. */
+  root: string
   /** Folders start open, so that the matches are visible. */
   expand: boolean
+  /** Folders that are not as they started. For this filter only: which ones are open without it stays as it was. */
+  toggled: ReadonlySet<string>
+}
+
+function isOpenInFilter(filter: TreeFilter, path: string): boolean {
+  return filter.expand !== filter.toggled.has(path)
+}
+
+function toggleInFilter(filter: TreeFilter, path: string): TreeFilter {
+  const toggled = new Set(filter.toggled)
+  if (!toggled.delete(path)) toggled.add(path)
+  return { ...filter, toggled }
 }
 
 /** With more matches than this (one letter in a large project), folders start closed: every row is a DOM node. */
@@ -1354,11 +1377,23 @@ export default function FileExplorer() {
     [filteredTree, searchQuery],
   )
 
-  const isFiltering = searchQuery.trim() !== ''
-  const treeFilter = useMemo<TreeFilter | null>(
-    () => isFiltering ? { expand: countFiles(searchFilteredTree) <= MAX_EXPANDED_MATCHES } : null,
-    [isFiltering, searchFilteredTree],
-  )
+  const filterQuery = searchQuery.trim()
+  const isFiltering = filterQuery !== ''
+  // Starts over with another query or workspace folder, not when files come and
+  // go: a refresh must not reopen what was closed. The folder is taken from the
+  // tree itself, which arrives later than rootPath.
+  const [treeFilter, setTreeFilter] = useState<TreeFilter | null>(null)
+  const treeRoot = fileTree[0]?.path.replace(/[\\/][^\\/]+$/, '') ?? ''
+  if (!isFiltering) {
+    if (treeFilter) setTreeFilter(null)
+  } else if (searchFilteredTree.length > 0 && (treeFilter?.query !== filterQuery || treeFilter.root !== treeRoot)) {
+    setTreeFilter({
+      query: filterQuery,
+      root: treeRoot,
+      expand: countFiles(searchFilteredTree) <= MAX_EXPANDED_MATCHES,
+      toggled: new Set(),
+    })
+  }
   const displayTree = useMemo(() => {
     // Every match gets a row of its own while filtering.
     if (isFiltering) return searchFilteredTree
@@ -1413,6 +1448,7 @@ export default function FileExplorer() {
         const tree = await window.api.openWorkspace(path)
         if (!tree) return // A folder opened after this one is already shown.
         setRootPath(path)
+        useWorkspaceStore.getState().rememberWorkspace(path)
         // Load workspace settings for the opened folder
         await useWorkspaceStore.getState().loadWorkspaceSettings(path)
         setFileTree(tree)
@@ -1433,9 +1469,15 @@ export default function FileExplorer() {
     }
   }, [rootPath, setFileTree, addToast])
 
+  const handleToggleDir = useCallback((path: string) => {
+    if (isFiltering) setTreeFilter((filter) => filter && toggleInFilter(filter, path))
+    else toggleDir(path)
+  }, [isFiltering, toggleDir])
+
   const handleCollapseAll = useCallback(() => {
-    useFileStore.setState({ expandedDirs: new Set() })
-  }, [])
+    if (isFiltering) setTreeFilter((filter) => filter && { ...filter, expand: false, toggled: new Set() })
+    else useFileStore.setState({ expandedDirs: new Set() })
+  }, [isFiltering])
 
   /* ── Toolbar new file / new folder at root ────────────── */
 
@@ -1475,13 +1517,17 @@ export default function FileExplorer() {
 
   /* ── Context menu actions ────────────────────────────── */
 
+  const isDirOpen = useCallback((path: string) =>
+    isFiltering && treeFilter ? isOpenInFilter(treeFilter, path) : expandedDirs.has(path),
+  [isFiltering, treeFilter, expandedDirs])
+
   const handleNewFile = useCallback(() => {
     if (!ctxMenu) return
     const node = ctxMenu.node
     const parentPath = node && node.type === 'directory' ? node.path : (node ? node.path.replace(/[\\/][^\\/]+$/, '') : rootPath!)
     /* Ensure the directory is expanded so the inline input is visible */
-    if (node && node.type === 'directory' && !expandedDirs.has(node.path)) {
-      toggleDir(node.path)
+    if (node && node.type === 'directory' && !isDirOpen(node.path)) {
+      handleToggleDir(node.path)
     }
     setInlineInput({
       mode: 'new-file',
@@ -1489,14 +1535,14 @@ export default function FileExplorer() {
       depth: 0,
     })
     closeContextMenu()
-  }, [ctxMenu, expandedDirs, toggleDir, closeContextMenu, rootPath])
+  }, [ctxMenu, isDirOpen, handleToggleDir, closeContextMenu, rootPath])
 
   const handleNewFolder = useCallback(() => {
     if (!ctxMenu) return
     const node = ctxMenu.node
     const parentPath = node && node.type === 'directory' ? node.path : (node ? node.path.replace(/[\\/][^\\/]+$/, '') : rootPath!)
-    if (node && node.type === 'directory' && !expandedDirs.has(node.path)) {
-      toggleDir(node.path)
+    if (node && node.type === 'directory' && !isDirOpen(node.path)) {
+      handleToggleDir(node.path)
     }
     setInlineInput({
       mode: 'new-folder',
@@ -1504,7 +1550,7 @@ export default function FileExplorer() {
       depth: 0,
     })
     closeContextMenu()
-  }, [ctxMenu, expandedDirs, toggleDir, closeContextMenu, rootPath])
+  }, [ctxMenu, isDirOpen, handleToggleDir, closeContextMenu, rootPath])
 
   const handleRename = useCallback(() => {
     if (!ctxMenu || !ctxMenu.node) return
@@ -1964,8 +2010,8 @@ export default function FileExplorer() {
           borderBottom: '1px solid var(--border)',
         }}
       >
-        <span>{rootPath ? folderName.toUpperCase() : 'EXPLORER'}</span>
-        <div className="ml-auto flex items-center gap-0.5 explorer-header-actions">
+        <span className="truncate">{rootPath ? folderName.toUpperCase() : 'EXPLORER'}</span>
+        <div className="ml-auto shrink-0 flex items-center gap-0.5 explorer-header-actions">
           <HeaderButton
             Icon={FilePlus}
             title="New File"
@@ -2249,7 +2295,7 @@ export default function FileExplorer() {
 
         {!rootPath && displayTree.length === 0 ? (
           <EmptyExplorer onOpenFolder={handleOpenFolder} />
-        ) : displayTree.length === 0 && searchQuery.trim() ? (
+        ) : displayTree.length === 0 && isFiltering && !showRootInlineInput ? (
           <div
             className="flex flex-col items-center justify-center gap-2"
             style={{ padding: '24px 16px', color: 'var(--text-muted)', fontSize: 12, textAlign: 'center' }}
@@ -2283,6 +2329,7 @@ export default function FileExplorer() {
                   onFolderDragOver={handleFolderDragOver}
                   onFolderDragLeave={handleFolderDragLeave}
                   onRequestRename={handleRequestRename}
+                  onToggleDir={handleToggleDir}
                   filter={treeFilter}
                 />
               ))}

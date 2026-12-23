@@ -144,13 +144,16 @@ function generateSessionId(): string {
 }
 
 /**
- * The last code block (``` ... ```) of a reply. Fences count only at the start
- * of a line: code may hold ``` itself (a JSDoc example).
+ * The last code block (``` ... ```) of a reply. Fences count only alone on a
+ * line, and a block ends at a fence with the indent it started with: code may
+ * hold ``` itself (a JSDoc example), and a block in a list item is indented.
  */
 export function lastCodeBlock(reply: string): string | null {
-  const codeBlockRegex = /^```[^\n`]*\n([\s\S]*?)^```[ \t]*\r?$/gm;
-  const matches = [...reply.matchAll(codeBlockRegex)];
-  return matches.length > 0 ? matches[matches.length - 1][1] : null;
+  const codeBlockRegex = /^([ \t]*)```[^\n`]*\n([\s\S]*?)^\1```[ \t]*\r?$/gm;
+  const last = [...reply.matchAll(codeBlockRegex)].pop();
+  if (!last) return null;
+  const [, indent, code] = last;
+  return code.split('\n').map(line => (line.startsWith(indent) ? line.slice(indent.length) : line)).join('\n');
 }
 
 export async function chatCommand(): Promise<void> {

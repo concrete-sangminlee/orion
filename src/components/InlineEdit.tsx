@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { Sparkles, X, Loader2, Check, ChevronRight, Bug, Type, Zap, FileText, Minimize2 } from 'lucide-react'
+import { formatKeybinding } from '@/utils/keybindings'
 
 // ── Types ──────────────────────────────────────────────────
 
@@ -1090,7 +1091,7 @@ export default function InlineEdit({
                   <kbd style={kbdStyle}>Esc</kbd> reject
                 </span>
                 <span style={{ fontSize: 10, color: 'var(--inline-edit-text-muted, rgba(255,255,255,0.25))', display: 'flex', alignItems: 'center', gap: 3 }}>
-                  <kbd style={kbdStyle}>Ctrl+Enter</kbd> accept
+                  <kbd style={kbdStyle}>{formatKeybinding('Ctrl+Enter')}</kbd> accept
                 </span>
               </div>
 

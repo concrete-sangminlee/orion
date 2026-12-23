@@ -7,6 +7,7 @@ import { saveAndCloseRequested } from '@/utils/closeGuard'
 import { workspaceRelativePath } from '@/utils/relativePath'
 import { useFileStore } from '@/store/files'
 import { revealInExplorer } from '@/utils/revealInExplorer'
+import { formatKeybinding } from '@/utils/keybindings'
 
 // ─── CSS Variables & Keyframes (injected once) ─────────────────────────────
 
@@ -450,7 +451,7 @@ function TabContextMenu({
             <span style={{ flex: 1 }}>{item.label}</span>
             {item.shortcut && (
               <span style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 16 }}>
-                {item.shortcut}
+                {formatKeybinding(item.shortcut)}
               </span>
             )}
           </button>
