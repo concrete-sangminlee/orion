@@ -12,7 +12,7 @@ import { checkoutTargetFor, type CheckoutTarget } from '@/commands/gitCheckout'
 import { startVisiblePoll } from '@/utils/visiblePoll'
 import { ChangeRow } from './sourceControl/ChangeRow'
 import { CommitBox, createCommitDraft } from './sourceControl/CommitBox'
-import { dirName, fileName, inlineDiffKey, sameFiles, type GitFile } from './sourceControl/files'
+import { dirName, fileName, inlineDiffKey, sameFiles, type GitFile, ROWS_PER_PAGE } from './sourceControl/files'
 import { inlineDiffMessage, parseInlineDiff, type InlineDiffContent } from './sourceControl/inlineDiff'
 
 function checkoutTitle(branch: GitBranchInfo, target: CheckoutTarget): string | undefined {
@@ -59,8 +59,6 @@ interface GitTag {
   isAnnotated?: boolean
 }
 
-/** Rows shown per list, and added by each click on "Show more". */
-const ROWS_PER_PAGE = 500
 
 const sameStashes = (a: StashEntry[], b: StashEntry[]): boolean =>
   a.length === b.length && a.every((s, i) => s.index === b[i].index && s.hash === b[i].hash && s.message === b[i].message)

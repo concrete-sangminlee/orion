@@ -12,9 +12,10 @@ import SourceControlPanel from './SourceControlPanel'
 import { fileName } from './sourceControl/files'
 
 // Each row calls fileName once per render: counts the rows that re-render.
+// Pages of 20, because rendering hundreds of rows here takes seconds on CI.
 vi.mock('./sourceControl/files', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./sourceControl/files')>()
-  return { ...actual, fileName: vi.fn(actual.fileName) }
+  return { ...actual, ROWS_PER_PAGE: 20, fileName: vi.fn(actual.fileName) }
 })
 
 let status: GitStatusResult
@@ -420,25 +421,25 @@ describe('many changed files', () => {
   const poll = () => act(async () => { window.dispatchEvent(new Event('focus')) })
   const rowRenders = vi.mocked(fileName)
 
-  it('shows 500 rows at a time, while counts and Stage All cover them all', async () => {
-    status = statusWith({ unstaged: files(1200) })
+  it('shows one page of rows at a time, while counts and Stage All cover them all', async () => {
+    status = statusWith({ unstaged: files(50) })
     await renderPanel()
-    expect(rows()).toBe(500)
-    expect(screen.getAllByText('1200').length).toBeGreaterThan(0)
+    expect(rows()).toBe(20)
+    expect(screen.getAllByText('50').length).toBeGreaterThan(0)
     await act(async () => { fireEvent.click(screen.getByTitle('Stage All')) })
     expect(api.gitStageAll).toHaveBeenCalledWith('/w')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Show more (700 not shown)' }))
-    expect(rows()).toBe(1000)
-    fireEvent.click(screen.getByRole('button', { name: 'Show more (200 not shown)' }))
-    expect(rows()).toBe(1200)
+    fireEvent.click(screen.getByText('Show more (30 not shown)'))
+    expect(rows()).toBe(40)
+    fireEvent.click(screen.getByText('Show more (10 not shown)'))
+    expect(rows()).toBe(50)
     expect(screen.queryByText(/Show more/)).toBeNull()
   })
 
   it('caps the staged list too', async () => {
-    status = statusWith({ staged: files(501) })
+    status = statusWith({ staged: files(21) })
     await renderPanel()
-    expect(screen.getAllByTitle('Unstage')).toHaveLength(500)
+    expect(screen.getAllByTitle('Unstage')).toHaveLength(20)
     expect(screen.getByText('Show more (1 not shown)')).toBeTruthy()
   })
 
@@ -446,7 +447,7 @@ describe('many changed files', () => {
     status = statusWith({ unstaged: [{ path: 'z.ts', state: 'modified' }] })
     await renderPanel()
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select z.ts' }))
-    status = statusWith({ unstaged: [...files(600)!, { path: 'z.ts', state: 'modified' }] })
+    status = statusWith({ unstaged: [...files(30)!, { path: 'z.ts', state: 'modified' }] })
     await poll()
     expect(screen.queryByTitle('z.ts')).toBeNull()
     await act(async () => { fireEvent.click(screen.getByTitle('Stage 1 selected')) })

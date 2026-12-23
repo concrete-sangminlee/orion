@@ -204,11 +204,15 @@ describe('searchWorkspace', () => {
   })
 
   it('limits the time of each file, not of the whole search', async () => {
-    // Each takes some 10 to 100 ms, together more than the limit.
-    for (let i = 0; i < 60; i++) await fs.writeFile(path.join(dir, `${i}.txt`), `${'a'.repeat(23)}!`)
-    const result = await searchWorkspace(options(/^(a+)+$/), new AbortController().signal, 1000)
+    for (let i = 0; i < 60; i++) await fs.writeFile(path.join(dir, `${i}.txt`), `${'a'.repeat(21)}!`)
+    // How long a file takes depends on the machine (and the first match is
+    // several times slower), so the limit is set from the time all of them take.
+    const start = performance.now()
+    await searchWorkspace(options(/^(a+)+$/), new AbortController().signal, 600_000)
+    const limit = (performance.now() - start) / 2
+    const result = await searchWorkspace(options(/^(a+)+$/), new AbortController().signal, limit)
     expect(result).toEqual({ matches: [], truncated: false })
-  }, 30_000)
+  }, 60_000)
 
   it('returns what it found before it was aborted', async () => {
     await fs.writeFile(path.join(dir, '1.txt'), 'aaa')

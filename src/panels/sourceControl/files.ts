@@ -27,6 +27,9 @@ export const STATUS_LABELS: Record<GitFile['state'], string> = {
   renamed: 'R',
 }
 
+/** Rows shown per list, and added by each click on "Show more". */
+export const ROWS_PER_PAGE = 500
+
 export const fileName = (filePath: string) => {
   const parts = filePath.split('/')
   return parts[parts.length - 1]
