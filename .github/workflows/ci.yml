@@ -38,6 +38,14 @@ jobs:
       - run: npm audit --omit=dev --audit-level=moderate
       - run: node scripts/audit-gate.mjs
       - run: npm run typecheck
+      # As on macOS, where /var is a link to /private/var: pull requests do not
+      # run there, and tests that compared such paths broke only after merging.
+      - name: Put the temporary folder behind a link
+        if: runner.os == 'Linux'
+        run: |
+          mkdir "$RUNNER_TEMP/real-tmp"
+          ln -s real-tmp "$RUNNER_TEMP/tmp"
+          echo "TMPDIR=$RUNNER_TEMP/tmp" >> "$GITHUB_ENV"
       - run: npm test -- --run
       - run: npm run build
 

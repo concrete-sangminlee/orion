@@ -148,7 +148,8 @@ describe('backup', () => {
 
       const filtered = listBackups(f1);
       expect(filtered.length).toBe(1);
-      expect(filtered[0].original).toBe(path.resolve(f1));
+      // On macOS the temporary folder is behind a link, and backups name the real path.
+      expect(fs.realpathSync(filtered[0].original)).toBe(fs.realpathSync(f1));
     });
   });
 
