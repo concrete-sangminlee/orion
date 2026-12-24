@@ -1,7 +1,8 @@
 /** @vitest-environment jsdom */
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import MarkdownPreview, { generateExportHtml, markdownPreviewStyles, parseMarkdown } from './MarkdownPreview'
+import MarkdownPreview, { generateExportHtml, markdownPreviewStyles } from './MarkdownPreview'
+import { parseMarkdown } from '@/utils/markdownHtml'
 
 afterEach(cleanup)
 
@@ -228,7 +229,7 @@ describe('numbered lists', () => {
 
 describe('table of contents', () => {
   it('leaves out lines of code blocks that start with #', () => {
-    const { container } = render(<MarkdownPreview content={'# Title\n\n```bash\n# install deps\n```\n\n- ```sh\n  x\n# in a list\n  ```\n\n## Real'} />)
+    const { container } = render(<MarkdownPreview content={'# Title\n\n```bash\n# install deps\n```\n\n- ```sh\n  x\n  # in a list\n  ```\n\n## Real'} />)
     fireEvent.click(container.querySelector('[title="Table of Contents"]')!)
     expect(Array.from(container.querySelectorAll('.md-toc-text')).map((el) => el.textContent)).toEqual(['Title', 'Real'])
   })
@@ -238,7 +239,7 @@ describe('lists', () => {
   /** The lists and blocks of `markdown` in short: `ol2[...]` is an ordered list starting at 2. */
   const outline = (markdown: string) => {
     const walk = (node: Node): string => {
-      if (node.nodeType === Node.TEXT_NODE) return (node.textContent ?? '').trim()
+      if (node.nodeType === Node.TEXT_NODE) return (node.textContent ?? '').trim().replace(/\s+/g, ' ')
       const el = node as HTMLElement
       if (el.matches('.md-code-wrapper')) return '<code>'
       if (el.matches('table')) return '<table>'
@@ -261,7 +262,7 @@ describe('lists', () => {
     ['a table', `- a\n${indented(2)}\n| h | i |\n|---|---|\n| 1 | 2 |`, 'ul[(a <code>)] <table>'],
     ['a paragraph', `- a\n${indented(2)}\ntext`, 'ul[(a <code>)] <p>text'],
     ['a heading', `1. a\n${indented(3)}\n## H`, 'ol[(a <code>)] <h2>H'],
-    ['a paragraph after a list without code', '- a\ntext', 'ul[(a)] <p>text'],
+    ['a line that goes on with the item', '- a\ntext', 'ul[(a text)]'],
   ])('keeps what follows the code of an item: %s', (_, markdown, expected) => {
     expect(outline(markdown)).toBe(expected)
   })
@@ -271,25 +272,25 @@ describe('lists', () => {
     ['numbers, each list counting for itself', '1. a\n   1. x\n   2. y\n2. b', 'ol[(a ol[(x) (y)]) (b)]'],
     ['tabs', '- a\n\t- b\n- c', 'ul[(a ul[(b)]) (c)]'],
     ['tasks', '- [ ] a\n  - [x] b\n- [x] c', 'ul[([ ] a ul[([x] b)]) ([x] c)]'],
-    ['an outer item that comes later', '    - a\n1. b', 'ul[(a)] ol[(b)]'],
+    ['an outer item that comes later', '  - a\n1. b', 'ul[(a)] ol[(b)]'],
     ['a different kind at the same level', '- a\n1. b\n- c', 'ul[(a)] ol[(b)] ul[(c)]'],
-    ['blank lines between items', '1. a\n\n2. b\n\n\n3. c', 'ol[(a) (b) (c)]'],
+    ['blank lines between items', '1. a\n\n2. b\n\n\n3. c', 'ol[(<p>a) (<p>b) (<p>c)]'],
   ])('nests %s', (_, markdown, expected) => {
     expect(outline(markdown)).toBe(expected)
   })
 
   it('counts on where every item is written 1., and starts again after a paragraph of its own', () => {
     expect(outline('1. a\n\n   more\n\n1. b\n\n   - x\n\n   more\n\n1. c\n\ntext\n\n1. d'))
-      .toBe('ol[(a)] <p>more ol2[(b ul[(x)])] <p>more ol3[(c)] <p>text ol[(d)]')
+      .toBe('ol[(<p>a <p>more) (<p>b ul[(x)] <p>more) (<p>c)] <p>text ol[(d)]')
   })
 
   it.each([
-    ['a paragraph and sub-steps', '1. a\n\n   Do this:\n\n   1. x\n   2. y\n\n2. b\n3. c', 'ol[(a)] <p>Do this: ol[(x) (y)] ol2[(b) (c)]'],
-    ['the same, every item written 1.', '1. a\n\n   Do this:\n\n   1. x\n   1. y\n\n1. b', 'ol[(a)] <p>Do this: ol[(x) (y)] ol2[(b)]'],
-    ['a sub-step with a paragraph', '1. a\n   1. x\n\n      more\n\n   2. y\n2. b', 'ol[(a ol[(x)])] <p>more ol2[(y)] ol2[(b)]'],
-    ['such a sub-step, every item written 1.', '1. a\n   1. x\n\n      more\n\n   1. y\n1. b', 'ol[(a ol[(x)])] <p>more ol2[(y)] ol2[(b)]'],
-    ['two lists of sub-steps', '1. a\n   1. x\n   2. y\n\n   Then:\n\n   1. z\n2. b', 'ol[(a ol[(x) (y)])] <p>Then: ol[(z)] ol2[(b)]'],
-    ['bullets under a paragraph', '- a\n\n  more\n\n  - x\n\n- b', 'ul[(a)] <p>more ul[(x)] ul[(b)]'],
+    ['a paragraph and sub-steps', '1. a\n\n   Do this:\n\n   1. x\n   2. y\n\n2. b\n3. c', 'ol[(<p>a <p>Do this: ol[(x) (y)]) (<p>b) (<p>c)]'],
+    ['the same, every item written 1.', '1. a\n\n   Do this:\n\n   1. x\n   1. y\n\n1. b', 'ol[(<p>a <p>Do this: ol[(x) (y)]) (<p>b)]'],
+    ['a sub-step with a paragraph', '1. a\n   1. x\n\n      more\n\n   2. y\n2. b', 'ol[(a ol[(<p>x <p>more) (<p>y)]) (b)]'],
+    ['such a sub-step, every item written 1.', '1. a\n   1. x\n\n      more\n\n   1. y\n1. b', 'ol[(a ol[(<p>x <p>more) (<p>y)]) (b)]'],
+    ['two lists of sub-steps', '1. a\n   1. x\n   2. y\n\n   Then:\n\n   1. z\n2. b', 'ol[(<p>a ol[(x) (y)] <p>Then: ol[(z)]) (<p>b)]'],
+    ['bullets under a paragraph', '- a\n\n  more\n\n  - x\n\n- b', 'ul[(<p>a <p>more ul[(x)]) (<p>b)]'],
   ])('keeps the outer numbers after %s', (_, markdown, expected) => {
     expect(outline(markdown)).toBe(expected)
   })

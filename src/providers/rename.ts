@@ -23,8 +23,8 @@ import {
   EMBEDDED_CODE_EXTENSIONS, exportsName, exportsSeparately, FileIndex, importedModules, isCodeFile, mayExport, mentions, modulesNaming,
   modulesRequiredFor, parseImportAliases, reexportedModules, resolveImport, type ImportAliases,
 } from './projectFiles'
-import { isParameterProperty, newNameProblem, quotedAt } from './renameName'
-import { findRenameSpans } from './renameSpans'
+import { isIdentifier, isParameterProperty, newNameProblem, quotedAt } from './renameName'
+import { findRenameSpans, type RenameLocation } from './renameSpans'
 
 type Model = MonacoEditor.ITextModel
 
@@ -44,6 +44,8 @@ interface HeldFile {
   language: string
   model: Model
 }
+
+const OUTDATED = 'another folder was opened meanwhile. Try again.'
 
 /** Files with a temporary model. */
 const held = new Map<string, HeldFile>()
@@ -68,6 +70,20 @@ interface Definition { kind: string; isLocal?: boolean }
 const MEMBER_KINDS = new Set(['property', 'method', 'getter', 'setter', 'accessor', 'constructor', 'enum member', 'index', 'call', 'construct', 'alias', 'JSX attribute'])
 
 const nameOf = (path: string) => path.split(/[\\/]/).pop() || path
+/** The first few file names, and how many more there are. */
+const listNames = (paths: string[]) => paths.slice(0, 3).map(nameOf).join(', ') + (paths.length > 3 ? ` and ${paths.length - 3} more` : '')
+const placeKey = (uri: string, start: number) => `${start}:${uri}`
+/** Where each renamed place starts once all of them are written, by its place before. */
+function placesAfter(spans: readonly RenameLocation[], newName: string): Map<string, number> {
+  const places = new Map<string, number>()
+  const shift = new Map<string, number>()
+  for (const { fileName, textSpan, prefixText = '', suffixText = '' } of [...spans].sort((a, b) => a.textSpan.start - b.textSpan.start)) {
+    const moved = shift.get(fileName) ?? 0
+    places.set(placeKey(fileName, textSpan.start), textSpan.start + moved + prefixText.length)
+    shift.set(fileName, moved + prefixText.length + newName.length + suffixText.length - textSpan.length)
+  }
+  return places
+}
 const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
 
 const registered = new WeakSet<object>()
@@ -106,11 +122,21 @@ async function renameSymbol(
     const offset = model.getOffsetAt(position)
     refreshBackgroundModels(monaco)
     let worker = await syncedWorker(ts, monaco, model)
-    const info = await worker.getRenameInfo(uri, offset, { allowRenameOfImportPath: false }) as RenameInfo
+    const askInfo = async () => await worker.getRenameInfo(uri, offset, { allowRenameOfImportPath: false }) as RenameInfo
+    let info = await askInfo()
     if (token.isCancellationRequested) return undefined
+    const word = model.getWordAtPosition(position)?.word
+    if (!info.canRename && word && isIdentifier(word) && !(await worker.getDefinitionAtPosition(uri, offset))?.length) {
+      // `new C().x` with C in a file that is not open: declared there, or in one that file imports.
+      setImportAliases(ts, aliasUris(monaco, await loader.load(word)))
+      if (token.isCancellationRequested) return undefined
+      if (loader.isOutdated()) return reject(OUTDATED)
+      worker = await syncedWorker(ts, monaco, model)
+      info = await askInfo()
+    }
     if (!info.canRename) return reject(info.localizedErrorMessage ?? 'this element cannot be renamed')
     if (info.fileToRename !== undefined) return reject('files are renamed in the explorer')
-    const oldName = info.displayName || model.getWordAtPosition(position)?.word || ''
+    const oldName = info.displayName || word || ''
 
     // The rename box leaves out the # of a private member.
     const written = typedName.trim()
@@ -125,14 +151,19 @@ async function renameSymbol(
     if (oldName && (!local || exportsSeparately(model.getValue(), oldName))) {
       const aliases = await loader.load(oldName)
       if (token.isCancellationRequested) return undefined
-      if (loader.isOutdated()) return reject('another folder was opened meanwhile. Try again.')
+      if (loader.isOutdated()) return reject(OUTDATED)
       // Restarts the service when they changed.
       setImportAliases(ts, aliasUris(monaco, aliases))
       worker = await syncedWorker(ts, monaco, model)
     }
 
     const versions = new Map(codeModels(monaco, model).map((m) => [m, m.getVersionId()]))
-    const spans = await findRenameSpans(worker, uri, offset, (name) => monaco.editor.getModel(monaco.Uri.parse(name))?.getValue() ?? '')
+    const textOf = (name: string) => monaco.editor.getModel(monaco.Uri.parse(name))?.getValue() ?? ''
+    const spans = await findRenameSpans(worker, uri, offset, textOf).catch((err: unknown) => {
+      // TypeScript's own error for `export { x } from './gone'`.
+      if (err instanceof Error && /undefined/.test(err.message)) throw new Error(`the module ${oldName} comes from could not be found`)
+      throw err
+    })
     if (token.isCancellationRequested) return undefined
     if (spans.length === 0) return reject('nothing to rename here')
 
@@ -165,6 +196,19 @@ async function renameSymbol(
     }
 
     const notes = loader.gaps(oldName, model, after, !local)
+    const usedBefore = [...targets].filter((target) => mentions(target.getValue(), newName))
+    /** Whether the new name now also stands for something else, or not everywhere for the renamed symbol. */
+    const clashes = async () => {
+      const at = placesAfter(spans, newName)
+      const start = at.get(placeKey(uri, info.triggerSpan?.start ?? offset))
+      if (start === undefined) return false
+      const versionsNow = [...targets].map((m) => m.getVersionId())
+      const now = await findRenameSpans(await syncedWorker(ts, monaco, model), uri, start, textOf)
+      // Typed on meanwhile: the places are no longer comparable.
+      if ([...targets].some((m, i) => m.isDisposed() || m.getVersionId() !== versionsNow[i])) return false
+      const expected = new Set([...at].map(([key, place]) => placeKey(key.slice(key.indexOf(':') + 1), place)))
+      return now.length !== expected.size || now.some((l) => !expected.has(placeKey(l.fileName, l.textSpan.start)))
+    }
     loader.release((file) => targets.has(file.model))
     handedOver = true
     whenApplied(targets, token, (applied) => {
@@ -174,11 +218,18 @@ async function renameSymbol(
         return
       }
       const opened = loader.adopt()
-      if (targets.size === 1 && opened === 0 && notes.length === 0) return
-      const inTabs = opened > 0 ? `; ${opened === 1 ? '1 file that was not open is now a tab' : `${opened} files that were not open are now tabs`}` : ''
-      addToast({
-        type: notes.length > 0 ? 'warning' : 'success',
-        message: [`Renamed ${oldName} to ${newName} in ${plural(targets.size, 'file')}${inTabs}.`, ...notes].join(' '),
+      const report = () => {
+        if (targets.size === 1 && opened === 0 && notes.length === 0) return
+        const inTabs = opened > 0 ? `; ${opened === 1 ? '1 file that was not open is now a tab' : `${opened} files that were not open are now tabs`}` : ''
+        addToast({
+          type: notes.length > 0 ? 'warning' : 'success',
+          message: [`Renamed ${oldName} to ${newName} in ${plural(targets.size, 'file')}${inTabs}.`, ...notes].join(' '),
+        })
+      }
+      if (usedBefore.length === 0) return report()
+      void clashes().catch(() => false).then((clash) => {
+        if (clash) notes.push(`${newName} was already used in ${listNames(usedBefore.map((m) => m.uri.path))}, so the code may mean something else now. Undo in each file to go back.`)
+        report()
       })
     })
     return { edits }
@@ -412,9 +463,7 @@ class RenameFiles {
       const unclear = lost.size === 0 ? [] : files.filter((path) => !changed.has(uriOf(path)) && this.isInWorkspace(path) && isMissed(path))
       const unsure = [...unclear, ...this.embedded]
       if (unsure.length > 0) {
-        const listed = unsure.slice(0, 3).map(nameOf).join(', ')
-        const more = unsure.length > 3 ? ` and ${unsure.length - 3} more` : ''
-        notes.push(`Not changed, but may use ${name}: ${listed}${more}.`)
+        notes.push(`Not changed, but may use ${name}: ${listNames(unsure)}.`)
       }
     }
     if (shared || lost.size > 0) {

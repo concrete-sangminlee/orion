@@ -26,6 +26,9 @@ export function isParameterProperty(text: string, start: number): boolean {
   return /[(,]\s*(?:(?:public|private|protected|readonly|override)\s+)+$/.test(text.slice(Math.max(0, start - 200), start))
 }
 
+/** A name that code can declare; not a keyword. */
+export const isIdentifier = (word: string) => IDENTIFIER.test(word) && !RESERVED.has(word)
+
 /** Why `newName` cannot replace `oldName`, or null when it can. */
 export function newNameProblem(oldName: string, newName: string, kind: string, quoted: boolean): string | null {
   const invalid = `"${newName}" is not a valid name`

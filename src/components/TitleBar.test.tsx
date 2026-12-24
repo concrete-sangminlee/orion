@@ -149,6 +149,32 @@ describe('TitleBar menu bar keyboard and roles', () => {
     window.removeEventListener('keydown', reached)
   })
 
+  it('keeps keys from the editor, which has the focus while a menu opened with the mouse is open', () => {
+    render(<><textarea aria-label="editor" /><TitleBar /></>)
+    const editor = screen.getByLabelText('editor')
+    const typed = vi.fn()
+    editor.addEventListener('keydown', typed)
+    editor.focus()
+    fireEvent.mouseDown(screen.getByRole('menuitem', { name: 'File' }))
+    for (const key of ['x', 'Backspace', 'Enter', 'Home']) expect(fireEvent.keyDown(editor, { key })).toBe(false)
+    expect(fireEvent.keyDown(editor, { key: 'ArrowRight' })).toBe(false)
+    expect(screen.getByRole('menuitem', { name: 'Edit' }).getAttribute('aria-expanded')).toBe('true')
+    expect(typed).not.toHaveBeenCalled()
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(document.activeElement).toBe(editor)
+    expect(fireEvent.keyDown(editor, { key: 'x' })).toBe(true)
+  })
+
+  it('moves a menu up when its last items would be below the window', () => {
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ bottom: 88 } as DOMRect)
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(window.innerHeight - 60)
+    render(<TitleBar />)
+    fireEvent.mouseDown(screen.getByRole('menuitem', { name: 'File' }))
+    expect(screen.getByRole('menu').style.marginTop).toBe('-32px')
+    rect.mockRestore()
+    height.mockRestore()
+  })
+
   it('ArrowRight on a focused top button moves along the bar', () => {
     render(<TitleBar />)
     const file = screen.getByRole('menuitem', { name: 'File' })
