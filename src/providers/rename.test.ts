@@ -253,6 +253,49 @@ describe('renaming across files', () => {
   })
 })
 
+describe('a name that is taken', () => {
+  const WARNING = /was already used in a\.ts, so the code may mean something else now/
+  it.each([
+    ['declared twice', 'export const root = 1\nconst other = 2\nexport const x = root + other\n', 'root'],
+    ['shadowed where the symbol is used', 'const root = 1\nexport function f(other: number) { return root + other }\n', 'root'],
+    ['taken over from an outer scope', 'const other = 1\nexport function f(root: number) { return root + other }\n', 'root'],
+    ['a member of the same interface', 'export interface P { root: number; other: number }\nexport const f = (p: P) => p.root + p.other\n', 'root'],
+  ])('is warned about: %s', async (_, code, name) => {
+    setUp({ '/w/a.ts': code }, ['/w/a.ts'])
+    await rename(name, 'other')
+    await vi.waitFor(() => expect(lastToast()).toMatchObject({ type: 'warning', message: expect.stringMatching(WARNING) }), 60_000)
+  })
+
+  it.each([
+    ['in another scope', 'export const g = (other: number) => other\n'],
+    ['as a property, in a string and in a comment', "// other\nexport const y = { other: 'other' }.other\n"],
+    ['with a shorthand of the old name', 'export const o = { root, p: { other: 1 } }\n'],
+  ])('is no problem %s', async (_, code) => {
+    setUp({ '/w/a.ts': `export const root = 1\n${code}`, '/w/b.ts': "import { root } from './a'\nexport const r = root\n" }, ['/w/a.ts'])
+    await rename('root', 'other')
+    await vi.waitFor(() => expect(lastToast()?.message).toMatch(/^Renamed root to other in 2 files/), 60_000)
+    expect(lastToast()).toMatchObject({ type: 'success' })
+  })
+})
+
+it('renames a member from its use while the file that declares it is not open', async () => {
+  setUp({
+    '/w/a.ts': "import { make } from './make'\nexport const n = make().size\n",
+    '/w/make.ts': "import { C } from './c'\nexport const make = () => new C()\n",
+    '/w/c.ts': 'export class C { size = 1 }\n',
+  }, ['/w/a.ts'])
+  await rename('size', 'length2')
+  expect(live.model('/w/a.ts')!.getValue()).toContain('make().length2')
+  expect(tab('/w/c.ts')).toMatchObject({ content: 'export class C { length2 = 1 }\n', isModified: true })
+})
+
+it('says which module is missing instead of quoting an internal error', async () => {
+  setUp({ '/w/a.ts': "export { gone } from './nowhere'\n", '/w/b.ts': "import { gone } from './a'\nexport const b = gone\n" }, ['/w/a.ts'])
+  await rename('gone', 'found')
+  expect(live.model('/w/a.ts')!.getValue()).toBe("export { gone } from './nowhere'\n")
+  expect(lastToast()?.message).toBe('Rename Symbol: the module gone comes from could not be found')
+})
+
 describe('the new name', () => {
   const NAMES = `export const root = { prop: 1, 'quoted-key': 2 }
 export type Kind = 1

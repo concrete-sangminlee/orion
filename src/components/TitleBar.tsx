@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react'
 import {
   ChevronRight,
   Minus,
@@ -483,11 +483,14 @@ function stepIndex(nav: number[], cur: number | null, down: boolean): number {
 function DropdownMenu({
   items,
   onClose,
+  onMove,
   focusFirst = false,
   labelledBy,
 }: {
   items: MenuItem[]
   onClose: () => void
+  /** Open the next (1) or previous (-1) menu of the bar. */
+  onMove: (step: 1 | -1) => void
   /** Opened from the keyboard: start on the first item and give it focus. */
   focusFirst?: boolean
   labelledBy?: string
@@ -501,6 +504,16 @@ function DropdownMenu({
   const containerRef = useRef<HTMLDivElement>(null)
 
   const activeIdx = kbIdx ?? hoveredIdx
+
+  /* Up as far as needed to show the last items in a low window. */
+  const [raisedBy, setRaisedBy] = useState(0)
+  useLayoutEffect(() => {
+    const menu = containerRef.current
+    if (!menu?.parentElement) return
+    // Not the menu's own rectangle: its opening animation scales and moves it.
+    const top = menu.parentElement.getBoundingClientRect().bottom + 2
+    setRaisedBy(Math.max(0, Math.min(top + menu.offsetHeight + 4 - window.innerHeight, top)))
+  }, [items])
 
   /* Get navigable (non-separator) indices */
   const navigableIndices = navigableIndicesOf(items)
@@ -561,8 +574,11 @@ function DropdownMenu({
         handled()
         setKbIdx(activeIdx)
         setSubKbIdx(navigableIndicesOf(current.children)[0] ?? null)
+      } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        handled()
+        onMove(e.key === 'ArrowRight' ? 1 : -1)
       } else if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault()
+        handled()
         if (current?.type === 'action') {
           current.action()
           onClose()
@@ -577,11 +593,15 @@ function DropdownMenu({
         // A shortcut goes where it always does. Left open, the menu would lie
         // over the dialog it opens and take that dialog's arrows, Enter and Escape.
         onClose()
+      } else if (!e.altKey && !['Control', 'Meta', 'Shift', 'Alt', 'AltGraph', 'CapsLock'].includes(e.key)) {
+        // Opened with the mouse, the menu leaves the focus in the editor, where
+        // letters and Backspace would change the file behind it.
+        handled()
       }
     }
     window.addEventListener('keydown', handler, true)
     return () => window.removeEventListener('keydown', handler, true)
-  }, [items, activeIdx, subKbIdx, navigableIndices, onClose])
+  }, [items, activeIdx, subKbIdx, navigableIndices, onClose, onMove])
 
   return (
     <div
@@ -593,7 +613,7 @@ function DropdownMenu({
         position: 'absolute',
         top: '100%',
         left: 0,
-        marginTop: 2,
+        marginTop: 2 - raisedBy,
         minWidth: 240,
         background: 'var(--titlebar-dropdown-bg)',
         border: '1px solid var(--titlebar-dropdown-border)',
@@ -1065,6 +1085,7 @@ export default function TitleBar() {
                   <DropdownMenu
                     items={menu.items}
                     onClose={closeMenu}
+                    onMove={(step) => showMenu(menus[(menuIdx + step + menus.length) % menus.length].label, true)}
                     focusFirst={menuViaKeyboard}
                     labelledBy={buttonId}
                   />

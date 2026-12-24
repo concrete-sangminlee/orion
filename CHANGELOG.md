@@ -97,6 +97,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CodeLens reference counts read each open file once.** They copied and scanned every open model again for each definition in the file; each model's identifier counts are now computed once and kept until it changes.
 
 ### Fixed
+- Rename Symbol warns when the new name was already used in a changed file, so that the code may now mean something else. It also works on a member whose declaration is in a file that is not open, and names the missing module instead of an internal error.
+- While a title bar menu opened with the mouse is open, keys no longer change the file behind it, and the arrow keys move between menus. In a low window the menu moves up so that its last items can be reached.
 - Rename Symbol (F2) reaches the whole project. Changes to files in background tabs were silently undone, and files that were not open kept the old name. Files that were not open now open as modified tabs, and a message says how many files changed and which could not be checked. Code that uses the symbol through an object keeps working (`module.exports = { fn }` becomes `{ fn: newName }`), and names that are not valid are refused.
 - The title bar menus (File, Edit, View and the others) are visible and can be clicked. They opened behind the title bar's edge and worked only from the keyboard.
 - Typing right after opening Settings no longer goes into the file behind it, and the terminal, Problems and Output shortcuts do nothing while a dialog or the palette is open.
@@ -396,6 +398,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `CHANGELOG.md` and `SECURITY.md` are now shipped in the published npm tarball via the `files` manifest.
 
 ### Changed
+- The Markdown preview reads standard Markdown with the `marked` parser. Wrapped lines are one paragraph; tables, quotes, code and paragraphs stay inside their list item; lists and headings work in quotes; and reference links, underlined headings, `2)` numbering and the HTML that READMEs use (centred logos and headings, images with a width, `<kbd>`, `<details>`) are shown; other HTML stays text, and no attribute is passed on as written. Comments are left out, prices such as `$5 and $10` are no longer taken for math, and headings with the same text have ids of their own.
 - Orion reopens the last folder and its tabs at startup (Settings › General turns it off), and the welcome page lists recent folders.
 - Search in Files is about ten times faster or more in large folders: 0.3 s instead of 4 to 9 s for plain text in 50,000 files.
 - Source Control lists 500 files at a time with a Show more button and stays responsive with thousands of changes. Long chats and folders with thousands of files redraw only what changed.

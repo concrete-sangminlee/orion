@@ -1,8 +1,7 @@
 import { useState, useMemo, useCallback, useRef, useEffect } from 'react'
-import { anchorTargetId, headingId, resolveMarkdownLink } from '@/utils/markdownLinks'
-import { filePathToFileUrl } from '@/utils/pathSegments'
-import { escapeHtml, highlightCode } from '@/utils/highlightCode'
-import { isFenceOpening, readFencedBlock } from '@shared/markdown-fences'
+import { anchorTargetId } from '@/utils/markdownLinks'
+import { escapeHtml } from '@/utils/highlightCode'
+import { parseMarkdown, renderMarkdown, type TocEntry } from '@/utils/markdownHtml'
 import { formatKeybinding } from '@/utils/keybindings'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -16,101 +15,11 @@ interface MarkdownPreviewProps {
   filePath?: string
 }
 
-export interface ParseMarkdownOptions {
-  /** Path of the Markdown file; relative image srcs are resolved against it. */
-  filePath?: string
-}
-
-interface TocEntry {
-  level: number
-  text: string
-  id: string
-}
-
 interface FrontmatterData {
   [key: string]: string
 }
 
 type ViewMode = 'preview' | 'source' | 'split'
-
-// ─── Utility: HTML escaping ──────────────────────────────────────────────────
-
-/**
- * The id for a heading whose text is already rendered HTML: tags and escaped
- * characters are dropped so it matches the TOC entry built from the source.
- */
-function headingIdFromHtml(html: string): string {
-  return escapeHtml(headingId(html.replace(/<[^>]*>/g, '').replace(/&(?:amp|lt|gt|quot|#0?39);/g, '')))
-}
-
-const DISALLOWED_MARKDOWN_URL_CHARS = /[\x00-\x1F\x7F<>"'`\\]/
-const ALLOWED_MARKDOWN_LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:'])
-const ALLOWED_MARKDOWN_IMAGE_PROTOCOLS = new Set(['http:', 'https:'])
-const SAFE_DATA_IMAGE_URL = /^data:image\/(?:png|gif|jpe?g|webp);base64,[a-z0-9+/=]+$/i
-/** Links the preview hands to the OS (browser, mail client, dialer) rather than the workspace. */
-const EXTERNAL_LINK = /^(?:https?|mailto|tel):/i
-// Generated HTML is swapped for these markers until the end of parsing, so
-// later passes never see its tags or attribute values. Private-use
-// characters: stripped from the input, and never part of a bare URL.
-const PROTECT_OPEN = '\uE000'
-const PROTECT_CLOSE = '\uE001'
-const PROTECT_CHARS = /[\uE000\uE001]/g
-const BARE_URL = /https?:\/\/[^\s<>)"'\uE000\uE001]+/g
-
-/**
- * Turn bare http(s) URLs into links, but only in text: never inside a tag
- * (where a URL is part of an attribute value) and never inside an <a>.
- */
-function linkifyBareUrls(html: string): string {
-  let anchorDepth = 0
-  return html.split(/(<[^>]*>)/).map((part, i) => {
-    if (i % 2 === 1) {
-      if (/^<a[\s>]/i.test(part)) anchorDepth++
-      else if (/^<\/a\s*>/i.test(part)) anchorDepth = Math.max(0, anchorDepth - 1)
-      return part
-    }
-    if (anchorDepth > 0) return part
-    return part.replace(BARE_URL, (href) => {
-      const escapedHref = escapeHtml(safeMarkdownUrl(href, ALLOWED_MARKDOWN_LINK_PROTOCOLS))
-      return `<a href="${escapedHref}" class="md-link" data-link-type="external">${escapedHref}</a>`
-    })
-  }).join('')
-}
-
-/** A file:// URL for an image path relative to the Markdown file, or null to keep `src` as is. */
-function resolveImageSrc(src: string, filePath: string | undefined): string | null {
-  if (!filePath || src === '#' || src.startsWith('#') || src.startsWith('?')) return null
-  const resolved = resolveMarkdownLink(filePath, src)
-  return resolved ? filePathToFileUrl(resolved) : null
-}
-
-function decodeEscapedAttribute(value: string): string {
-  return value
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&')
-}
-
-function safeMarkdownUrl(url: string, allowedProtocols: Set<string>, allowDataImage = false): string {
-  const decoded = decodeEscapedAttribute(url).trim()
-  if (!decoded) return '#'
-  if (DISALLOWED_MARKDOWN_URL_CHARS.test(decoded) || /\s/.test(decoded)) return '#'
-  if (allowDataImage && SAFE_DATA_IMAGE_URL.test(decoded)) return decoded
-
-  const normalized = decoded.toLowerCase()
-  if (normalized.startsWith('//')) return '#'
-  if (normalized.startsWith('#') || normalized.startsWith('/') || normalized.startsWith('./') || normalized.startsWith('../') || normalized.startsWith('?')) {
-    return decoded
-  }
-
-  const scheme = normalized.match(/^[a-z][a-z0-9+.-]*:/)?.[0]
-  if (!scheme) return decoded
-  if (!allowedProtocols.has(scheme)) return '#'
-
-  return decoded
-}
 
 // ─── Utility: customCSS sanitization ─────────────────────────────────────────
 
@@ -158,497 +67,6 @@ function parseFrontmatter(source: string): { frontmatter: FrontmatterData | null
     }
   }
   return { frontmatter: data, body: content.slice(match[0].length) }
-}
-
-// ─── Table of Contents Extraction ────────────────────────────────────────────
-
-function extractToc(content: string): TocEntry[] {
-  const entries: TocEntry[] = []
-  // Strip frontmatter first
-  const body = withLf(content).replace(/^---\n[\s\S]*?\n---\n/, '')
-  // A `# comment` inside a code block is not a heading.
-  const lines = replaceFencedBlocks(body, () => '').split('\n')
-  for (const line of lines) {
-    const m = line.match(/^(#{1,6})\s+(.+)$/)
-    if (m) {
-      const level = m[1].length
-      const text = m[2].replace(/[*_`~[\]]/g, '')
-      const id = headingId(text)
-      entries.push({ level, text, id })
-    }
-  }
-  return entries
-}
-
-// ─── Mermaid Diagram Renderer (SVG-based) ────────────────────────────────────
-
-function renderMermaidSvg(code: string): string {
-  const trimmed = code.trim()
-  const type = trimmed.split(/[\s\n]/)[0]?.toLowerCase() || ''
-
-  // Parse nodes and edges from common diagram types
-  if (type === 'graph' || type === 'flowchart') {
-    return renderFlowchartSvg(trimmed)
-  }
-  if (type === 'sequencediagram' || trimmed.startsWith('sequenceDiagram')) {
-    return renderSequenceSvg(trimmed)
-  }
-  if (type === 'pie') {
-    return renderPieSvg(trimmed)
-  }
-
-  return renderMermaidPlaceholder(code)
-}
-
-/**
- * The source itself, for a diagram type not drawn here or one with nothing to
- * draw yet (`pie` on its own). Not renderMermaidSvg, which picks the renderer
- * by type and would call the one that gave up again, without end.
- */
-function renderMermaidPlaceholder(code: string): string {
-  const type = code.trim().split(/\s/)[0].toLowerCase()
-  return `<div class="md-mermaid-placeholder"><div class="md-mermaid-header"><span class="md-mermaid-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></span>Mermaid Diagram<span class="md-mermaid-badge">${escapeHtml(type || 'diagram')}</span></div><pre class="md-mermaid-code"><code>${escapeHtml(code)}</code></pre></div>`
-}
-
-function renderFlowchartSvg(code: string): string {
-  // Parse simple nodes like A[Text] --> B[Text]
-  const nodeMap = new Map<string, { label: string; x: number; y: number }>()
-  const edges: Array<{ from: string; to: string; label?: string }> = []
-  const nodeRegex = /(\w+)\s*[[({]([^}\])]+)[\])}]/g
-  const edgeRegex = /(\w+)\s*(?:-->|==>|-.->|--[>|])\s*(?:\|([^|]*)\|)?\s*(\w+)/g
-  let m: RegExpExecArray | null
-
-  while ((m = nodeRegex.exec(code)) !== null) {
-    if (!nodeMap.has(m[1])) {
-      nodeMap.set(m[1], { label: m[2], x: 0, y: 0 })
-    }
-  }
-  while ((m = edgeRegex.exec(code)) !== null) {
-    edges.push({ from: m[1], to: m[3], label: m[2] })
-    if (!nodeMap.has(m[1])) nodeMap.set(m[1], { label: m[1], x: 0, y: 0 })
-    if (!nodeMap.has(m[3])) nodeMap.set(m[3], { label: m[3], x: 0, y: 0 })
-  }
-
-  // Layout nodes in a grid
-  const nodes = Array.from(nodeMap.entries())
-  const cols = Math.max(2, Math.ceil(Math.sqrt(nodes.length)))
-  nodes.forEach(([, node], i) => {
-    node.x = 60 + (i % cols) * 180
-    node.y = 40 + Math.floor(i / cols) * 100
-  })
-
-  const width = 60 + cols * 180
-  const height = 40 + Math.ceil(nodes.length / cols) * 100 + 40
-
-  let svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" style="max-width:100%;height:auto">`
-  svg += '<defs><marker id="arrowhead" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="var(--accent-blue, #388bfd)"/></marker></defs>'
-
-  // Draw edges
-  for (const edge of edges) {
-    const fromNode = nodeMap.get(edge.from)
-    const toNode = nodeMap.get(edge.to)
-    if (fromNode && toNode) {
-      svg += `<line x1="${fromNode.x + 60}" y1="${fromNode.y + 18}" x2="${toNode.x}" y2="${toNode.y + 18}" stroke="var(--accent-blue, #388bfd)" stroke-width="1.5" marker-end="url(#arrowhead)" opacity="0.7"/>`
-      if (edge.label) {
-        const mx = (fromNode.x + 60 + toNode.x) / 2
-        const my = (fromNode.y + toNode.y) / 2 + 14
-        svg += `<text x="${mx}" y="${my}" fill="var(--text-muted)" font-size="10" text-anchor="middle">${escapeHtml(edge.label)}</text>`
-      }
-    }
-  }
-
-  // Draw nodes
-  for (const [, node] of nodes) {
-    svg += `<rect x="${node.x}" y="${node.y}" width="120" height="36" rx="6" fill="var(--bg-tertiary, #2d2d30)" stroke="var(--accent-blue, #388bfd)" stroke-width="1.5"/>`
-    svg += `<text x="${node.x + 60}" y="${node.y + 22}" fill="var(--text-primary, #ccc)" font-size="12" text-anchor="middle" font-family="sans-serif">${escapeHtml(node.label)}</text>`
-  }
-
-  svg += '</svg>'
-  return `<div class="md-mermaid-rendered">${svg}</div>`
-}
-
-function renderSequenceSvg(code: string): string {
-  const participants: string[] = []
-  const messages: Array<{ from: string; to: string; text: string; dashed: boolean }> = []
-  const lines = code.split('\n')
-
-  for (const line of lines) {
-    const pMatch = line.match(/participant\s+(\w+)/)
-    if (pMatch && !participants.includes(pMatch[1])) participants.push(pMatch[1])
-    const mMatch = line.match(/(\w+)\s*(->>|-->>|->|-->)\s*(\w+)\s*:\s*(.+)/)
-    if (mMatch) {
-      if (!participants.includes(mMatch[1])) participants.push(mMatch[1])
-      if (!participants.includes(mMatch[3])) participants.push(mMatch[3])
-      messages.push({ from: mMatch[1], to: mMatch[3], text: mMatch[4].trim(), dashed: mMatch[2].includes('--') })
-    }
-  }
-
-  if (participants.length === 0) return renderMermaidPlaceholder(code)
-
-  const colW = 160
-  const width = participants.length * colW + 40
-  const height = 80 + messages.length * 50 + 40
-  const getX = (p: string) => 20 + participants.indexOf(p) * colW + colW / 2
-
-  let svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" style="max-width:100%;height:auto">`
-  svg += '<defs><marker id="seq-arrow" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="var(--accent-blue, #388bfd)"/></marker></defs>'
-
-  // Participant boxes and lifelines
-  for (const p of participants) {
-    const x = getX(p)
-    svg += `<rect x="${x - 40}" y="10" width="80" height="30" rx="4" fill="var(--bg-tertiary)" stroke="var(--border)" stroke-width="1"/>`
-    svg += `<text x="${x}" y="30" fill="var(--text-primary)" font-size="12" text-anchor="middle" font-family="sans-serif">${escapeHtml(p)}</text>`
-    svg += `<line x1="${x}" y1="40" x2="${x}" y2="${height - 10}" stroke="var(--border)" stroke-width="1" stroke-dasharray="4,4"/>`
-  }
-
-  // Messages
-  messages.forEach((msg, i) => {
-    const y = 70 + i * 50
-    const x1 = getX(msg.from)
-    const x2 = getX(msg.to)
-    const dash = msg.dashed ? ' stroke-dasharray="6,3"' : ''
-    svg += `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="var(--accent-blue, #388bfd)" stroke-width="1.5"${dash} marker-end="url(#seq-arrow)"/>`
-    const tx = (x1 + x2) / 2
-    svg += `<text x="${tx}" y="${y - 6}" fill="var(--text-secondary)" font-size="11" text-anchor="middle" font-family="sans-serif">${escapeHtml(msg.text)}</text>`
-  })
-
-  svg += '</svg>'
-  return `<div class="md-mermaid-rendered">${svg}</div>`
-}
-
-function renderPieSvg(code: string): string {
-  const entries: Array<{ label: string; value: number }> = []
-  const lines = code.split('\n')
-  let title = 'Chart'
-  for (const line of lines) {
-    const tMatch = line.match(/title\s+(.+)/)
-    if (tMatch) title = tMatch[1].trim()
-    const dMatch = line.match(/"([^"]+)"\s*:\s*(\d+\.?\d*)/)
-    if (dMatch) entries.push({ label: dMatch[1], value: parseFloat(dMatch[2]) })
-  }
-
-  if (entries.length === 0) return renderMermaidPlaceholder(code)
-
-  const total = entries.reduce((s, e) => s + e.value, 0)
-  const colors = ['#388bfd', '#f97583', '#56d364', '#e3b341', '#bc8cff', '#79c0ff', '#ff9a00', '#3fb950']
-  const cx = 120, cy = 120, r = 90
-  let angle = 0
-
-  let svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 260" style="max-width:100%;height:auto">`
-  svg += `<text x="180" y="20" fill="var(--text-primary)" font-size="14" text-anchor="middle" font-weight="600" font-family="sans-serif">${escapeHtml(title)}</text>`
-
-  entries.forEach((entry, i) => {
-    const slice = (entry.value / total) * Math.PI * 2
-    const x1 = cx + r * Math.cos(angle)
-    const y1 = cy + r * Math.sin(angle) + 30
-    const x2 = cx + r * Math.cos(angle + slice)
-    const y2 = cy + r * Math.sin(angle + slice) + 30
-    const large = slice > Math.PI ? 1 : 0
-    svg += `<path d="M${cx},${cy + 30} L${x1},${y1} A${r},${r} 0 ${large},1 ${x2},${y2} Z" fill="${colors[i % colors.length]}" opacity="0.85"/>`
-    angle += slice
-  })
-
-  // Legend
-  entries.forEach((entry, i) => {
-    const ly = 30 + i * 20
-    svg += `<rect x="250" y="${ly}" width="12" height="12" rx="2" fill="${colors[i % colors.length]}"/>`
-    svg += `<text x="268" y="${ly + 10}" fill="var(--text-secondary)" font-size="11" font-family="sans-serif">${escapeHtml(entry.label)} (${Math.round(entry.value / total * 100)}%)</text>`
-  })
-
-  svg += '</svg>'
-  return `<div class="md-mermaid-rendered">${svg}</div>`
-}
-
-// ─── Markdown Parser ─────────────────────────────────────────────────────────
-
-/** `>` (with or without a space) and list markers before a fence that opens on the same line. */
-const FENCE_CONTAINER = /^(?:\s*>\s?|\s*(?:[-*+]|\d{1,9}[.)])\s+)+/
-/** A list item's marker, and whether it is a task item. */
-const LIST_ITEM = /^(\s*(?:[-*+]|\d{1,9}\.)\s+)(\[[ x]\]\s)?/i
-
-/**
- * Index in `out` of the list item that a fence indented by `indent` right
- * after it belongs to, or -1. On a line of its own the block would end the
- * list, and the next step would start a new one. Not task items: their text
- * is styled as a whole when ticked.
- */
-function owningItem(out: readonly string[], indent: number): number {
-  let last = out.length - 1
-  while (last >= 0 && out[last].trim() === '') last--
-  const item = last >= 0 ? LIST_ITEM.exec(out[last]) : null
-  return item && !item[2] && indent >= item[1].length ? last : -1
-}
-
-/** `source` with each fenced block swapped for what `render` returns, kept in its quote or list item. */
-function replaceFencedBlocks(source: string, render: (lang: string, code: string) => string): string {
-  const lines = source.split('\n')
-  const out: string[] = []
-  let i = 0
-  while (i < lines.length) {
-    const prefix = FENCE_CONTAINER.exec(lines[i])?.[0] ?? ''
-    if (!isFenceOpening(lines[i].slice(prefix.length))) {
-      out.push(lines[i++])
-      continue
-    }
-    if (prefix.includes('>')) {
-      // The block ends with the quote at the latest; its lines carry the `>` too.
-      const quoted = [lines[i].slice(prefix.length)]
-      for (let j = i + 1; j < lines.length && /^\s*>/.test(lines[j]); j++) quoted.push(lines[j].replace(/^\s*(?:>\s?)+/, ''))
-      const block = readFencedBlock(quoted, 0)!
-      out.push(prefix + render(block.language, block.code))
-      i += block.next
-      continue
-    }
-    // In a list item the code is indented as far as the fence.
-    lines[i] = ' '.repeat(prefix.length) + lines[i].slice(prefix.length)
-    const block = readFencedBlock(lines, i)!
-    const indent = /^\s*/.exec(lines[i])![0]
-    const owner = prefix ? -1 : owningItem(out, indent.length)
-    if (owner >= 0) out[owner] += ' ' + render(block.language, block.code)
-    else out.push((prefix || indent) + render(block.language, block.code))
-    i = block.next
-  }
-  return out.join('\n')
-}
-
-/** An item line as parseMarkdown writes it: class, indent, number (of an ordered item), content. */
-const ITEM_LINE = /^<li class="(md-[^"]*)" data-i="(\d+)"(?: data-n="(\d+)")?>([^\n]*)<\/li>$/
-
-/** A list being written: its tag, the indent of its last item and that item's number. */
-interface OpenList { tag: 'ul' | 'ol'; indent: number; n: number }
-
-const indentWidth = (space: string) => space.replace(/\t/g, '    ').length
-
-/** The item lines in `html` put into lists, an item indented by two or more in a list within the item above it. */
-function nestLists(html: string): string {
-  const out: string[] = []
-  const open: OpenList[] = []
-  // The lists, outermost first, that only indented lines (more of their last items) have interrupted.
-  let ended: OpenList[] = []
-  // Items of one list are joined into its line, which later passes leave alone.
-  let run = ''
-
-  const closeTo = (depth: number) => {
-    while (open.length > depth) run += `</li></${open.pop()!.tag}>`
-  }
-  const endRun = () => {
-    if (open.length === 0) return
-    ended.push(...open)
-    closeTo(0)
-    out.push(run)
-    run = ''
-  }
-
-  for (const line of html.split('\n')) {
-    const item = ITEM_LINE.exec(line)
-    if (!item) {
-      endRun()
-      if (/^\S/.test(line)) ended = []
-      else if (line.trim() !== '') {
-        // Text of an outer item ends the lists within that item.
-        const width = indentWidth(/^\s*/.exec(line)![0])
-        while (ended.length > 1 && width < ended[ended.length - 1].indent + 2) ended.pop()
-      }
-      out.push(line)
-      continue
-    }
-    const [, className, indentText, number, content] = item
-    const indent = Number(indentText)
-    const tag = number === undefined ? 'ul' : 'ol'
-    // Written further out than the list being written, which is more of an item
-    // of an interrupted one: this item goes on from there, not from here.
-    if (ended.length > 0 && indent < ended[ended.length - 1].indent + 2) closeTo(0)
-    // Up to the list this item is in, or whose last item it is under.
-    while (open.length > 1 && indent < open[open.length - 2].indent + 2) closeTo(open.length - 1)
-    let list = open.at(-1)
-    if (list && indent < list.indent + 2 && list.tag !== tag) {
-      closeTo(open.length - 1)
-      list = undefined
-    }
-    if (list && indent < list.indent + 2) {
-      run += '</li>\n'
-      list.indent = indent
-      list.n++
-    } else {
-      // An ordered list goes on from its own number after what interrupted it.
-      // Where every item is written `1.`, that is the number after the last one.
-      let n = Number(number ?? 1)
-      if (open.length === 0) {
-        let before: OpenList | undefined
-        while (ended.length > 0 && indent < ended[ended.length - 1].indent + 2) before = ended.pop()
-        if (before?.tag === 'ol' && tag === 'ol' && n === 1) n = before.n + 1
-      }
-      const start = tag === 'ol' && n !== 1 ? ` start="${n}"` : ''
-      run += `<${tag} class="md-${tag}"${start}>`
-      open.push({ tag, indent, n })
-    }
-    run += `<li class="${className}">${content}`
-  }
-  endRun()
-  return out.join('\n')
-}
-
-export function parseMarkdown(content: string, options: ParseMarkdownOptions = {}): string {
-  const protectedHtml: string[] = []
-  const protectHtml = (value: string) => {
-    const marker = `${PROTECT_OPEN}${protectedHtml.length}${PROTECT_CLOSE}`
-    protectedHtml.push(value)
-    return marker
-  }
-
-  // Fenced code blocks (with mermaid handling)
-  let html = replaceFencedBlocks(withLf(content.replace(PROTECT_CHARS, '')), (lang, code) => {
-    if (lang.toLowerCase() === 'mermaid') {
-      return protectHtml(renderMermaidSvg(code))
-    }
-    const highlighted = highlightCode(code, lang || 'text')
-    const lines = highlighted.split('\n')
-    const numberedLines = lines.map((line, i) =>
-      `<span class="md-code-line"><span class="md-code-ln">${i + 1}</span>${line || '<span class="md-code-blank"> </span>'}</span>`
-    ).join('\n')
-    return protectHtml(`<div class="md-code-wrapper"><div class="md-code-header"><span class="md-code-lang">${escapeHtml(lang || 'text')}</span><button class="md-code-copy" type="button"><svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><path d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 010 1.5h-1.5a.25.25 0 00-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 00.25-.25v-1.5a.75.75 0 011.5 0v1.5A1.75 1.75 0 019.25 16h-7.5A1.75 1.75 0 010 14.25v-7.5z"/><path d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0114.25 11h-7.5A1.75 1.75 0 015 9.25v-7.5zm1.75-.25a.25.25 0 00-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 00.25-.25v-7.5a.25.25 0 00-.25-.25h-7.5z"/></svg><span class="md-copy-text">Copy</span></button></div><pre class="md-code-block"><code>${numberedLines}</code></pre></div>`)
-  })
-
-  html = escapeHtml(html)
-
-  // Collect footnote definitions
-  const footnotes: Record<string, string> = {}
-  html = html.replace(/^\[\^(\w+)\]:\s+(.+)$/gm, (_, id, text) => {
-    footnotes[id] = text
-    return `__FOOTNOTE_DEF_${id}__`
-  })
-
-  // Inline code (before other inline transformations)
-  html = html.replace(/`([^`\n]+)`/g, '<code class="md-inline-code">$1</code>')
-
-  // Headings (ATX style, h1-h6) with anchors
-  html = html.replace(/^######\s+(.+)$/gm, (_, t) => { const id = headingIdFromHtml(t); return `<h6 class="md-h6" id="${id}">${t}</h6>` })
-  html = html.replace(/^#####\s+(.+)$/gm, (_, t) => { const id = headingIdFromHtml(t); return `<h5 class="md-h5" id="${id}">${t}</h5>` })
-  html = html.replace(/^####\s+(.+)$/gm, (_, t) => { const id = headingIdFromHtml(t); return `<h4 class="md-h4" id="${id}">${t}</h4>` })
-  html = html.replace(/^###\s+(.+)$/gm, (_, t) => { const id = headingIdFromHtml(t); return `<h3 class="md-h3" id="${id}">${t}</h3>` })
-  html = html.replace(/^##\s+(.+)$/gm, (_, t) => { const id = headingIdFromHtml(t); return `<h2 class="md-h2" id="${id}">${t}</h2>` })
-  html = html.replace(/^#\s+(.+)$/gm, (_, t) => { const id = headingIdFromHtml(t); return `<h1 class="md-h1" id="${id}">${t}</h1>` })
-
-  // Display math $$...$$
-  html = html.replace(/\$\$([\s\S]*?)\$\$/g, (_, math) => {
-    return `<div class="md-math-block"><div class="md-math-header"><span class="md-math-icon">&#8721;</span> LaTeX Math</div><pre class="md-math-content"><code>${math.trim()}</code></pre></div>`
-  })
-
-  // Inline math $...$
-  html = html.replace(/\$([^$\n]+?)\$/g, '<code class="md-math-inline">$1</code>')
-
-  // Bold + Italic combos
-  html = html.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
-  html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-  html = html.replace(/\*(.+?)\*/g, '<em>$1</em>')
-  html = html.replace(/~~(.+?)~~/g, '<del class="md-del">$1</del>')
-
-  // Highlight ==text==
-  html = html.replace(/==(.+?)==/g, '<mark class="md-mark">$1</mark>')
-
-  // Images with lazy loading
-  // Images with lazy loading. Generated tags are protected: later passes
-  // (links, bare URLs) must not rewrite their attribute values.
-  html = html.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt: string, src: string) => {
-    const safeSrc = safeMarkdownUrl(src, ALLOWED_MARKDOWN_IMAGE_PROTOCOLS, true)
-    const resolvedSrc = resolveImageSrc(safeSrc, options.filePath) ?? safeSrc
-    // alt is already escaped text, but may hold tags from emphasis passes.
-    const altText = alt.replace(/<[^>]*>/g, '')
-    return protectHtml(`<div class="md-image-container"><img src="${escapeHtml(resolvedSrc)}" alt="${altText}" class="md-image" loading="lazy" /><div class="md-image-placeholder" hidden><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg><span>${altText || 'Image'}</span></div></div>`)
-  })
-
-  // Links with data attribute for click handling
-  html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, text, href) => {
-    const safeHref = safeMarkdownUrl(href, ALLOWED_MARKDOWN_LINK_PROTOCOLS)
-    const escapedHref = escapeHtml(safeHref)
-    const isExternal = EXTERNAL_LINK.test(safeHref)
-    return protectHtml(`<a href="${escapedHref}" class="md-link" data-link-type="${isExternal ? 'external' : 'internal'}" title="${escapedHref}">${text}</a>`)
-  })
-
-  // Autolinks
-  html = html.replace(/&lt;(https?:\/\/[^&]+)&gt;/g, (_, href) => {
-    const safeHref = safeMarkdownUrl(href, ALLOWED_MARKDOWN_LINK_PROTOCOLS)
-    const escapedHref = escapeHtml(safeHref)
-    return protectHtml(`<a href="${escapedHref}" class="md-link" data-link-type="external">${escapedHref}</a>`)
-  })
-
-  // Bare URLs in text (not inside tags or existing links)
-  html = linkifyBareUrls(html)
-
-  // Footnote references [^id]
-  html = html.replace(/\[\^(\w+)\]/g, (_, id) => {
-    return `<sup class="md-footnote-ref"><a href="#fn-${id}" id="fnref-${id}">[${id}]</a></sup>`
-  })
-
-  // Blockquotes (handle nested with >>)
-  // Only spaces, not line breaks, between the markers: a bare `>` is an empty quoted line.
-  html = html.replace(/^&gt;[ \t]*$/gm, '<blockquote class="md-blockquote"></blockquote>')
-  html = html.replace(/^&gt;[ \t]?&gt;[ \t]*(.+)$/gm, '<blockquote class="md-blockquote"><blockquote class="md-blockquote"><p>$1</p></blockquote></blockquote>')
-  html = html.replace(/^&gt;[ \t]*(.+)$/gm, '<blockquote class="md-blockquote"><p>$1</p></blockquote>')
-  html = html.replace(/<\/blockquote>\n<blockquote class="md-blockquote">/g, '')
-
-  // Horizontal rules
-  html = html.replace(/^---$/gm, '<hr class="md-hr" />')
-  html = html.replace(/^\*\*\*$/gm, '<hr class="md-hr" />')
-  html = html.replace(/^___$/gm, '<hr class="md-hr" />')
-
-  // Definition lists (term\n: definition)
-  html = html.replace(/^(.+)\n:\s+(.+)$/gm, '<dl class="md-dl"><dt class="md-dt">$1</dt><dd class="md-dd">$2</dd></dl>')
-
-  // Lists. The blank lines before an item go with it, so a loose list is one list.
-  html = html.replace(/^(?:[^\S\n]*\n)*([^\S\n]*)([-*+]|\d{1,9}\.)\s+([^\n]+)$/gm, (_, indent: string, marker: string, text: string) => {
-    const width = indentWidth(indent)
-    if (/\d/.test(marker)) return `<li class="md-oli" data-i="${width}" data-n="${Number.parseInt(marker, 10)}">${text}</li>`
-    const task = /^\[([ x])\]\s+([^\n]+)$/i.exec(text)
-    if (!task) return `<li class="md-li" data-i="${width}">${text}</li>`
-    return `<li class="md-li md-task-li" data-i="${width}"><input type="checkbox"${task[1] === ' ' ? '' : ' checked'} disabled class="md-checkbox" /><span>${task[2]}</span></li>`
-  })
-  html = nestLists(html)
-
-  // Tables with alignment support and striped rows
-  const tableRegex = /^\|(.+)\|\n\|([-| :]+)\|\n((?:\|.+\|\n?)*)/gm
-  html = html.replace(tableRegex, (_, header, separator, rows) => {
-    const aligns = separator.split('|').map((s: string) => {
-      s = s.trim()
-      if (s.startsWith(':') && s.endsWith(':')) return 'center'
-      if (s.endsWith(':')) return 'right'
-      return 'left'
-    })
-    const headers = header.split('|').map((h: string, i: number) =>
-      `<th class="md-th" style="text-align:${aligns[i] || 'left'}">${h.trim()}</th>`
-    ).join('')
-    const rowsHtml = rows.trim().split('\n').map((row: string, idx: number) => {
-      const cells = row.replace(/^\||\|$/g, '').split('|').map((c: string, ci: number) =>
-        `<td class="md-td" style="text-align:${aligns[ci] || 'left'}">${c.trim()}</td>`
-      ).join('')
-      return `<tr class="${idx % 2 === 1 ? 'md-tr-striped' : ''}">${cells}</tr>`
-    }).join('')
-    return `<div class="md-table-wrapper"><table class="md-table"><thead><tr>${headers}</tr></thead><tbody>${rowsHtml}</tbody></table></div>`
-  })
-
-  // Build footnotes section
-  const footnoteIds = Object.keys(footnotes)
-  if (footnoteIds.length > 0) {
-    footnoteIds.forEach(id => {
-      html = html.replace(`__FOOTNOTE_DEF_${id}__`, '')
-    })
-    let footnotesHtml = '<section class="md-footnotes"><hr class="md-hr" /><ol class="md-footnote-list">'
-    footnoteIds.forEach(id => {
-      footnotesHtml += `<li id="fn-${id}" class="md-footnote-item"><span class="md-footnote-text">${footnotes[id]}</span> <a href="#fnref-${id}" class="md-footnote-backref">&#8617;</a></li>`
-    })
-    footnotesHtml += '</ol></section>'
-    html += footnotesHtml
-  }
-
-  // Paragraphs (lines not already wrapped, nor a generated block)
-  html = html.replace(/^(?!<[a-z/!]|\uE000|\s+\uE000\d+\uE001$|\s*$)(.+)$/gm, '<p class="md-p">$1</p>')
-
-  // Last, and by a function: a replacement string gives `$$` and `$'` in the
-  // code a meaning. A protected value can hold markers of earlier ones (an
-  // image inside a link).
-  const restore = (text: string): string =>
-    text.replace(/\uE000(\d+)\uE001/g, (_, index: string) => restore(protectedHtml[Number(index)]))
-  return restore(html)
 }
 
 // ─── HTML Export Generator ───────────────────────────────────────────────────
@@ -982,7 +400,7 @@ export default function MarkdownPreview({ content, style, customCSS = '', onNavi
 
   // Parse frontmatter and body
   const { frontmatter, body } = useMemo(() => parseFrontmatter(content), [content])
-  const html = useMemo(() => parseMarkdown(body, { filePath }), [body, filePath])
+  const { html, toc } = useMemo(() => renderMarkdown(body, { filePath }), [body, filePath])
 
   // An image that fails to load shows its placeholder instead. error does not
   // bubble, so listen in the capture phase (inline onerror is not allowed).
@@ -1002,7 +420,6 @@ export default function MarkdownPreview({ content, style, customCSS = '', onNavi
     return () => root.removeEventListener('error', onError, true)
   }, [])
   const safeCustomCSS = useMemo(() => sanitizeCustomCss(customCSS), [customCSS])
-  const toc = useMemo(() => extractToc(content), [content])
 
   // Word and character count
   const stats = useMemo(() => {
@@ -1476,7 +893,7 @@ const markdownBodyStyles = `
   background: rgba(88,166,255,0.04);
   border-radius: 0 6px 6px 0;
 }
-.markdown-preview .md-blockquote p { margin: 0; }
+.markdown-preview .md-blockquote > :last-child { margin-bottom: 0; }
 
 /* Links */
 .markdown-preview .md-link {
@@ -1516,7 +933,8 @@ const markdownBodyStyles = `
 .markdown-preview .md-ul, .markdown-preview .md-ol { padding-left: 2em; margin: 0 0 16px; }
 .markdown-preview .md-ul { list-style: disc; }
 .markdown-preview .md-ol, .markdown-preview .md-footnote-list { list-style: decimal; }
-.markdown-preview li > .md-ul, .markdown-preview li > .md-ol { margin: 0; }
+.markdown-preview li > .md-ul, .markdown-preview li > .md-ol, .markdown-preview .md-task-more > .md-ul, .markdown-preview .md-task-more > .md-ol { margin: 0; }
+.markdown-preview li > .md-p { margin: 0 0 8px; }
 .markdown-preview .md-li, .markdown-preview .md-oli { margin: 4px 0; padding-left: 4px; }
 .markdown-preview .md-li::marker { color: var(--text-muted); }
 .markdown-preview .md-oli::marker { color: var(--text-muted); font-weight: 500; }
@@ -1531,8 +949,8 @@ const markdownBodyStyles = `
   column-gap: 4px;
 }
 .markdown-preview .md-task-li > span { flex: 1; min-width: 0; }
-/* A list in a task goes on a line of its own, under the task's text. */
-.markdown-preview .md-task-li > .md-ul, .markdown-preview .md-task-li > .md-ol { flex-basis: 100%; padding-left: 3.4em; }
+/* What else is in a task goes on lines of its own, under the task's text. */
+.markdown-preview .md-task-more { flex-basis: 100%; min-width: 0; padding-left: 24px; }
 .markdown-preview .md-checkbox {
   margin: 4px 6px 0 0;
   width: 14px;
@@ -1546,8 +964,11 @@ const markdownBodyStyles = `
 }
 
 /* Images */
+/* In the line, so that badges stand next to each other. */
 .markdown-preview .md-image-container {
-  margin: 16px 0;
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
 }
 .markdown-preview .md-image {
   max-width: 100%;

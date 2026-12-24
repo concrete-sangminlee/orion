@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { parseMarkdown, sanitizeCustomCss } from './MarkdownPreview'
+import { parseMarkdown } from '@/utils/markdownHtml'
+import { sanitizeCustomCss } from './MarkdownPreview'
 
 describe('sanitizeCustomCss', () => {
   it('returns empty string for empty input', () => {
@@ -63,14 +64,13 @@ describe('sanitizeCustomCss', () => {
 })
 
 describe('parseMarkdown', () => {
-  it('escapes raw html before preview rendering', () => {
+  it('writes raw html anew, without its event handlers, or shows it as text', () => {
     const html = parseMarkdown('<img src=x onerror=alert(1)><script>alert(1)</script>')
 
-    expect(html).toContain('&lt;img')
+    expect(html).toContain('<img src="x"')
     expect(html).toContain('&lt;script')
-    expect(html).not.toContain('<img')
     expect(html).not.toContain('<script')
-    expect(html).not.toMatch(/<[^>]+\sonerror=/)
+    expect(html).not.toContain('onerror')
   })
 
   it('sanitizes markdown link and image urls', () => {
